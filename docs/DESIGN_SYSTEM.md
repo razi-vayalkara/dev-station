@@ -1,0 +1,107 @@
+# DevStation Design System
+
+## Existing foundation
+
+The generated shadcn setup is the source of truth and must be extended rather than replaced. `components.json` records the `radix-nova` style produced by the existing b24 setup, React Server Components, TypeScript, Tailwind CSS variables, neutral base color, subtle menu accent, and Lucide as the icon library. Its aliases and registry settings remain unchanged unless a reviewed requirement demands a migration.
+
+Tailwind CSS 4 imports `tailwindcss`, `tw-animate-css`, and `shadcn/tailwind.css` from `app/globals.css`. Light and dark palettes use semantic OKLCH variables. The current radius is `0.45rem` with generated scaled radius tokens.
+
+Typography is generated in the root layout:
+
+- Inter is the sans and heading family through `--font-sans`.
+- Geist Mono is the code, terminal-adjacent, and tabular technical family through `--font-mono`.
+- Existing font loading and variables are preserved. Any cleanup of the unused `Geist` import is a small reviewed change, not a font redesign.
+
+## Principles
+
+- Minimal, clean, and professional.
+- Compact enough for developer workflows without sacrificing target size or readability.
+- Status-dense but calm: hierarchy comes from spacing, type, borders, and semantic color.
+- Accessible by keyboard and assistive technology.
+- Responsive across normal desktop windows and narrower layouts.
+- Functional decoration only: avoid unnecessary gradients, shadows, glass effects, oversized radii, or ornamental motion.
+
+## Themes and tokens
+
+Support light, dark, and system themes through `next-themes`. System is the default. The existing class-based dark variant and generated tokens stay intact.
+
+Components consume semantic tokens such as `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `input`, and `ring`; they must not hardcode palette values for ordinary UI. Add new semantic tokens only for repeated product meaning that cannot be expressed clearly with the existing set. Runtime status colors should be accessible in both themes and paired with text or icons.
+
+Sidebar variables remain generated compatibility tokens; their existence does not authorize a permanent sidebar.
+
+## Layout
+
+The application uses a horizontal global navbar. It contains the product identity, Projects and Ports destinations, the Kill Port action, terminal toggle, and theme control. On narrow viewports, lower-priority labels may collapse into an accessible menu, while critical status and controls remain reachable.
+
+Below the navbar, a compact status bar communicates daemon connectivity and aggregate runtime information. Main content uses a bounded readable width for forms and can expand for tables, logs, and terminal surfaces. Project-specific navigation is contextual and horizontal or section-based.
+
+The global terminal is a bottom drawer with a keyboard- and pointer-resizable boundary. It needs sensible minimum/maximum dimensions, an explicit collapse/close control, and a usable mobile/narrow-window fallback.
+
+## Typography and density
+
+- Use the sans family for navigation, labels, body copy, controls, and headings.
+- Use the mono family for commands, paths, ports, PIDs, terminal content, and log output where alignment benefits comprehension.
+- Prefer concise headings and compact control heights already established by the generated button variants.
+- Preserve readable line height in logs and terminal surfaces; compact does not mean cramped.
+- Use tabular numerals for rapidly changing ports, PIDs, durations, and counts when supported.
+
+## Components
+
+Use shadcn primitives with Radix behavior for buttons, dialogs, dropdowns, tabs, tooltips, forms, alerts, and other interaction patterns. Add components through the existing shadcn configuration and review generated diffs before retaining them.
+
+Lucide React is the exclusive icon source. Icons must be imported by name, sized consistently, and accompanied by visible text or an accessible name. Do not use emoji or a second icon library as interface icons.
+
+Shared product patterns include:
+
+- `PageHeader` for a title, concise description, and actions.
+- `StatusBadge` for semantic state plus readable label.
+- `EmptyState` for a short explanation and one primary next action.
+- `DisconnectedState` for lost daemon connectivity and recovery guidance.
+- `LoadingState` and skeletons that reflect actual layout without indefinite motion.
+- `ServiceCard` or compact service row for configuration and lifecycle controls.
+- `KillPortDialog` with ownership lookup, risk summary, and explicit confirmation.
+
+Avoid abstracting a component before a real repeated pattern exists. Keep shadcn primitives in `components/ui/` and product compositions in domain or shared directories.
+
+## Status language
+
+Runtime status must never rely on color alone. Use a label and, where helpful, a Lucide icon:
+
+- Running: positive/active treatment.
+- Starting or stopping: pending treatment with restrained motion.
+- Stopped: neutral treatment.
+- Failed or conflict: destructive treatment with actionable detail.
+- Unknown or disconnected: muted/warning treatment that identifies stale state.
+
+Reserve destructive styling for destructive actions and actual failure, not ordinary stop controls or inactive state.
+
+## Interaction and motion
+
+- All controls are keyboard reachable with visible focus rings.
+- Icon-only controls have tooltips where useful and always have accessible names.
+- Dialogs trap focus, restore focus to their trigger, and expose title/description semantics.
+- Announce important asynchronous state changes through appropriate live regions without flooding screen readers with logs.
+- Respect `prefers-reduced-motion`. Motion should explain state change, not decorate idle surfaces.
+- Destructive process termination requires confirmation containing the resolved port, PID/process when known, and expected impact.
+
+## Responsive behavior
+
+- Navigation wraps or condenses without introducing a persistent sidebar.
+- Project and service grids become single-column lists at narrow widths.
+- Dense tables provide responsive alternatives or deliberate horizontal scrolling with preserved context.
+- Dialogs fit within the viewport and long paths/commands wrap or scroll safely.
+- Terminal and log controls remain usable with touch and keyboard, while desktop density remains the priority.
+
+## Content guidelines
+
+Use specific verbs: Register project, Start service, Restart, Stop, Kill process, Open terminal. Distinguish removing a registration from deleting files. Error messages state what failed, preserve technical detail where useful, and offer a next step. Paths, commands, ports, and process identifiers use monospaced presentation and must be copyable.
+
+## Review checklist
+
+- Uses existing semantic tokens in light and dark themes.
+- Uses only Lucide icons and includes accessible names.
+- Works by keyboard with visible focus and correct dialog behavior.
+- Communicates status without color alone.
+- Fits compact desktop and narrow layouts.
+- Adds no permanent sidebar or unnecessary decoration.
+- Preserves generated shadcn configuration, tokens, and fonts unless the change is explicitly justified.
