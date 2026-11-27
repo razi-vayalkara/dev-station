@@ -1,0 +1,107 @@
+import type { DaemonStatusData } from "../contracts/daemon.ts"
+import {
+  DaemonConfigurationError,
+  type Environment,
+  validateDaemonEnvironment,
+} from "../../daemon/src/config/environment.ts"
+import { DaemonClient, DaemonClientError, type DaemonFetch } from "./client.ts"
+
+function observedAt(): string {
+  return new Date().toISOString()
+}
+
+async function getSafeSystemInfo(client: DaemonClient) {
+  try {
+    return (await client.getSystemInfo()).data
+  } catch {
+    return undefined
+  }
+}
+
+export async function getDaemonStatus(
+  environment: Environment = process.env,
+  fetchImplementation: DaemonFetch = fetch
+): Promise<DaemonStatusData> {
+  let config
+  try {
+    config = validateDaemonEnvironment(environment)
+  } catch (error) {
+    if (!(error instanceof DaemonConfigurationError)) throw error
+    return {
+      state: "not_configured",
+      message: "Daemon connection is not configured.",
+      observedAt: observedAt(),
+    }
+  }
+
+  const client = new DaemonClient(config, fetchImplementation)
+
+  try {
+    const liveness = await client.getLiveness()
+    try {
+      await client.getReadiness()
+    } catch (error) {
+      if (
+        error instanceof DaemonClientError &&
+        error.upstreamCode === "DATABASE_UNAVAILABLE"
+      ) {
+        const info = await getSafeSystemInfo(client)
+        return {
+          state: "degraded",
+          message: "Daemon is reachable, but its database is unavailable.",
+          observedAt: observedAt(),
+          version: info?.version ?? liveness.data.version,
+          platform: info?.platform,
+          uptimeSeconds: info?.uptimeSeconds,
+        }
+      }
+      throw error
+    }
+
+    const info = await getSafeSystemInfo(client)
+    return {
+      state: "connected",
+      message: "Daemon and database are ready.",
+      observedAt: observedAt(),
+      version: info?.version ?? liveness.data.version,
+      platform: info?.platform,
+      uptimeSeconds: info?.uptimeSeconds,
+    }
+  } catch {
+    return {
+      state: "disconnected",
+      message: "Daemon is unreachable or rejected the gateway connection.",
+      observedAt: observedAt(),
+    }
+  }
+}
+
+function gatewayError(code: string, message: string, status: number) {
+  return Response.json(
+    { ok: false, error: { code, message } },
+    { status, headers: { "Cache-Control": "no-store" } }
+  )
+}
+
+export async function handleDaemonStatusRequest(
+  request: Request,
+  environment: Environment = process.env,
+  fetchImplementation: DaemonFetch = fetch
+): Promise<Response> {
+  const requestUrl = new URL(request.url)
+  const origin = request.headers.get("origin")
+
+  if (origin && origin !== requestUrl.origin) {
+    return gatewayError("ORIGIN_NOT_ALLOWED", "The request origin is not allowed.", 403)
+  }
+
+  if (requestUrl.search) {
+    return gatewayError("INVALID_REQUEST", "Gateway query parameters are not supported.", 400)
+  }
+
+  const status = await getDaemonStatus(environment, fetchImplementation)
+  return Response.json(
+    { ok: true, data: status },
+    { headers: { "Cache-Control": "no-store" } }
+  )
+}

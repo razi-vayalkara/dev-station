@@ -1,7 +1,7 @@
 import { PrismaPg } from "@prisma/adapter-pg"
 
-import { PrismaClient } from "@/generated/prisma/client"
-import { getDatabaseUrl } from "@/lib/persistence/environment"
+import { PrismaClient } from "../../generated/prisma/client.ts"
+import { getDatabaseUrl } from "./environment.ts"
 
 const globalDatabase = globalThis as typeof globalThis & {
   devstationPrisma?: PrismaClient
@@ -25,4 +25,16 @@ export function getDatabaseClient(): PrismaClient {
   globalDatabase.devstationPrisma ??= createDatabaseClient(getDatabaseUrl())
 
   return globalDatabase.devstationPrisma
+}
+
+export async function disconnectDatabaseClient(): Promise<void> {
+  const database =
+    process.env.NODE_ENV === "production"
+      ? productionDatabase
+      : globalDatabase.devstationPrisma
+
+  productionDatabase = undefined
+  globalDatabase.devstationPrisma = undefined
+
+  await database?.$disconnect()
 }

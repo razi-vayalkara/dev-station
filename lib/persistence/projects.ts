@@ -1,6 +1,6 @@
-import type { Prisma, PrismaClient, Project } from "@/generated/prisma/client"
-import { getDatabaseClient } from "@/lib/persistence/client"
-import { normalizeWindowsProjectPath } from "@/lib/persistence/paths"
+import type { Prisma, PrismaClient, Project } from "../../generated/prisma/client.ts"
+import { getDatabaseClient } from "./client.ts"
+import { normalizeWindowsProjectPath } from "./paths.ts"
 
 export interface CreateProjectInput {
   name: string

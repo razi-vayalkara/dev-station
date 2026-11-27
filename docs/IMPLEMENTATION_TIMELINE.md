@@ -8,7 +8,7 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | --- | --- | --- | --- | --- |
 | PR-01 | `feat/frontend-foundation` | `main` | Providers, application shell, navigation/status, initial routes, shared states, Kill Port dialog foundation | Initial shadcn setup |
 | PR-02 | `feat/persistence-foundation` | `feat/frontend-foundation` | PostgreSQL/Prisma setup, initial Project and Service schema, migrations, repository/service boundaries | PR-01 |
-| PR-03 | `feat/daemon-foundation` | `feat/persistence-foundation` | Independent Node.js daemon, authenticated loopback HTTP/WebSocket protocol, health and connection lifecycle | PR-02 |
+| PR-03 | `feat/daemon-foundation` | `feat/persistence-foundation` | Independent Node.js daemon, authenticated loopback HTTP contracts, health/readiness, gateway, and connection lifecycle | PR-02 |
 | PR-04 | `feat/project-registration` | `feat/daemon-foundation` | Directory selection bridge, project registration/listing, missing-path handling | PR-03 |
 | PR-05 | `feat/service-configuration` | `feat/project-registration` | Frontend/backend/custom service CRUD, commands, working directories, editable ports | PR-04 |
 | PR-06 | `feat/service-process-controls` | `feat/service-configuration` | Start/stop/restart, process-tree ownership, lifecycle reconciliation | PR-05 |
@@ -31,7 +31,7 @@ The schema captures project and service configuration with defined Windows path 
 
 ### Daemon gate
 
-The daemon starts independently, binds only to loopback by default, authenticates HTTP and WebSocket clients, negotiates a protocol version, reports health, and shuts down predictably. Packaging/key distribution decisions must be resolved before this phase is considered complete.
+The daemon starts independently, binds only to loopback, authenticates HTTP requests, exposes runtime-validated health/readiness contracts, reports real connection state through a fixed server-side gateway, and shuts down predictably. Local development secret generation and the browser trust boundary are documented; packaged key distribution and WebSocket negotiation remain later distribution/streaming work.
 
 ### Project and service gate
 
