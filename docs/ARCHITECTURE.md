@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The repository currently contains a single Next.js App Router application. The root route is a generated placeholder. The only shared UI component is the generated shadcn button; a client theme provider wraps the root layout. There is no database, API layer, process daemon, service domain, or terminal integration yet.
+The repository contains a single Next.js App Router application with the shared frontend shell and a PostgreSQL/Prisma persistence foundation. The initial database schema stores Project and Service configuration. There is no API layer, process daemon, process execution, filesystem integration, or terminal integration yet.
 
 The baseline versions and conventions are intentionally preserved:
 
@@ -70,6 +70,12 @@ Route-specific files should remain near their routes; reusable domain UI belongs
 ## Data and API design
 
 Prisma will provide typed persistence access from server-only modules. Domain services should sit between route handlers/server actions and Prisma so validation, authorization, path normalization, and transaction semantics are not duplicated. Prisma models must not leak directly into client contracts when runtime state is combined with stored data.
+
+The implemented persistence boundary uses Prisma ORM 7.10.1 with the PostgreSQL driver adapter. Generated client code lives outside `node_modules` and is recreated with `npm.cmd run db:generate`. `lib/persistence/` is framework-independent Node.js code shared by the web application and future daemon; `lib/server/database.ts` is the Next.js `server-only` entry point. Client creation is lazy, cached for a long-running process, and explicitly disconnected only by short-lived scripts.
+
+Project path uniqueness uses two stored values: a normalized display path and a lowercase lexical comparison key with a unique constraint. The application normalizes drive casing, separators, dot segments, and trailing separators before writes. Filesystem identity such as junctions, symbolic links, subst drives, and network aliases must be canonicalized by the future trusted daemon before persistence.
+
+Service commands use a separate executable and ordered argument array. Port behavior uses explicit strategies for environment variables, command arguments, and monitoring-only configurations. Database checks validate port range and strategy-specific fields. Deleting a Project cascades to its Services; runtime handles and PIDs are never persisted as evidence of live state.
 
 Use explicit transport schemas for HTTP and WebSocket messages. A shared protocol package or directory should define versioned request, response, event, and error envelopes. Expected event families include daemon connection state, process lifecycle, service logs, port snapshots, and terminal data/exit/resize acknowledgements.
 
