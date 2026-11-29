@@ -1,8 +1,8 @@
-import { FolderOpen, Plus } from "lucide-react"
+import { Plus } from "lucide-react"
 import Link from "next/link"
 
-import { EmptyState } from "@/components/shared/empty-state"
 import { PageHeader } from "@/components/shared/page-header"
+import { ProjectsList } from "@/components/projects/projects-list"
 import { Button } from "@/components/ui/button"
 
 export const metadata = { title: "Projects" }
@@ -22,11 +22,7 @@ export default function ProjectsPage() {
           </Button>
         }
       />
-      <EmptyState
-        icon={<FolderOpen />}
-        title="No projects yet"
-        description="Project registration and storage are unavailable in this version."
-      />
+      <ProjectsList />
     </div>
   )
 }

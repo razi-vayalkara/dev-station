@@ -51,5 +51,8 @@ export function validateDatabaseUrl(
 }
 
 export function getDatabaseUrl(): string {
-  return validateDatabaseUrl(process.env.DATABASE_URL)
+  return validateDatabaseUrl(
+    process.env.DATABASE_URL,
+    process.env.NODE_ENV === "test" ? "devstation_test" : "devstation"
+  )
 }

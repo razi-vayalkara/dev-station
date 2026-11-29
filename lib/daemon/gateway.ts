@@ -89,9 +89,14 @@ export async function handleDaemonStatusRequest(
   fetchImplementation: DaemonFetch = fetch
 ): Promise<Response> {
   const requestUrl = new URL(request.url)
+  const host = request.headers.get("host")
   const origin = request.headers.get("origin")
 
-  if (origin && origin !== requestUrl.origin) {
+  if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/.test(host)) {
+    return gatewayError("INVALID_HOST", "The request Host is not allowed.", 400)
+  }
+
+  if (origin && origin !== `${requestUrl.protocol}//${host ?? requestUrl.host}`) {
     return gatewayError("ORIGIN_NOT_ALLOWED", "The request origin is not allowed.", 403)
   }
 

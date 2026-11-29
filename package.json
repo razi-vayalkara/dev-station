@@ -25,6 +25,7 @@
     "daemon:secret": "tsx scripts/generate-daemon-secret.ts",
     "daemon:typecheck": "tsc -p tsconfig.daemon.json --noEmit",
     "daemon:verify:browser": "node scripts/verify-daemon-browser.mjs",
+    "projects:verify:browser": "node scripts/verify-project-browser.mjs",
     "test:daemon": "tsx --test tests/daemon/*.test.ts",
     "test:persistence": "tsx --test tests/persistence/*.test.ts",
     "test:persistence:integration": "tsx --test tests/persistence/postgresql.integration.ts"

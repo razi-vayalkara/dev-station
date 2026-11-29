@@ -16,6 +16,10 @@ import {
   createProject,
   findProjectByPath,
   findProjectWithServices,
+  getProject,
+  listProjects,
+  removeProject,
+  updateProject,
 } from "@/lib/persistence/projects"
 
 const testDatabaseName = "devstation_test"
@@ -90,7 +94,7 @@ test("rejects duplicate normalized paths and invalid or blank project fields", a
         const duplicate = await createProject(input, database)
         await database.project.delete({ where: { id: duplicate.id } })
       },
-      { code: "P2002" }
+      { code: "PROJECT_ALREADY_EXISTS" }
     )
     for (const rootPath of [" ", "relative/project"]) {
       await assert.rejects(
@@ -113,6 +117,44 @@ test("rejects duplicate normalized paths and invalid or blank project fields", a
       )
     }
   })
+})
+
+test("lists, retrieves, updates, and removes registrations through application persistence", async () => {
+  await withProject(async (project) => {
+    assert.ok((await listProjects(database)).some(({ id }) => id === project.id))
+    assert.equal((await getProject(project.id, database))?.id, project.id)
+    const updated = await updateProject(project.id, { name: "Application update", description: null }, database)
+    assert.equal(updated.name, "Application update")
+    assert.equal(updated._count.services, 0)
+    await removeProject(project.id, database)
+    assert.equal(await getProject(project.id, database), null)
+    await assert.rejects(removeProject(project.id, database), { code: "PROJECT_NOT_FOUND" })
+  })
+})
+
+test("protects root relocation and removal when services are configured", async () => {
+  await withProject(async (project) => {
+    await database.service.create({ data: serviceInput(project.id) })
+    await assert.rejects(updateProject(project.id, { rootPath: `C:\\Other\\${randomUUID()}` }, database), { code: "PROJECT_HAS_SERVICES" })
+    await assert.rejects(removeProject(project.id, database), { code: "PROJECT_HAS_SERVICES" })
+  })
+})
+
+test("protects concurrent registration with the database uniqueness constraint", async () => {
+  const input = projectInput()
+  const results = await Promise.allSettled([
+    createProject(input, database),
+    createProject({ ...input, rootPath: input.rootPath.toUpperCase().replaceAll("\\", "/") }, database),
+  ])
+  const created = results.filter((result): result is PromiseFulfilledResult<Project> => result.status === "fulfilled")
+  try {
+    assert.equal(created.length, 1)
+    const rejected = results.find((result) => result.status === "rejected")
+    assert.ok(rejected && rejected.status === "rejected")
+    assert.equal(rejected.reason.code, "PROJECT_ALREADY_EXISTS")
+  } finally {
+    await database.project.deleteMany({ where: { id: { in: created.map((result) => result.value.id) } } })
+  }
 })
 
 test("loads all service categories through the parent and preserves argument order", async () => {

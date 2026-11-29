@@ -17,10 +17,16 @@ test("preserves drive roots", () => {
   })
 })
 
-test("normalizes UNC paths without removing the share root separator", () => {
-  assert.deepEqual(normalizeWindowsProjectPath("//Server/Share/Folder/"), {
-    rootPath: "\\\\Server\\Share\\Folder",
-    normalizedRootPath: "\\\\server\\share\\folder",
+test("rejects network, device namespace, and drive-relative paths", () => {
+  for (const input of ["//Server/Share/Folder/", "\\\\?\\C:\\work", "\\\\.\\C:\\work", "C:work"]) {
+    assert.throws(() => normalizeWindowsProjectPath(input))
+  }
+})
+
+test("preserves spaces and Unicode while normalizing comparison casing", () => {
+  assert.deepEqual(normalizeWindowsProjectPath("d:/Work Space/日本語/"), {
+    rootPath: "D:\\Work Space\\日本語",
+    normalizedRootPath: "d:\\work space\\日本語",
   })
 })
 

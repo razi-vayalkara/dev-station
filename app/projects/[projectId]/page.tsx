@@ -1,22 +1,13 @@
-import { FolderOpen } from "lucide-react"
-import Link from "next/link"
-
-import { EmptyState } from "@/components/shared/empty-state"
-import { PageHeader } from "@/components/shared/page-header"
-import { Button } from "@/components/ui/button"
+import { ProjectDetailsView } from "@/components/projects/project-details"
 
 export const metadata = { title: "Project details" }
 
-export default function ProjectPage() {
+export default async function ProjectPage({ params, searchParams }: { params: Promise<{ projectId: string }>; searchParams: Promise<{ edit?: string }> }) {
+  const { projectId } = await params
+  const { edit } = await searchParams
   return (
     <div className="mx-auto grid max-w-5xl gap-6">
-      <PageHeader title="Project details" />
-      <EmptyState
-        icon={<FolderOpen />}
-        title="Project details unavailable"
-        description="Project details require project storage."
-        actions={<Button asChild variant="outline"><Link href="/projects">Back to Projects</Link></Button>}
-      />
+      <ProjectDetailsView projectId={projectId} initiallyEditing={edit === "1"} />
     </div>
   )
 }

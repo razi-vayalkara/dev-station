@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has a fixed server-side daemon status gateway; there is still no project API, process execution, filesystem integration, WebSocket transport, port operation, or terminal integration.
+The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has fixed server-side daemon gateways for status, project management, and bounded read-only local directory browsing. Process execution, WebSocket transport, port operations, logs, and terminals are not implemented.
 
 The baseline versions and conventions are intentionally preserved:
 
@@ -69,6 +69,12 @@ types/
 Route-specific files should remain near their routes; reusable domain UI belongs under named component folders. `components/ui/` remains reserved for shadcn primitives and carefully reviewed wrappers. No permanent sidebar is planned.
 
 ## Data and API design
+
+Project registration uses the existing Project table and process-scoped Prisma client. The daemon owns project CRUD orchestration because it must validate the local directory and persist one confirmed normalized path atomically from the caller's perspective. Persistence functions remain framework-independent. Lists are ordered by name, creation time, and identifier; service counts come from relational counts rather than runtime inference. Root relocation and registration removal are rejected while services exist.
+
+The filesystem service is daemon-only and read-only. It discovers accessible drive roots, validates one absolute path, or lists one immediate directory level with a 500-entry hard maximum. It does not return files, recurse, mutate, execute a shell, or follow directory-listing reparse entries. Registration resolves the selected directory through `realpath` before storing it.
+
+Browser traffic uses explicit `/api/projects`, `/api/projects/[projectId]`, and `/api/filesystem/{roots,directories,validate}` mappings. The server-only client builds authenticated upstream requests and validates responses. Browser-facing handlers accept local loopback Host values, reject cross-origin requests, require `X-DevStation-CSRF: 1` for POST/PATCH/DELETE operations, validate bodies/query/identifiers, and never forward browser-selected routes or headers.
 
 Prisma will provide typed persistence access from server-only modules. Domain services should sit between route handlers/server actions and Prisma so validation, authorization, path normalization, and transaction semantics are not duplicated. Prisma models must not leak directly into client contracts when runtime state is combined with stored data.
 
