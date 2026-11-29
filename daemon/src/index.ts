@@ -11,12 +11,16 @@ import {
   startDaemon,
 } from "./lifecycle/server.ts"
 import { disconnectDatabaseClient } from "../../lib/persistence/client.ts"
+import { ProcessManager } from "./process/manager.ts"
 
 async function main(): Promise<void> {
   try {
     const config = validateDaemonEnvironment()
-    const app = createDaemonApp(config)
+    const processManager = new ProcessManager({ protectedPorts: new Set([config.port]) })
+    const app = createDaemonApp(config, { processManager })
     const controller = await startDaemon(config, app, {
+      beginShutdown: () => processManager.beginShutdown(),
+      shutdownProcesses: () => processManager.shutdown(),
       disconnectDatabase: disconnectDatabaseClient,
       onRuntimeError: () => console.error("Daemon HTTP server encountered an error."),
     })

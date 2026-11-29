@@ -1,4 +1,5 @@
 import type { Hono } from "hono"
+import { hasRequestBody } from "../../../lib/contracts/empty-request.ts"
 
 import { projectIdSchema } from "../../../lib/contracts/projects.ts"
 import {
@@ -21,6 +22,8 @@ import {
   getDirectoryAvailability,
   inspectServiceDirectory,
 } from "../services/filesystem.ts"
+import type { ProcessManager } from "../process/manager.ts"
+import { ProcessControlError } from "../process/errors.ts"
 
 function errorBody(code: string, message: string, details?: Array<{ path: string; message: string }>) {
   return { ok: false as const, error: { code, message, ...(details ? { details } : {}) } }
@@ -45,6 +48,13 @@ function statusFor(error: ServicePersistenceError | FilesystemError) {
   if (error.code === "PROJECT_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND" || error.code === "DIRECTORY_NOT_FOUND") return 404 as const
   if (error.code === "SERVICE_ALREADY_EXISTS") return 409 as const
   if (error.code === "DIRECTORY_NOT_ACCESSIBLE") return 403 as const
+  return 400 as const
+}
+
+function processStatus(error: ProcessControlError) {
+  if (error.code === "PROJECT_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND") return 404 as const
+  if (["SERVICE_ALREADY_RUNNING", "SERVICE_BUSY", "PORT_CONFLICT", "ACTIVE_SERVICE_CONFIGURATION_LOCKED", "PROCESS_TERMINATION_UNVERIFIED"].includes(error.code)) return 409 as const
+  if (error.code === "DAEMON_SHUTTING_DOWN") return 503 as const
   return 400 as const
 }
 
@@ -78,7 +88,54 @@ function configurationFields(service: Awaited<ReturnType<typeof getService>>) {
   }
 }
 
-export function registerServiceRoutes(app: Hono) {
+export function registerServiceRoutes(app: Hono, processManager: ProcessManager) {
+  app.get("/projects/:projectId/services/runtime", async (context) => {
+    const ids = identifiers(context.req.param("projectId"))
+    if (!ids) return context.json(errorBody("INVALID_REQUEST", "Project identifier is invalid."), 400)
+    try {
+      return context.json({ ok: true as const, data: await processManager.getProjectRuntime(ids.projectId) })
+    } catch (error) {
+      if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
+      throw error
+    }
+  })
+
+  app.get("/projects/:projectId/services/:serviceId/runtime", async (context) => {
+    const ids = identifiers(context.req.param("projectId"), context.req.param("serviceId"))
+    if (!ids?.serviceId) return context.json(errorBody("INVALID_REQUEST", "Project or service identifier is invalid."), 400)
+    try { return context.json({ ok: true as const, data: await processManager.getRuntime(ids.projectId, ids.serviceId) }) }
+    catch (error) {
+      if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
+      throw error
+    }
+  })
+
+  for (const operation of ["start", "stop", "restart"] as const) {
+    app.post(`/projects/:projectId/services/:serviceId/${operation}`, async (context) => {
+      const ids = identifiers(context.req.param("projectId"), context.req.param("serviceId"))
+      if (!ids?.serviceId) return context.json(errorBody("INVALID_REQUEST", "Project or service identifier is invalid."), 400)
+      if (await hasRequestBody(context.req.raw)) return context.json(errorBody("INVALID_REQUEST", "Process operations do not accept a request body."), 400)
+      try { return context.json({ ok: true as const, data: await processManager[operation](ids.projectId, ids.serviceId) }) }
+      catch (error) {
+        if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
+        throw error
+      }
+    })
+  }
+
+  for (const operation of ["start", "stop"] as const) {
+    app.post(`/projects/:projectId/${operation}`, async (context) => {
+      const ids = identifiers(context.req.param("projectId"))
+      if (!ids) return context.json(errorBody("INVALID_REQUEST", "Project identifier is invalid."), 400)
+      if (await hasRequestBody(context.req.raw)) return context.json(errorBody("INVALID_REQUEST", "Process operations do not accept a request body."), 400)
+      try { return context.json({ ok: true as const, data: await processManager.operateProject(ids.projectId, operation) }) }
+      catch (error) {
+        if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
+        throw error
+      }
+    })
+  }
+
   app.get("/projects/:projectId/services", async (context) => {
     const ids = identifiers(context.req.param("projectId"))
     if (!ids) return context.json(errorBody("INVALID_REQUEST", "Project identifier is invalid."), 400)
@@ -123,20 +180,24 @@ export function registerServiceRoutes(app: Hono) {
     try {
       const ids = identifiers(context.req.param("projectId"), context.req.param("serviceId"))
       if (!ids?.serviceId) return context.json(errorBody("INVALID_REQUEST", "Project or service identifier is invalid."), 400)
+      const serviceId = ids.serviceId
       const parsed = serviceUpdateSchema.safeParse(await readJson(context.req.raw))
       if (!parsed.success) return context.json(errorBody("VALIDATION_ERROR", "Service update is invalid.", issues(parsed.error)), 400)
-      const existing = await getService(ids.projectId, ids.serviceId)
-      const input = { ...parsed.data }
-      if (input.workingDirectory !== undefined) {
-        const project = await getProject(ids.projectId)
-        if (!project) throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
-        input.workingDirectory = (await inspectServiceDirectory(project.rootPath, input.workingDirectory)).displayPath
-      }
-      const complete = serviceConfigurationSchema.safeParse({ ...configurationFields(existing), ...input })
-      if (!complete.success) return context.json(errorBody("INVALID_PORT_CONFIGURATION", "Port configuration is invalid.", issues(complete.error)), 400)
-      const updated = await updateService(ids.projectId, ids.serviceId, input)
+      const updated = await processManager.withConfigurationMutation(ids.projectId, serviceId, async () => {
+        const existing = await getService(ids.projectId, serviceId)
+        const input = { ...parsed.data }
+        if (input.workingDirectory !== undefined) {
+          const project = await getProject(ids.projectId)
+          if (!project) throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
+          input.workingDirectory = (await inspectServiceDirectory(project.rootPath, input.workingDirectory)).displayPath
+        }
+        const complete = serviceConfigurationSchema.safeParse({ ...configurationFields(existing), ...input })
+        if (!complete.success) throw new ServicePersistenceError("INVALID_PORT_CONFIGURATION", "Port configuration is invalid.")
+        return updateService(ids.projectId, serviceId, input)
+      })
       return context.json({ ok: true as const, data: await responseService(updated) })
     } catch (error) {
+      if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
       if (error instanceof ServicePersistenceError || error instanceof FilesystemError) return context.json(errorBody(error.code, error.message), statusFor(error))
       throw error
     }
@@ -145,10 +206,12 @@ export function registerServiceRoutes(app: Hono) {
   app.delete("/projects/:projectId/services/:serviceId", async (context) => {
     const ids = identifiers(context.req.param("projectId"), context.req.param("serviceId"))
     if (!ids?.serviceId) return context.json(errorBody("INVALID_REQUEST", "Project or service identifier is invalid."), 400)
+    const serviceId = ids.serviceId
     try {
-      await removeService(ids.projectId, ids.serviceId)
-      return context.json({ ok: true as const, data: { id: ids.serviceId, removed: true as const } })
+      await processManager.withConfigurationMutation(ids.projectId, serviceId, () => removeService(ids.projectId, serviceId))
+      return context.json({ ok: true as const, data: { id: serviceId, removed: true as const } })
     } catch (error) {
+      if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))
       if (error instanceof ServicePersistenceError) return context.json(errorBody(error.code, error.message), statusFor(error))
       throw error
     }
@@ -156,4 +219,7 @@ export function registerServiceRoutes(app: Hono) {
 
   app.all("/projects/:projectId/services", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
   app.all("/projects/:projectId/services/:serviceId", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
+  app.all("/projects/:projectId/services/runtime", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
+  app.all("/projects/:projectId/services/:serviceId/runtime", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
+  app.all("/projects/:projectId/services/:serviceId/:operation", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
 }

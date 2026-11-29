@@ -80,11 +80,12 @@ export async function handleServiceGateway(
       if (error.kind === "unreachable") return failure("DAEMON_UNAVAILABLE", "The daemon is unavailable.", 503)
       if (error.kind === "invalid_response") return failure("INVALID_UPSTREAM_RESPONSE", "The daemon returned an invalid response.", 502)
       const code = error.upstreamCode ?? "DAEMON_REJECTED"
-      const status = code.endsWith("NOT_FOUND") ? 404 : code === "SERVICE_ALREADY_EXISTS" ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : 400
+      const status = code.endsWith("NOT_FOUND") ? 404 : ["SERVICE_ALREADY_EXISTS", "ACTIVE_SERVICE_CONFIGURATION_LOCKED"].includes(code) ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : 400
       const messages: Record<string, string> = {
         PROJECT_NOT_FOUND: "Project not found.", SERVICE_NOT_FOUND: "Service not found.", SERVICE_ALREADY_EXISTS: "A service with that name already exists in this project.",
         INVALID_SERVICE_DIRECTORY: "The service directory must be inside the registered project directory.", INVALID_PORT_CONFIGURATION: "The port configuration is invalid.",
         DIRECTORY_NOT_FOUND: "The directory does not exist.", DIRECTORY_NOT_ACCESSIBLE: "The directory is not accessible.", VALIDATION_ERROR: "The service input is invalid.", INVALID_REQUEST: "The request is invalid.",
+        ACTIVE_SERVICE_CONFIGURATION_LOCKED: "Stop the service before changing its configuration.",
       }
       return failure(code, messages[code] ?? "The daemon could not complete the request.", status)
     }

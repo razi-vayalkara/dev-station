@@ -24,6 +24,11 @@ import {
   type ServiceCreateInput,
   type ServiceUpdateInput,
 } from "../contracts/services.ts"
+import {
+  projectRuntimeOperationResponseSchema,
+  serviceRuntimeListResponseSchema,
+  serviceRuntimeResponseSchema,
+} from "../contracts/runtime.ts"
 
 export type DaemonFetch = (
   input: string | URL | Request,
@@ -158,6 +163,22 @@ export class DaemonClient {
 
   removeService(projectId: string, serviceId: string) {
     return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}`, serviceRemovalResponseSchema, "DELETE")
+  }
+
+  getServiceRuntimes(projectId: string) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/runtime`, serviceRuntimeListResponseSchema)
+  }
+
+  getServiceRuntime(projectId: string, serviceId: string) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/runtime`, serviceRuntimeResponseSchema)
+  }
+
+  operateService(projectId: string, serviceId: string, operation: "start" | "stop" | "restart") {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/${operation}`, serviceRuntimeResponseSchema, "POST")
+  }
+
+  operateProject(projectId: string, operation: "start" | "stop") {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/${operation}`, projectRuntimeOperationResponseSchema, "POST")
   }
 
   getFilesystemRoots() {

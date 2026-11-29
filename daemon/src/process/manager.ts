@@ -1,0 +1,370 @@
+import { randomUUID } from "node:crypto"
+
+import type { Service } from "../../../generated/prisma/client.ts"
+import type { ProjectRuntimeSummary, ServiceOperationItem, ServiceRuntime } from "../../../lib/contracts/runtime.ts"
+import { getProject, type ProjectRecord } from "../../../lib/persistence/projects.ts"
+import { getService, listServices, ServicePersistenceError } from "../../../lib/persistence/services.ts"
+import { resolveServiceArguments, parseServiceConfiguration } from "../../../lib/services/configuration.ts"
+import { FilesystemError, inspectServiceDirectory } from "../services/filesystem.ts"
+import { NodeProcessAdapter, type ManagedProcess, type ProcessAdapter } from "./adapter.ts"
+import { createChildEnvironment } from "./environment.ts"
+import { ProcessControlError, sanitizedError } from "./errors.ts"
+import { resolveExecutable, type ResolvedExecutable } from "./executable.ts"
+import { KeyedLock } from "./lock.ts"
+import { assertPortAvailable } from "./port.ts"
+import { RuntimeRegistry, type RuntimeEntry } from "./registry.ts"
+import { BoundedOutput } from "./output.ts"
+
+export interface ProcessManagerDependencies {
+  getProject?: (projectId: string) => Promise<ProjectRecord | null>
+  getService?: (projectId: string, serviceId: string) => Promise<Service>
+  listServices?: (projectId: string) => Promise<Service[]>
+  inspectDirectory?: typeof inspectServiceDirectory
+  resolveExecutable?: (input: string, environment?: NodeJS.ProcessEnv) => Promise<ResolvedExecutable>
+  adapter?: ProcessAdapter
+  environment?: NodeJS.ProcessEnv
+  protectedPorts?: ReadonlySet<number>
+  now?: () => Date
+  gracefulStopMs?: number
+  forcedStopMs?: number
+}
+
+function active(entry: RuntimeEntry | undefined): boolean {
+  return !!entry && ["STARTING", "RUNNING", "STOPPING", "UNKNOWN"].includes(entry.status)
+}
+
+function summary(runtimes: ServiceRuntime[]): ProjectRuntimeSummary {
+  const result: ProjectRuntimeSummary = { total: runtimes.length, stopped: 0, starting: 0, running: 0, stopping: 0, failed: 0, unknown: 0 }
+  for (const runtime of runtimes) result[runtime.status.toLowerCase() as keyof Omit<ProjectRuntimeSummary, "total">]++
+  return result
+}
+
+function waitForExit(child: ManagedProcess, timeoutMs: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { cleanup(); resolve(false) }, timeoutMs)
+    const exited = () => { cleanup(); resolve(true) }
+    const lost = () => { cleanup(); resolve(false) }
+    const cleanup = () => { clearTimeout(timer); child.off("exit", exited); child.off("ownershipLost", lost) }
+    child.once("exit", exited)
+    child.once("ownershipLost", lost)
+  })
+}
+
+export class ProcessManager {
+  readonly registry = new RuntimeRegistry()
+  private readonly locks = new KeyedLock()
+  private readonly portLocks = new KeyedLock()
+  private readonly projectLocks = new KeyedLock()
+  private readonly adapter: ProcessAdapter
+  private readonly projectProvider: NonNullable<ProcessManagerDependencies["getProject"]>
+  private readonly serviceProvider: NonNullable<ProcessManagerDependencies["getService"]>
+  private readonly servicesProvider: NonNullable<ProcessManagerDependencies["listServices"]>
+  private readonly inspectDirectory: typeof inspectServiceDirectory
+  private readonly executableResolver: NonNullable<ProcessManagerDependencies["resolveExecutable"]>
+  private readonly environment: NodeJS.ProcessEnv
+  private readonly protectedPorts: ReadonlySet<number>
+  private readonly now: () => Date
+  private readonly gracefulStopMs: number
+  private readonly forcedStopMs: number
+  private shuttingDown = false
+
+  constructor(dependencies: ProcessManagerDependencies = {}) {
+    this.adapter = dependencies.adapter ?? new NodeProcessAdapter()
+    this.projectProvider = dependencies.getProject ?? getProject
+    this.serviceProvider = dependencies.getService ?? getService
+    this.servicesProvider = dependencies.listServices ?? listServices
+    this.inspectDirectory = dependencies.inspectDirectory ?? inspectServiceDirectory
+    this.executableResolver = dependencies.resolveExecutable ?? resolveExecutable
+    this.environment = dependencies.environment ?? process.env
+    this.protectedPorts = dependencies.protectedPorts ?? new Set()
+    this.now = dependencies.now ?? (() => new Date())
+    this.gracefulStopMs = dependencies.gracefulStopMs ?? 1_500
+    this.forcedStopMs = dependencies.forcedStopMs ?? 3_000
+  }
+
+  private mapError(error: unknown): never {
+    if (error instanceof ProcessControlError) throw error
+    if (error instanceof ServicePersistenceError) {
+      if (error.code === "PROJECT_NOT_FOUND" || error.code === "SERVICE_NOT_FOUND") throw new ProcessControlError(error.code, error.message)
+      throw new ProcessControlError("INVALID_RUNTIME_CONFIGURATION", "The stored service configuration is invalid.")
+    }
+    if (error instanceof FilesystemError) throw new ProcessControlError("INVALID_RUNTIME_CONFIGURATION", error.message)
+    throw error
+  }
+
+  private snapshot(entry: RuntimeEntry): ServiceRuntime { return this.registry.snapshot(entry, this.now()) }
+
+  private async load(projectId: string, serviceId: string): Promise<{ project: ProjectRecord; service: Service }> {
+    try {
+      const project = await this.projectProvider(projectId)
+      if (!project) throw new ProcessControlError("PROJECT_NOT_FOUND", "Project not found.")
+      const service = await this.serviceProvider(projectId, serviceId)
+      return { project, service }
+    } catch (error) { this.mapError(error) }
+  }
+
+  async getRuntime(projectId: string, serviceId: string): Promise<ServiceRuntime> {
+    const { service } = await this.load(projectId, serviceId)
+    return this.snapshot(this.registry.read(service.id, projectId, service.configuredPort))
+  }
+
+  async getProjectRuntime(projectId: string): Promise<{ services: ServiceRuntime[]; summary: ProjectRuntimeSummary }> {
+    let services: Service[]
+    try { services = await this.servicesProvider(projectId) } catch (error) { this.mapError(error) }
+    const runtimes = services.map((service) => this.snapshot(this.registry.read(service.id, projectId, service.configuredPort)))
+    return { services: runtimes, summary: summary(runtimes) }
+  }
+
+  async withConfigurationMutation<T>(projectId: string, serviceId: string, operation: () => Promise<T>): Promise<T> {
+    return this.locks.run(serviceId, async () => {
+      const entry = this.registry.get(serviceId)
+      if (entry && entry.projectId !== projectId) throw new ProcessControlError("SERVICE_NOT_FOUND", "Service not found.")
+      if (active(entry)) throw new ProcessControlError("ACTIVE_SERVICE_CONFIGURATION_LOCKED", "Stop the service before changing its configuration.")
+      const result = await operation()
+      this.registry.forget(serviceId)
+      return result
+    })
+  }
+
+  async start(projectId: string, serviceId: string): Promise<ServiceRuntime> {
+    return this.locks.run(serviceId, async () => {
+      try { return await this.startUnlocked(projectId, serviceId) }
+      finally { this.registry.pruneCompleted() }
+    })
+  }
+
+  private async startUnlocked(projectId: string, serviceId: string, skipRunning = false): Promise<ServiceRuntime> {
+    if (this.shuttingDown) throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
+    const { project, service } = await this.load(projectId, serviceId)
+    const port = service.configuredPort
+    return port === null
+      ? this.launch(project, service, skipRunning)
+      : this.portLocks.run(String(port), () => this.launch(project, service, skipRunning))
+  }
+
+  private async launch(project: ProjectRecord, service: Service, skipRunning: boolean): Promise<ServiceRuntime> {
+    const projectId = project.id
+    const serviceId = service.id
+    const entry = this.registry.ensure(service.id, projectId, service.configuredPort)
+    if (skipRunning && entry.status === "RUNNING") return this.snapshot(entry)
+    if (active(entry)) {
+      const code = entry.status === "RUNNING" ? "SERVICE_ALREADY_RUNNING" : "SERVICE_BUSY"
+      throw new ProcessControlError(code, entry.status === "RUNNING" ? "The service is already running." : "The service has another lifecycle operation in progress.")
+    }
+
+    let executable: ResolvedExecutable
+    let arguments_: string[]
+    let directory: Awaited<ReturnType<typeof inspectServiceDirectory>>
+    let portEnvironment: { name: string; value: number } | undefined
+    try {
+      directory = await this.inspectDirectory(project.rootPath, service.workingDirectory)
+      const configuration = parseServiceConfiguration({
+        name: service.name,
+        category: service.category,
+        workingDirectory: service.workingDirectory,
+        executable: service.executable,
+        arguments: service.arguments,
+        configuredPort: service.configuredPort,
+        portStrategy: service.portStrategy,
+        portEnvironmentVariable: service.portEnvironmentVariable,
+        portArguments: service.portArguments,
+      })
+      arguments_ = resolveServiceArguments(configuration)
+      executable = await this.executableResolver(configuration.executable, this.environment)
+      if (configuration.portStrategy === "ENVIRONMENT_VARIABLE" && configuration.configuredPort !== null && configuration.portEnvironmentVariable) {
+        portEnvironment = { name: configuration.portEnvironmentVariable, value: configuration.configuredPort }
+      }
+      await assertPortAvailable(configuration.configuredPort, service.id, this.registry, this.protectedPorts)
+    } catch (error) {
+      if (error instanceof ProcessControlError) throw error
+      try { this.mapError(error) } catch (mapped) {
+        if (mapped instanceof ProcessControlError) throw mapped
+        throw new ProcessControlError("INVALID_RUNTIME_CONFIGURATION", "The stored service configuration cannot be launched.")
+      }
+    }
+
+    if (this.shuttingDown) throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
+
+    const executionId = randomUUID()
+    Object.assign(entry, {
+      projectId, configuredPort: service.configuredPort, status: "STARTING", executionId,
+      child: null, pid: null, startedAt: null, stoppedAt: null, exitCode: null,
+      terminationReason: null, lastError: null, resolvedExecutable: executable.resolvedPath,
+      stopRequested: false,
+    } satisfies Partial<RuntimeEntry>)
+    entry.output = new BoundedOutput()
+
+    let child: ManagedProcess
+    try {
+      child = this.adapter.spawn({
+        executable: executable.spawnPath,
+        arguments: [...executable.argumentPrefix, ...arguments_],
+        cwd: directory.displayPath,
+        env: createChildEnvironment(this.environment, portEnvironment),
+      })
+      entry.child = child
+      entry.pid = child.pid ?? null
+    } catch (error) {
+      entry.status = "FAILED"; entry.stoppedAt = this.now(); entry.terminationReason = "START_FAILED"
+      entry.lastError = error instanceof ProcessControlError ? error.message : "The process could not be created."
+      throw new ProcessControlError("PROCESS_START_FAILED", entry.lastError)
+    }
+
+    const executionOutput = entry.output
+    child.stdout?.on("data", (chunk: Buffer) => executionOutput.append(chunk))
+    child.stderr?.on("data", (chunk: Buffer) => executionOutput.append(chunk))
+    child.on("rootExit", (code: number) => {
+      if (!this.registry.isCurrent(serviceId, executionId)) return
+      entry.pid = null
+      entry.exitCode = code
+      if (!entry.stopRequested) entry.lastError = `The root process exited with code ${code}. The execution remains owned until its job is empty.`
+    })
+    child.once("ownershipLost", () => {
+      if (!this.registry.isCurrent(serviceId, executionId)) return
+      entry.status = "UNKNOWN"
+      entry.pid = null
+      entry.child = null
+      entry.terminationReason = "TERMINATION_UNVERIFIED"
+      entry.lastError = "The process supervisor exited without confirming that the job was empty."
+    })
+    child.on("error", () => {
+      if (!this.registry.isCurrent(serviceId, executionId)) return
+      if (entry.status === "UNKNOWN") return
+      entry.lastError = "The managed process reported an execution error."
+      if (entry.status === "STARTING") {
+        entry.status = "FAILED"; entry.stoppedAt = this.now(); entry.terminationReason = "START_FAILED"; entry.child = null; entry.pid = null
+      }
+    })
+    child.once("exit", (code) => {
+      if (!this.registry.isCurrent(serviceId, executionId)) return
+      entry.exitCode = code
+      entry.stoppedAt = this.now()
+      entry.child = null
+      entry.pid = null
+      if (entry.stopRequested) {
+        entry.status = "STOPPED"
+        entry.lastError = null
+        entry.terminationReason = this.shuttingDown ? "DAEMON_SHUTDOWN" : "REQUESTED"
+        return
+      }
+      if (code === 0) {
+        entry.status = "STOPPED"; entry.terminationReason = "EXITED"
+        entry.lastError = null
+      } else {
+        entry.status = "FAILED"; entry.terminationReason = "CRASHED"
+        entry.lastError = `The process exited unexpectedly${code === null ? "." : ` with code ${code}.`}`
+      }
+      this.registry.pruneCompleted()
+    })
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", () => resolve())
+        child.once("error", reject)
+      })
+    } catch {
+      if (this.registry.isCurrent(serviceId, executionId) && entry.status !== "UNKNOWN") {
+        entry.status = "FAILED"; entry.stoppedAt = this.now(); entry.terminationReason = "START_FAILED"
+        entry.lastError = "The configured process could not be started."; entry.child = null; entry.pid = null
+      }
+      throw new ProcessControlError("PROCESS_START_FAILED", "The configured process could not be started.")
+    }
+    if (!this.registry.isCurrent(serviceId, executionId) || entry.status === "FAILED") {
+      throw new ProcessControlError("PROCESS_START_FAILED", entry.lastError ?? "The configured process exited during startup.")
+    }
+    if (entry.status !== "STARTING") return this.snapshot(entry)
+    if (entry.exitCode === null) entry.pid = child.pid ?? entry.pid
+    if (!entry.pid && entry.exitCode === null) {
+      entry.status = "UNKNOWN"; entry.terminationReason = "START_FAILED"; entry.lastError = "The spawned process identifier is unavailable."
+      throw new ProcessControlError("PROCESS_START_FAILED", entry.lastError)
+    }
+    entry.status = "RUNNING"
+    entry.startedAt = this.now()
+    return this.snapshot(entry)
+  }
+
+  async stop(projectId: string, serviceId: string): Promise<ServiceRuntime> {
+    return this.locks.run(serviceId, () => this.stopUnlocked(projectId, serviceId))
+  }
+
+  private async stopUnlocked(projectId: string, serviceId: string): Promise<ServiceRuntime> {
+    const { service } = await this.load(projectId, serviceId)
+    return this.stopOwned(this.registry.get(service.id) ?? this.registry.read(service.id, projectId, service.configuredPort))
+  }
+
+  private async stopOwned(entry: RuntimeEntry): Promise<ServiceRuntime> {
+    if (!active(entry)) {
+      entry.status = "STOPPED"; entry.child = null; entry.pid = null
+      return this.snapshot(entry)
+    }
+    if (!entry.child || !entry.executionId) {
+      entry.status = "UNKNOWN"; entry.terminationReason = "TERMINATION_UNVERIFIED"
+      entry.lastError = "Process ownership could not be verified."
+      throw new ProcessControlError("PROCESS_TERMINATION_UNVERIFIED", entry.lastError)
+    }
+    const child = entry.child
+    entry.status = "STOPPING"
+    entry.stopRequested = true
+    await this.adapter.terminateTree(child, false)
+    let exited = await waitForExit(child, this.gracefulStopMs)
+    if (!exited && entry.child) {
+      await this.adapter.terminateTree(child, true)
+      exited = await waitForExit(child, this.forcedStopMs)
+    }
+    if (!exited) {
+      entry.status = "UNKNOWN"; entry.terminationReason = "TERMINATION_UNVERIFIED"
+      entry.lastError = "Process group termination could not be verified."
+      throw new ProcessControlError("PROCESS_TERMINATION_UNVERIFIED", entry.lastError)
+    }
+    entry.status = "STOPPED"; entry.stoppedAt ??= this.now(); entry.child = null; entry.pid = null
+    entry.terminationReason = this.shuttingDown ? "DAEMON_SHUTDOWN" : "REQUESTED"
+    this.registry.pruneCompleted()
+    return this.snapshot(entry)
+  }
+
+  async restart(projectId: string, serviceId: string): Promise<ServiceRuntime> {
+    return this.locks.run(serviceId, async () => {
+      const existing = this.registry.get(serviceId)
+      if (active(existing)) await this.stopUnlocked(projectId, serviceId)
+      try { return await this.startUnlocked(projectId, serviceId) }
+      finally { this.registry.pruneCompleted() }
+    })
+  }
+
+  async operateProject(projectId: string, operation: "start" | "stop"): Promise<{ projectId: string; results: ServiceOperationItem[]; summary: ProjectRuntimeSummary }> {
+    return this.projectLocks.run(projectId, () => this.operateProjectUnlocked(projectId, operation))
+  }
+
+  private async operateProjectUnlocked(projectId: string, operation: "start" | "stop") {
+    let services: Service[]
+    try { services = await this.servicesProvider(projectId) } catch (error) { this.mapError(error) }
+    const run = async (service: Service): Promise<ServiceOperationItem> => {
+      try {
+        const runtime = operation === "start"
+          ? await this.locks.run(service.id, () => this.startUnlocked(projectId, service.id, true))
+          : await this.stop(projectId, service.id)
+        return { serviceId: service.id, ok: true, runtime }
+      } catch (error) {
+        const code = error instanceof ProcessControlError ? error.code : operation === "start" ? "PROCESS_START_FAILED" : "PROCESS_STOP_FAILED"
+        return { serviceId: service.id, ok: false, error: { code, message: sanitizedError(error) } }
+      }
+    }
+    const results: ServiceOperationItem[] = []
+    for (let offset = 0; offset < services.length; offset += 4) {
+      results.push(...await Promise.all(services.slice(offset, offset + 4).map(run)))
+      this.registry.pruneCompleted()
+    }
+    return { projectId, results, summary: (await this.getProjectRuntime(projectId)).summary }
+  }
+
+  beginShutdown(): void { this.shuttingDown = true }
+
+  async shutdown(): Promise<void> {
+    this.beginShutdown()
+    const owned = this.registry.values().filter(active)
+    const outcomes = await Promise.allSettled(owned.map((entry) =>
+      this.locks.run(entry.serviceId, () => this.stopOwned(entry))))
+    if (outcomes.some((outcome) => outcome.status === "rejected")) throw new ProcessControlError("PROCESS_STOP_FAILED", "One or more managed processes could not be stopped.")
+  }
+}
