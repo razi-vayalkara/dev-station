@@ -10,6 +10,8 @@ import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
 import { registerServiceRoutes } from "./routes/services.ts"
 import { ProcessManager } from "./process/manager.ts"
+import { PortManager } from "./ports/manager.ts"
+import { registerPortRoutes } from "./routes/ports.ts"
 import {
   createDatabaseReadinessCheck,
   type ReadinessResult,
@@ -20,6 +22,7 @@ export interface DaemonAppDependencies {
   uptime?: () => number
   platform?: () => NodeJS.Platform
   processManager?: ProcessManager
+  portManager?: PortManager
 }
 
 function errorBody(code: string, message: string) {
@@ -37,6 +40,7 @@ export function createDaemonApp(
   const uptime = dependencies.uptime ?? (() => process.uptime())
   const platform = dependencies.platform ?? (() => process.platform)
   const processManager = dependencies.processManager ?? new ProcessManager({ protectedPorts: new Set([config.port]) })
+  const portManager = dependencies.portManager ?? new PortManager(processManager, { protectedPorts: new Set([config.port, config.webPort ?? 7700]) })
 
   app.use("*", secureHeaders())
   app.use("*", async (context, next) => {
@@ -98,6 +102,7 @@ export function createDaemonApp(
   )
 
   registerServiceRoutes(app, processManager)
+  registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app)
 
   for (const route of ["/health/live", "/health/ready", "/system/info"]) {

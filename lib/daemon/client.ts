@@ -29,6 +29,11 @@ import {
   serviceRuntimeListResponseSchema,
   serviceRuntimeResponseSchema,
 } from "../contracts/runtime.ts"
+import {
+  portInspectionResponseSchema,
+  portInventoryResponseSchema,
+  portTerminationResponseSchema,
+} from "../contracts/ports.ts"
 
 export type DaemonFetch = (
   input: string | URL | Request,
@@ -61,10 +66,11 @@ export class DaemonClient {
     path: string,
     schema: z.ZodType<T>,
     method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
-    requestBody?: unknown
+    requestBody?: unknown,
+    requestSignal?: AbortSignal
   ): Promise<T> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.config.requestTimeoutMs)
+    const timeout = AbortSignal.timeout(this.config.requestTimeoutMs)
+    const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout
 
     let response: Response
     try {
@@ -79,18 +85,17 @@ export class DaemonClient {
         body: requestBody === undefined ? undefined : JSON.stringify(requestBody),
         cache: "no-store",
         redirect: "error",
-        signal: controller.signal,
+        signal,
       })
     } catch {
       throw new DaemonClientError("unreachable", "The daemon could not be reached.")
-    } finally {
-      clearTimeout(timer)
     }
 
     let body: unknown
     try {
       body = await response.json()
     } catch {
+      if (signal.aborted) throw new DaemonClientError("unreachable", "The daemon request exceeded its deadline.")
       throw new DaemonClientError("invalid_response", "The daemon returned invalid JSON.")
     }
 
@@ -179,6 +184,18 @@ export class DaemonClient {
 
   operateProject(projectId: string, operation: "start" | "stop") {
     return this.request(`/projects/${encodeURIComponent(projectId)}/${operation}`, projectRuntimeOperationResponseSchema, "POST")
+  }
+
+  getPortInventory(signal?: AbortSignal) {
+    return this.request("/ports", portInventoryResponseSchema, "GET", undefined, signal)
+  }
+
+  inspectPort(port: number, signal?: AbortSignal) {
+    return this.request(`/ports/inspect/${port}`, portInspectionResponseSchema, "GET", undefined, signal)
+  }
+
+  terminatePort(confirmationId: string, signal?: AbortSignal) {
+    return this.request("/ports/terminate", portTerminationResponseSchema, "POST", { confirmationId }, signal)
   }
 
   getFilesystemRoots() {

@@ -29,6 +29,19 @@ export interface ProcessManagerDependencies {
   forcedStopMs?: number
 }
 
+export interface ManagedProcessOwnership {
+  projectId: string
+  projectName: string
+  serviceId: string
+  serviceName: string
+  executionId: string
+}
+
+export interface ManagedOwnershipResolution {
+  owner: ManagedProcessOwnership | null
+  unresolved: boolean
+}
+
 function active(entry: RuntimeEntry | undefined): boolean {
   return !!entry && ["STARTING", "RUNNING", "STOPPING", "UNKNOWN"].includes(entry.status)
 }
@@ -116,6 +129,59 @@ export class ProcessManager {
     return { services: runtimes, summary: summary(runtimes) }
   }
 
+  async resolveManagedOwnership(pid: number, creationTime?: string): Promise<ManagedOwnershipResolution> {
+    let unresolved = false
+    const entries = this.registry.values().filter(active)
+    const deadline = performance.now() + 900
+    for (const entry of entries) {
+      if (performance.now() >= deadline) return { owner: null, unresolved: true }
+      if (!entry.child || !entry.executionId || !entry.child.containsPid) {
+        unresolved = true
+        continue
+      }
+      const child = entry.child
+      const generation = entry.executionId
+      const member = await child.containsPid!(pid, creationTime)
+      if (entry.child !== child || entry.executionId !== generation) {
+        unresolved = true
+        continue
+      }
+      if (member === null) {
+        unresolved = true
+        continue
+      }
+      if (!member) continue
+      if (!entry.projectName || !entry.serviceName) return { owner: null, unresolved: true }
+      return {
+        owner: {
+          projectId: entry.projectId,
+          projectName: entry.projectName,
+          serviceId: entry.serviceId,
+          serviceName: entry.serviceName,
+          executionId: entry.executionId,
+        },
+        unresolved: false,
+      }
+    }
+    return { owner: null, unresolved }
+  }
+
+  async stopConfirmedExecution(owner: ManagedProcessOwnership, pid: number, revalidate: () => Promise<void>, creationTime: string, checkIntent: () => void): Promise<ServiceRuntime> {
+    return this.locks.run(owner.serviceId, async () => {
+      const entry = this.registry.get(owner.serviceId)
+      if (!entry || entry.projectId !== owner.projectId || entry.executionId !== owner.executionId || !active(entry)) {
+        throw new ProcessControlError("PROCESS_OWNERSHIP_CHANGED", "The managed execution changed after inspection.")
+      }
+      await revalidate()
+      const member = entry.child?.containsPid ? await entry.child.containsPid(pid, creationTime) : null
+      if (member !== true) {
+        throw new ProcessControlError("PROCESS_OWNERSHIP_CHANGED", "The listener is no longer verified as part of this execution.")
+      }
+      checkIntent()
+      return this.stopOwned(entry)
+    })
+  }
+
   async withConfigurationMutation<T>(projectId: string, serviceId: string, operation: () => Promise<T>): Promise<T> {
     return this.locks.run(serviceId, async () => {
       const entry = this.registry.get(serviceId)
@@ -189,6 +255,7 @@ export class ProcessManager {
     const executionId = randomUUID()
     Object.assign(entry, {
       projectId, configuredPort: service.configuredPort, status: "STARTING", executionId,
+      projectName: project.name, serviceName: service.name,
       child: null, pid: null, startedAt: null, stoppedAt: null, exitCode: null,
       terminationReason: null, lastError: null, resolvedExecutable: executable.resolvedPath,
       stopRequested: false,

@@ -18,6 +18,7 @@ export interface ManagedProcess extends EventEmitter {
   readonly stderr: Readable | null
   readonly exitCode: number | null
   readonly signalCode: NodeJS.Signals | null
+  containsPid?(pid: number, creationTime?: string): Promise<boolean | null>
 }
 
 export interface ProcessAdapter {
@@ -32,6 +33,8 @@ class WindowsExecution extends EventEmitter implements ManagedProcess {
   exitCode: number | null = null
   readonly signalCode = null
   private readonly supervisor: ChildProcess
+  private readonly membership = new Map<string, (result: boolean | null) => void>()
+  private membershipSequence = 0
 
   constructor(executable: string, specification: SpawnSpecification) {
     super()
@@ -62,9 +65,20 @@ class WindowsExecution extends EventEmitter implements ManagedProcess {
       const lines = (pending + chunk).split("\n")
       pending = lines.pop() ?? ""
       for (const line of lines) {
-        const match = /^([SREFUOD]) ([A-Za-z0-9+/=]+)\r?$/.exec(line)
+        const match = /^([SREFUODM]) ([A-Za-z0-9+/=]+)\r?$/.exec(line)
         if (!match || line.length > 4_100) { protocolFailed = true; break }
         const [, kind, value] = match
+        if (kind === "M") {
+          const decoded = Buffer.from(value, "base64").toString("utf8")
+          const response = /^([A-Za-z0-9-]{1,64})\|([012])$/.exec(decoded)
+          if (!response) { protocolFailed = true; break }
+          const resolve = this.membership.get(response[1])
+          if (resolve) {
+            this.membership.delete(response[1])
+            resolve(response[2] === "2" ? null : response[2] === "1")
+          }
+          continue
+        }
         if ((kind === "O" || kind === "D") && this.pid !== undefined) {
           const stream = kind === "O" ? this.stdout : this.stderr
           stream.write(Buffer.from(value, "base64"))
@@ -94,6 +108,8 @@ class WindowsExecution extends EventEmitter implements ManagedProcess {
     })
     supervisor.once("close", (code) => {
       clearTimeout(timer)
+      for (const resolve of this.membership.values()) resolve(null)
+      this.membership.clear()
       this.stdout.end()
       this.stderr.end()
       if (!protocolFailed && pending === "" && code === 0 && verifiedExit !== undefined) {
@@ -110,8 +126,28 @@ class WindowsExecution extends EventEmitter implements ManagedProcess {
 
   requestStop(): boolean {
     if (!this.supervisor.stdin?.writable) return false
-    this.supervisor.stdin.write("S")
+    this.supervisor.stdin.write("S\n")
     return true
+  }
+
+  containsPid(pid: number, creationTime = "0"): Promise<boolean | null> {
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !/^\d{1,20}$/.test(creationTime) ||
+      !this.supervisor.stdin?.writable || this.membership.size >= 16) return Promise.resolve(null)
+    const input = this.supervisor.stdin
+    const request = `${Date.now().toString(36)}-${(++this.membershipSequence).toString(36)}`
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.membership.delete(request)
+        resolve(null)
+      }, 750)
+      this.membership.set(request, (result) => { clearTimeout(timer); resolve(result) })
+      input.write(`Q ${request} ${pid} ${creationTime}\n`, (error) => {
+        if (!error) return
+        const pending = this.membership.get(request)
+        this.membership.delete(request)
+        pending?.(null)
+      })
+    })
   }
 
   abortSupervisor(): boolean {

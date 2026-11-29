@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has fixed server-side daemon gateways for status, project management, bounded read-only local directory browsing, and service lifecycle control. The daemon owns live service processes and runtime state. Global port inventory/termination, WebSocket transport, real-time logs, and terminals are not implemented.
+The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores configuration. Fixed Next.js gateways cover status, project and service controls, directory browsing, and local port management. The daemon owns service runtime state, listener inspection, and confirmed termination.
 
 The baseline versions and conventions are intentionally preserved:
 
@@ -163,6 +163,14 @@ Service-scoped FIFO locks serialize start, stop, restart, update, and removal. P
 On Windows, a source-controlled Win32 supervisor creates an unnamed Job Object per execution with kill-on-close enabled. `CreateProcessW` assigns the root to the job at creation through `PROC_THREAD_ATTRIBUTE_JOB_LIST`. A separate handle allowlist gives the service NUL input and output pipes. Job and daemon control handles stay private to the supervisor. The job survives root exit, and the daemon releases the runtime entry only after the supervisor reports zero active job members and closes normally. Stop and restart act on the job through the private control pipe. PID is display data.
 
 The supervisor exits on control-pipe EOF. Forced daemon death closes the daemon's endpoint, and forced supervisor death closes the job handle directly. An unexpected supervisor exit leaves a surviving daemon's record `UNKNOWN` when it has no verified job-empty result. Supported job membership covers ordinary CreateProcess descendants, including detached processes. Programs launched by external brokers, services, a container engine, or another process outside the job are outside ownership.
+
+## Local port management
+
+The daemon runs a source-built Windows x64 helper that reads IP Helper owner-PID tables for TCP LISTEN and UDP bound endpoints across IPv4 and IPv6. A numeric port can have several addresses, families, protocols, or owners. Snapshot counts describe the returned inventory and truncation is explicit. Process image paths are retained inside the daemon for protection policy.
+
+The supervisor verifies the candidate's process creation time and membership against its live unnamed Job Object. A managed stop checks the same execution generation under the service lifecycle lock, revalidates the selected endpoint, and reuses Job termination and emptiness verification. External termination checks the selected endpoint and token boundary on a held process handle, waits for process exit, then reports endpoint release or a replacement separately. The daemon consumes an expiring single-use confirmation before attempting the stop.
+
+The Ports page and navbar workflow use the fixed browser gateway with same-origin safeguards, CSRF proof for termination, and server-only bearer credentials. The IPv4 loopback TCP startup probe remains advisory. It can report a matching listener after a failed bind and the service card links to the live inventory. Listener snapshots and confirmations are ephemeral. PR-08 can build on the existing execution identifiers and lifecycle without adding log data to port snapshots.
 
 ## Windows-first constraints
 
