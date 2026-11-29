@@ -69,10 +69,19 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `GET /filesystem/roots` | Accessible local drive roots | Remote shares are excluded |
 | `GET /filesystem/directories` | One bounded directory level | Directories only; no recursive scan |
 | `POST /filesystem/validate` | Canonical path and suggested name | Existing accessible directories only |
+| `GET /projects/:projectId/services` | Ordered persisted service configurations | Parent project must exist |
+| `POST /projects/:projectId/services` | Validate directory and create configuration | Never executes the configured command |
+| `GET /projects/:projectId/services/:serviceId` | One project-owned service | Cross-project access is not allowed |
+| `PATCH /projects/:projectId/services/:serviceId` | Allowlisted configuration update | Validates the complete resulting port strategy |
+| `DELETE /projects/:projectId/services/:serviceId` | Remove configuration only | Never deletes files or stops processes |
 
 The browser never calls these endpoints. It calls the fixed same-origin `GET /api/daemon/status` gateway, which can report Not configured, Connected, Degraded, or Disconnected. Connecting is the browser's initial in-flight state.
 
 Project and filesystem calls likewise pass through fixed same-origin Next.js routes. Mutation-style requests require JSON and the gateway CSRF header. The daemon token is constructed only in server code. Gateway responses are `no-store`, upstream contracts are validated, and operating-system errors are reduced to stable application error codes.
+
+Service configuration uses the same fixed-gateway boundary. Every nested operation verifies project ownership. Create and working-directory updates resolve the registered root and candidate, require an accessible directory, and reject resolved paths outside the root. Later directory unavailability is reported without removing stored configuration.
+
+The daemon stores executable names/paths and ordered arguments but never executes them in this phase. Environment-variable port settings do not mutate the daemon environment or project files. Command-port settings contain ordered arguments and one literal `{{port}}` placeholder. Monitoring-only settings record an expected port without changing or inspecting the real listener.
 
 ## Windows filesystem policy
 
