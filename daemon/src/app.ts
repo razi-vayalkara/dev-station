@@ -12,6 +12,7 @@ import { registerServiceRoutes } from "./routes/services.ts"
 import { ProcessManager } from "./process/manager.ts"
 import { PortManager } from "./ports/manager.ts"
 import { registerPortRoutes } from "./routes/ports.ts"
+import { registerLogRoutes } from "./routes/logs.ts"
 import {
   createDatabaseReadinessCheck,
   type ReadinessResult,
@@ -47,13 +48,14 @@ export function createDaemonApp(
     await next()
     context.header("Cache-Control", "no-store")
   })
-  app.use(
-    "*",
-    timeout(
-      config.requestTimeoutMs,
-      new HTTPException(504, { message: "The request exceeded its deadline." })
-    )
+  const requestTimeout = timeout(
+    config.requestTimeoutMs,
+    new HTTPException(504, { message: "The request exceeded its deadline." })
   )
+  app.use("*", (context, next) => context.req.method === "GET" &&
+    /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(context.req.path)
+    ? next()
+    : requestTimeout(context, next))
   app.use("*", securityMiddleware(config))
   app.use(
     "*",
@@ -101,6 +103,7 @@ export function createDaemonApp(
     })
   )
 
+  registerLogRoutes(app, processManager, config.requestTimeoutMs)
   registerServiceRoutes(app, processManager)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app)

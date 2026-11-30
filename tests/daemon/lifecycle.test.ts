@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { createDaemonApp } from "../../daemon/src/app.js"
 import type { DaemonConfig } from "../../daemon/src/config/environment.js"
-import { DaemonStartupError, startDaemon } from "../../daemon/src/lifecycle/server.js"
+import { DatabaseShutdownTimeout, DaemonStartupError, startDaemon } from "../../daemon/src/lifecycle/server.js"
 import { createDatabaseReadinessCheck } from "../../daemon/src/services/readiness.ts"
 
 const TOKEN = "a".repeat(43)
@@ -57,6 +57,24 @@ test("shutdown releases database resources", async () => {
 
   await controller.shutdown()
   assert.equal(disconnectCount, 1)
+})
+
+test("shutdown attempts database cleanup after process cleanup and bounds a stalled driver", async () => {
+  const daemonConfig = { ...config(), requestTimeoutMs: 25 }
+  const cleanup = Promise.withResolvers<void>()
+  const events: string[] = []
+  const controller = await startDaemon(daemonConfig, app(daemonConfig), {
+    beginShutdown: () => { events.push("admission closed") },
+    shutdownProcesses: async () => { events.push("processes stopped") },
+    disconnectDatabase: () => {
+      events.push("disconnect attempted")
+      return cleanup.promise
+    },
+  })
+  try {
+    await assert.rejects(controller.shutdown(), DatabaseShutdownTimeout)
+    assert.deepEqual(events, ["admission closed", "processes stopped", "disconnect attempted"])
+  } finally { cleanup.resolve() }
 })
 
 test("repeated shutdown calls share one safe cleanup", async () => {

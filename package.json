@@ -4,9 +4,9 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --experimental-transform-types scripts/web-server.mjs dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node --experimental-transform-types scripts/web-server.mjs start",
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
@@ -27,6 +27,10 @@
     "daemon:typecheck": "tsc -p tsconfig.daemon.json --noEmit",
     "daemon:verify:browser": "node scripts/verify-daemon-browser.mjs",
     "projects:verify:browser": "node scripts/verify-project-browser.mjs",
+    "logs:verify:browser": "node scripts/verify-logs-browser.mjs",
+    "logs:verify:tcp": "node scripts/verify-logs-browser.mjs --tcp",
+    "logs:verify:tcp:dev": "set DEVSTATION_NEXT_MODE=dev&& node scripts/verify-logs-browser.mjs --tcp",
+    "logs:verify:browser:dev": "set DEVSTATION_NEXT_MODE=dev&& node scripts/verify-logs-browser.mjs",
     "test:daemon": "npm run daemon:build:supervisor && tsx --test tests/daemon/*.test.ts",
     "test:persistence": "tsx --test tests/persistence/*.test.ts",
     "test:persistence:integration": "tsx --test tests/persistence/postgresql.integration.ts"

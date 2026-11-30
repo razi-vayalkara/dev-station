@@ -14,6 +14,8 @@ import { KeyedLock } from "./lock.ts"
 import { assertPortAvailable } from "./port.ts"
 import { RuntimeRegistry, type RuntimeEntry } from "./registry.ts"
 import { BoundedOutput } from "./output.ts"
+import { LogManager } from "../logs/manager.ts"
+import { LogAdmission, LogAdmissionError } from "../../../lib/log-admission.ts"
 
 export interface ProcessManagerDependencies {
   getProject?: (projectId: string) => Promise<ProjectRecord | null>
@@ -27,6 +29,8 @@ export interface ProcessManagerDependencies {
   now?: () => Date
   gracefulStopMs?: number
   forcedStopMs?: number
+  logManager?: LogManager
+  logAdmission?: LogAdmission
 }
 
 export interface ManagedProcessOwnership {
@@ -66,6 +70,8 @@ function waitForExit(child: ManagedProcess, timeoutMs: number): Promise<boolean>
 
 export class ProcessManager {
   readonly registry = new RuntimeRegistry()
+  readonly logs: LogManager
+  readonly logAdmission: LogAdmission
   private readonly locks = new KeyedLock()
   private readonly portLocks = new KeyedLock()
   private readonly projectLocks = new KeyedLock()
@@ -94,6 +100,8 @@ export class ProcessManager {
     this.now = dependencies.now ?? (() => new Date())
     this.gracefulStopMs = dependencies.gracefulStopMs ?? 1_500
     this.forcedStopMs = dependencies.forcedStopMs ?? 3_000
+    this.logs = dependencies.logManager ?? new LogManager()
+    this.logAdmission = dependencies.logAdmission ?? new LogAdmission(32, 4)
   }
 
   private mapError(error: unknown): never {
@@ -108,18 +116,36 @@ export class ProcessManager {
 
   private snapshot(entry: RuntimeEntry): ServiceRuntime { return this.registry.snapshot(entry, this.now()) }
 
-  private async load(projectId: string, serviceId: string): Promise<{ project: ProjectRecord; service: Service }> {
+  private async load(projectId: string, serviceId: string, signal?: AbortSignal): Promise<{ project: ProjectRecord; service: Service }> {
     try {
+      signal?.throwIfAborted()
       const project = await this.projectProvider(projectId)
+      signal?.throwIfAborted()
       if (!project) throw new ProcessControlError("PROJECT_NOT_FOUND", "Project not found.")
       const service = await this.serviceProvider(projectId, serviceId)
       return { project, service }
     } catch (error) { this.mapError(error) }
   }
 
-  async getRuntime(projectId: string, serviceId: string): Promise<ServiceRuntime> {
-    const { service } = await this.load(projectId, serviceId)
+  async getRuntime(projectId: string, serviceId: string, signal?: AbortSignal): Promise<ServiceRuntime> {
+    const { service } = await this.load(projectId, serviceId, signal)
+    signal?.throwIfAborted()
     return this.snapshot(this.registry.read(service.id, projectId, service.configuredPort))
+  }
+
+  withLogAccess<T>(
+    projectId: string, serviceId: string, request: AbortSignal, timeoutMs: number,
+    read: (executionId: string | null) => T,
+  ): Promise<T> {
+    return this.logAdmission.run(serviceId, request, timeoutMs, async (signal) => {
+      if (this.locks.isBusy(serviceId)) throw new LogAdmissionError("SERVICE_BUSY")
+      await this.getRuntime(projectId, serviceId, signal)
+      signal.throwIfAborted()
+      // This synchronous read cannot interleave with a lifecycle mutation.
+      // A busy service uses the client's retry path instead of queuing a waiter.
+      if (this.locks.isBusy(serviceId)) throw new LogAdmissionError("SERVICE_BUSY")
+      return read(this.registry.get(serviceId)?.executionId ?? null)
+    })
   }
 
   async getProjectRuntime(projectId: string): Promise<{ services: ServiceRuntime[]; summary: ProjectRuntimeSummary }> {
@@ -261,6 +287,7 @@ export class ProcessManager {
       stopRequested: false,
     } satisfies Partial<RuntimeEntry>)
     entry.output = new BoundedOutput()
+    this.logs.startExecution(projectId, serviceId, executionId, this.now())
 
     let child: ManagedProcess
     try {
@@ -275,16 +302,22 @@ export class ProcessManager {
     } catch (error) {
       entry.status = "FAILED"; entry.stoppedAt = this.now(); entry.terminationReason = "START_FAILED"
       entry.lastError = error instanceof ProcessControlError ? error.message : "The process could not be created."
+      this.logs.completeExecution(projectId, serviceId, executionId, "Execution failed to start.", entry.stoppedAt)
       throw new ProcessControlError("PROCESS_START_FAILED", entry.lastError)
     }
 
     const executionOutput = entry.output
-    child.stdout?.on("data", (chunk: Buffer) => executionOutput.append(chunk))
-    child.stderr?.on("data", (chunk: Buffer) => executionOutput.append(chunk))
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (this.logs.ingest(serviceId, executionId, "stdout", chunk)) executionOutput.append(chunk)
+    })
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (this.logs.ingest(serviceId, executionId, "stderr", chunk)) executionOutput.append(chunk)
+    })
     child.on("rootExit", (code: number) => {
       if (!this.registry.isCurrent(serviceId, executionId)) return
       entry.pid = null
       entry.exitCode = code
+      this.logs.system(projectId, serviceId, executionId, `Root process exited with code ${code}; waiting for owned descendants.`)
       if (!entry.stopRequested) entry.lastError = `The root process exited with code ${code}. The execution remains owned until its job is empty.`
     })
     child.once("ownershipLost", () => {
@@ -294,13 +327,17 @@ export class ProcessManager {
       entry.child = null
       entry.terminationReason = "TERMINATION_UNVERIFIED"
       entry.lastError = "The process supervisor exited without confirming that the job was empty."
+      entry.output = new BoundedOutput()
+      this.logs.completeExecution(projectId, serviceId, executionId, "Execution ownership was lost before job emptiness could be verified.", this.now())
     })
     child.on("error", () => {
       if (!this.registry.isCurrent(serviceId, executionId)) return
       if (entry.status === "UNKNOWN") return
       entry.lastError = "The managed process reported an execution error."
+      this.logs.system(projectId, serviceId, executionId, "The managed process reported an execution error.")
       if (entry.status === "STARTING") {
         entry.status = "FAILED"; entry.stoppedAt = this.now(); entry.terminationReason = "START_FAILED"; entry.child = null; entry.pid = null
+        this.logs.completeExecution(projectId, serviceId, executionId, "Execution failed to start.", entry.stoppedAt)
       }
     })
     child.once("exit", (code) => {
@@ -313,6 +350,7 @@ export class ProcessManager {
         entry.status = "STOPPED"
         entry.lastError = null
         entry.terminationReason = this.shuttingDown ? "DAEMON_SHUTDOWN" : "REQUESTED"
+        this.logs.completeExecution(projectId, serviceId, executionId, this.shuttingDown ? "Execution stopped during daemon shutdown." : "Execution stopped by request.", entry.stoppedAt)
         return
       }
       if (code === 0) {
@@ -322,6 +360,7 @@ export class ProcessManager {
         entry.status = "FAILED"; entry.terminationReason = "CRASHED"
         entry.lastError = `The process exited unexpectedly${code === null ? "." : ` with code ${code}.`}`
       }
+      this.logs.completeExecution(projectId, serviceId, executionId, code === 0 ? "Execution exited." : `Execution failed with exit code ${code}.`, entry.stoppedAt)
       this.registry.pruneCompleted()
     })
 
@@ -425,13 +464,23 @@ export class ProcessManager {
     return { projectId, results, summary: (await this.getProjectRuntime(projectId)).summary }
   }
 
-  beginShutdown(): void { this.shuttingDown = true }
+  beginShutdown(): void {
+    this.shuttingDown = true
+    this.logAdmission.shutdown()
+    this.logs.closeStreams()
+  }
+
+  forgetServiceLogs(serviceId: string): void {
+    this.logAdmission.invalidate(serviceId.toLowerCase())
+    this.logs.forgetService(serviceId.toLowerCase())
+  }
 
   async shutdown(): Promise<void> {
     this.beginShutdown()
     const owned = this.registry.values().filter(active)
     const outcomes = await Promise.allSettled(owned.map((entry) =>
       this.locks.run(entry.serviceId, () => this.stopOwned(entry))))
+    this.logs.shutdown()
     if (outcomes.some((outcome) => outcome.status === "rejected")) throw new ProcessControlError("PROCESS_STOP_FAILED", "One or more managed processes could not be stopped.")
   }
 }
