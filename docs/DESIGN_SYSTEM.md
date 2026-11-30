@@ -1,5 +1,9 @@
 # DevStation Design System
 
+## Application shell
+
+Use the shared application shell for every product route. It fills the dynamic viewport without document scrolling: navigation remains above the scrollable main region and the status bar remains below it. Page components should use the height supplied by the shell and must not add viewport-height calculations or fixed offsets. Nested flex layouts that own internal scrolling need `min-h-0`; intentional terminal, log, picker, and long-dialog scroll regions remain local to those components.
+
 ## Settings and diagnostics
 
 Settings use the existing card, form, semantic color, focus-ring, typography, and responsive grid conventions. Editable browser preferences are grouped separately from read-only diagnostics and environment-managed connection information. Radix Nova Select controls group theme, picker, terminal, service, and log filter choices. Switch controls handle boolean settings, RadioGroup handles port-owner selection, and Textarea handles project descriptions. The shared picker uses Input, Button and Dialog. xterm retains its specialized keyboard surface.

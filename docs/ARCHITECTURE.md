@@ -48,6 +48,8 @@ Keeping the daemon independent prevents process lifecycles from being coupled to
 
 The planned frontend uses server components by default and introduces client boundaries only for providers, interactive controls, live subscriptions, dialogs, and the terminal.
 
+The application shell is a viewport-constrained vertical flex layout. The existing navigation and status bar are non-shrinking siblings of a `min-height: 0` main region, and that main region owns route-content scrolling. `html` and `body` remain non-scrolling; independently scrollable terminals, log output, directory listings, and portal-based overlays retain their own scroll boundaries.
+
 Proposed top-level paths:
 
 ```text

@@ -122,12 +122,14 @@
     @apply border-border outline-ring/50;
     }
   body {
-    @apply bg-background text-foreground;
+    @apply fixed inset-0 h-full w-full bg-background text-foreground;
+    overflow: clip;
     }
   button:not(:disabled), [role="button"]:not(:disabled) {
     cursor: pointer;
     }
   html {
-    @apply font-sans;
+    @apply h-full font-sans;
+    overflow: clip;
     }
 }
