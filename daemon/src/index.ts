@@ -13,18 +13,23 @@ import {
 } from "./lifecycle/server.ts"
 import { disconnectDatabaseClient } from "../../lib/persistence/client.ts"
 import { ProcessManager } from "./process/manager.ts"
+import { TerminalManager } from "./terminals/manager.ts"
+import { createDaemonTerminalTransport } from "./terminals/transport.ts"
 
 async function main(): Promise<void> {
   try {
     const config = validateDaemonEnvironment()
     const processManager = new ProcessManager({ protectedPorts: new Set([config.port]) })
-    const app = createDaemonApp(config, { processManager })
+    const terminalManager = new TerminalManager()
+    const app = createDaemonApp(config, { processManager, terminalManager })
+    const terminalTransport: { current?: ReturnType<typeof createDaemonTerminalTransport> } = {}
     const controller = await startDaemon(config, app, {
-      beginShutdown: () => processManager.beginShutdown(),
-      shutdownProcesses: () => processManager.shutdown(),
+      beginShutdown: () => { processManager.beginShutdown(); terminalManager.beginShutdown(); terminalTransport.current?.shutdown() },
+      shutdownProcesses: async () => { await terminalManager.shutdown(); await processManager.shutdown() },
       disconnectDatabase: disconnectDatabaseClient,
       onRuntimeError: () => console.error("Daemon HTTP server encountered an error."),
     })
+    terminalTransport.current = createDaemonTerminalTransport(controller.server as unknown as import("node:http").Server, config, terminalManager)
 
     installShutdownHandlers(controller, (error) => {
       console.error("Daemon shutdown failed.")

@@ -104,11 +104,12 @@ export async function handleProjectGateway(
       if (error.kind === "unreachable") return failure("DAEMON_UNAVAILABLE", "The daemon is unavailable.", 503)
       if (error.kind === "invalid_response") return failure("INVALID_UPSTREAM_RESPONSE", "The daemon returned an invalid response.", 502)
       const code = error.upstreamCode ?? "DAEMON_REJECTED"
-      const status = code.endsWith("NOT_FOUND") || code === "DIRECTORY_NOT_FOUND" ? 404 : code === "PROJECT_ALREADY_EXISTS" || code === "PROJECT_HAS_SERVICES" ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : 400
+      const status = code.endsWith("NOT_FOUND") || code === "DIRECTORY_NOT_FOUND" ? 404 : ["PROJECT_ALREADY_EXISTS", "PROJECT_HAS_SERVICES", "PROJECT_HAS_TERMINALS"].includes(code) ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : 400
       const messages: Record<string, string> = {
         PROJECT_NOT_FOUND: "Project not found.",
         PROJECT_ALREADY_EXISTS: "That directory is already registered.",
         PROJECT_HAS_SERVICES: "Remove configured services before changing or removing this project.",
+        PROJECT_HAS_TERMINALS: "Terminate associated terminals before removing this project.",
         DIRECTORY_NOT_FOUND: "The directory does not exist.",
         DIRECTORY_NOT_ACCESSIBLE: "The directory is not accessible.",
         INVALID_PROJECT_DIRECTORY: "The selected path is not a directory.",

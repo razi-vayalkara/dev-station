@@ -11,6 +11,7 @@ if (process.platform === "win32") {
   for (const [sourceName, outputName] of [
     ["JobSupervisor.cs", "DevStation.JobSupervisor.exe"],
     ["PortManager.cs", "DevStation.PortManager.exe"],
+    ["TerminalSupervisor.cs", "DevStation.TerminalSupervisor.exe"],
   ]) {
     const source = fileURLToPath(new URL(`../daemon/windows/${sourceName}`, import.meta.url))
     const result = spawnSync(compiler, ["/nologo", "/warnaserror+", "/optimize+", "/platform:x64", `/out:${join(directory, outputName)}`, source], { stdio: "inherit", windowsHide: true })

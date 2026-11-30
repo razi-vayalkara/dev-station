@@ -13,6 +13,8 @@ import { ProcessManager } from "./process/manager.ts"
 import { PortManager } from "./ports/manager.ts"
 import { registerPortRoutes } from "./routes/ports.ts"
 import { registerLogRoutes } from "./routes/logs.ts"
+import { registerTerminalRoutes } from "./routes/terminals.ts"
+import { TerminalManager } from "./terminals/manager.ts"
 import {
   createDatabaseReadinessCheck,
   type ReadinessResult,
@@ -24,6 +26,7 @@ export interface DaemonAppDependencies {
   platform?: () => NodeJS.Platform
   processManager?: ProcessManager
   portManager?: PortManager
+  terminalManager?: TerminalManager
 }
 
 function errorBody(code: string, message: string) {
@@ -42,6 +45,7 @@ export function createDaemonApp(
   const platform = dependencies.platform ?? (() => process.platform)
   const processManager = dependencies.processManager ?? new ProcessManager({ protectedPorts: new Set([config.port]) })
   const portManager = dependencies.portManager ?? new PortManager(processManager, { protectedPorts: new Set([config.port, config.webPort ?? 7700]) })
+  const terminalManager = dependencies.terminalManager ?? new TerminalManager()
 
   app.use("*", secureHeaders())
   app.use("*", async (context, next) => {
@@ -104,9 +108,10 @@ export function createDaemonApp(
   )
 
   registerLogRoutes(app, processManager, config.requestTimeoutMs)
+  registerTerminalRoutes(app, terminalManager)
   registerServiceRoutes(app, processManager)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
-  registerProjectRoutes(app)
+  registerProjectRoutes(app, terminalManager)
 
   for (const route of ["/health/live", "/health/ready", "/system/info"]) {
     app.all(route, (context) =>

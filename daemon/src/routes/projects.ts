@@ -23,6 +23,7 @@ import {
   listDirectories,
   listFilesystemRoots,
 } from "../services/filesystem.ts"
+import { TerminalManagerError, type TerminalManager } from "../terminals/manager.ts"
 
 function errorBody(code: string, message: string, details?: Array<{ path: string; message: string }>) {
   return { ok: false as const, error: { code, message, ...(details ? { details } : {}) } }
@@ -61,7 +62,7 @@ async function readJson(request: Request): Promise<unknown> {
   }
 }
 
-export function registerProjectRoutes(app: Hono) {
+export function registerProjectRoutes(app: Hono, terminalManager?: TerminalManager) {
   app.get("/projects", async (context) => {
     const projects = await listProjects()
     return context.json({ ok: true as const, data: { projects: projects.map(summary) } })
@@ -114,9 +115,11 @@ export function registerProjectRoutes(app: Hono) {
     const id = projectIdSchema.safeParse(context.req.param("id"))
     if (!id.success) return context.json(errorBody("INVALID_REQUEST", "Project identifier is invalid."), 400)
     try {
-      await removeProject(id.data)
+      if (terminalManager) await terminalManager.withProjectRemoval(id.data, () => removeProject(id.data))
+      else await removeProject(id.data)
       return context.json({ ok: true as const, data: { id: id.data, removed: true as const } })
     } catch (error) {
+      if (error instanceof TerminalManagerError) return context.json(errorBody(error.code, error.message), 409)
       if (error instanceof ProjectPersistenceError) return context.json(errorBody(error.code, error.message), statusFor(error))
       throw error
     }

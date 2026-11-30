@@ -1,14 +1,15 @@
 import "dotenv/config"
 
 import assert from "node:assert/strict"
-import { spawn } from "node:child_process"
+import { spawn, execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import pg from "pg"
+import { WebSocket as NodeWebSocket } from "ws"
 import { pressureProgram, verifyTcp } from "./verify-logs-tcp.mjs"
 
 const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
@@ -18,6 +19,8 @@ const browserPath = process.env.DEVSTATION_BROWSER ?? "C:\\Program Files (x86)\\
 const token = randomBytes(32).toString("base64url")
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
+const terminalsOnly = process.argv.includes("--terminals")
+const terminalFinal = process.argv.includes("--terminal-final")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
 const projectRoot = join(fixture, "Log Project Unicode")
 let daemon
@@ -33,12 +36,17 @@ let tokenSeen = false
 const pending = new Map()
 const browserErrors = []
 const hmrReloads = new Set()
+let hmrConnected = false
+let originalClipboard
+let clipboardChanged = false
+let dialogChoice = true
+const hmrSockets = new Set()
 
-async function waitFor(check, label, timeout = nextMode === "dev" ? 30_000 : 15_000) {
+async function waitFor(check, label, timeout = nextMode === "dev" ? 30_000 : 15_000, interval = 75) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     try { if (await check()) return } catch { }
-    await delay(75)
+    await delay(interval)
   }
   throw new Error(`Timed out waiting for ${label}`)
 }
@@ -73,7 +81,7 @@ async function api(path, init = {}) {
   const mutation = init.method && init.method !== "GET"
   const response = await fetch(new URL(path, app), {
     ...init,
-    headers: { Accept: "application/json", ...(mutation ? { "X-DevStation-CSRF": "1" } : {}), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+    headers: { Accept: "application/json", ...(mutation ? { "X-DevStation-CSRF": "1", Origin: app.origin } : {}), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     signal: AbortSignal.timeout(5_000),
   })
   return { response, body: await response.json() }
@@ -127,7 +135,8 @@ async function openBrowser(profile) {
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
-  browser = start(browserPath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], browserEnvironment)
+  browser = spawn(browserPath, [...(terminalFinal ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !terminalFinal, stdio: "ignore" })
+  browser.on("error", () => {})
   let target
   await waitFor(async () => {
     const active = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "")
@@ -143,6 +152,9 @@ async function openBrowser(profile) {
     if (message.id) pending.get(message.id)?.(message)
     if (message.method === "Runtime.exceptionThrown") browserErrors.push("uncaught exception")
     if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") browserErrors.push("console error")
+    if (message.method === "Page.javascriptDialogOpening") void command("Page.handleJavaScriptDialog", { accept: dialogChoice }).catch(() => {})
+    if (message.method === "Network.webSocketCreated" && new URL(message.params.url).pathname === "/_next/hmr") hmrSockets.add(message.params.requestId)
+    if (message.method === "Network.webSocketHandshakeResponseReceived" && message.params.response.status === 101 && hmrSockets.has(message.params.requestId)) hmrConnected = true
     if (nextMode === "dev" && message.method === "Network.webSocketFrameReceived" && message.params.response.opcode === 1) {
       try {
         const frame = JSON.parse(message.params.response.payloadData)
@@ -151,6 +163,7 @@ async function openBrowser(profile) {
     }
   }
   for (const domain of ["Page", "Runtime", "Network"]) await command(`${domain}.enable`)
+  if (terminalFinal) await command("Page.bringToFront")
   await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => undefined)
 }
 
@@ -159,6 +172,18 @@ async function navigate(path) {
   await waitFor(() => evaluate(`location.pathname===${literal(path)}&&!!document.querySelector('main')`), path)
 }
 
+// All clipboard bytes stay in this short-lived process and are never logged.
+function clipboard(commandText) {
+  const encoded = Buffer.from("[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + commandText, "utf16le").toString("base64")
+  try {
+    return execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded],
+      { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).replace(/\r?\n$/, "")
+  } catch {
+    throw new Error("Windows clipboard fixture access failed.")
+  }
+}
+function getClipboard() { return clipboard("Get-Clipboard -Raw") }
+
 try {
   await database.connect()
   assert.equal((await database.query('SELECT COUNT(*)::int AS count FROM "Project"')).rows[0].count, 0, "Empty devstation_test database required")
@@ -166,7 +191,12 @@ try {
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
   const environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port }
-  daemon = start(process.execPath, ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" })
+  const terminalHome = join(fixture, "terminal-profile")
+  if (terminalsOnly) await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
+  daemon = start(process.execPath, ["dist/daemon/src/index.js"], {
+    ...environment, NODE_ENV: "test",
+    ...(terminalsOnly ? { USERPROFILE: terminalHome, APPDATA: join(terminalHome, "AppData", "Roaming"), PSREADLINE_HISTORY_SAVE: "0" } : {}),
+  })
   next = startNext(environment)
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "compiled runtimes", 20_000)
 
@@ -180,7 +210,267 @@ try {
   assert.equal(service.response.status, 201)
   serviceId = service.body.data.id
 
-  if (tcpOnly) {
+  if (terminalFinal) {
+    originalClipboard = getClipboard()
+    clipboardChanged = true
+    const typeCommand = async (text) => {
+      await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+      await command("Input.insertText", { text })
+      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+    }
+    await openBrowser(join(fixture, "edge-profile"))
+    await navigate("/terminal")
+    await see("No terminal sessions", "main")
+    await evaluate(`${control("New Terminal", "main")}.click()`)
+    await waitFor(async () => (await api("/api/terminals")).body.data.terminals[0]?.status === "DETACHED" || (await api("/api/terminals")).body.data.terminals[0]?.status === "RUNNING", "native terminal startup", 10_000)
+    if (!(await evaluate("!!document.querySelector('.xterm-rows')"))) await press("Refresh terminals", "main")
+    try { await see("PS ", ".xterm-rows") }
+    catch (error) {
+      console.error("Terminal state diagnostic:", await evaluate("document.querySelector('main')?.innerText.slice(0,700)"), (await api("/api/terminals")).body.data.terminals.map(({ status, attached }) => ({ status, attached })))
+      throw error
+    }
+    const terminal = (await api("/api/terminals")).body.data.terminals[0]
+    const marker = "CLIP_FIXTURE_λ_42"
+    await typeCommand(`Write-Output ('CLIP_FIXTURE_' + [char]0x03BB + '_42')`)
+    await see(marker, ".xterm-rows")
+    const points = await evaluate(`(() => {
+      const row = [...document.querySelectorAll('.xterm-rows > div')].find(e => e.textContent.includes(${literal(marker)}))
+      if (!row) return null
+      const range = document.createRange(); range.selectNodeContents(row)
+      const width = document.createElement('canvas').getContext('2d')
+      width.font = getComputedStyle(row).font
+      const cell = width.measureText('W').width
+      const rect = row.getBoundingClientRect(), start = row.textContent.indexOf(${literal(marker)})
+      return { x1: rect.x + start * cell + 1, x2: rect.x + (start + ${marker.length}) * cell - 1, y: rect.y + rect.height / 2 }
+    })()`)
+    assert.ok(points, "clipboard selection row was absent")
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x: points.x1, y: points.y })
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: points.x2, y: points.y })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: points.x2, y: points.y })
+    await press("Copy", "main")
+    await waitFor(() => getClipboard() === marker, "actual Windows clipboard selected text")
+    await evaluate("navigator.clipboard.writeText('SHORTCUT_SENTINEL')")
+    await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 10 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 10 })
+    assert.ok(getClipboard() === marker, "selected text copy shortcut changed the expected clipboard value")
+    const plainPaste = "Write-Output ('PASTE_'+'ONCE')"
+    await evaluate(`navigator.clipboard.writeText(${literal(plainPaste)})`)
+    assert.ok(getClipboard() === plainPaste, "plain paste fixture did not reach the Windows clipboard")
+    await press("Paste", "main")
+    await see("Write-Output ('PASTE_'+'ONCE')", ".xterm-rows")
+    await typeCommand("")
+    await see("PASTE_ONCE", ".xterm-rows")
+    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='PASTE_ONCE').length"), 1)
+    const unicodePaste = "Write-Output ('UNICODE_' + [char]0x03BB)"
+    await evaluate(`navigator.clipboard.writeText(${literal(unicodePaste)})`)
+    assert.ok(getClipboard() === unicodePaste, "Unicode paste fixture did not reach the Windows clipboard")
+    await press("Paste", "main")
+    await see("Write-Output ('UNICODE_' + [char]0x03BB)", ".xterm-rows")
+    await typeCommand("")
+    await see("UNICODE_λ", ".xterm-rows")
+    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='UNICODE_λ').length"), 1)
+    await evaluate(`navigator.clipboard.writeText(${literal("Write-Output ('MULTILINE_'+'CANCEL')\r\nWrite-Output ('MULTILINE_'+'SECOND')")})`)
+    dialogChoice = false
+    await press("Paste", "main")
+    await delay(200)
+    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('MULTILINE_CANCEL')"), false)
+    dialogChoice = true
+    await press("Paste", "main")
+    await see("Write-Output ('MULTILINE_'+'SECOND')", ".xterm-rows")
+    await typeCommand("")
+    await see("MULTILINE_SECOND", ".xterm-rows")
+    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='MULTILINE_SECOND').length"), 1)
+    await command("Browser.setPermission", { origin: app.origin, permission: { name: "clipboard-read" }, setting: "denied" })
+    await press("Paste", "main")
+    await see("Clipboard access was denied.", "main")
+    await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
+    const sentinel = "SAFE_CLIPBOARD_SENTINEL"
+    await evaluate(`navigator.clipboard.writeText(${literal(sentinel)})`)
+    await typeCommand("[Console]::Write([char]27 + ']52;c;Rk9SR0VE' + [char]7); [Console]::Write([char]27 + ']52;c;?' + [char]7); [Console]::Write([char]27 + ']0;FORGED_TITLE' + [char]7); [Console]::Write([char]27 + ']8;;https://example.invalid/' + [char]7 + 'UNSAFE_LINK' + [char]27 + ']8;;' + [char]7); Write-Output ('OSC_'+'DONE')")
+    await see("OSC_DONE", ".xterm-rows")
+    assert.ok(getClipboard() === sentinel, "terminal output changed the Windows clipboard")
+    assert.equal(await evaluate("document.title.includes('FORGED_TITLE')"), false)
+    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('SAFE_CLIPBOARD_SENTINEL')"), false)
+    const linkPoint = await evaluate(`(() => { const row=[...document.querySelectorAll('.xterm-rows > div')].find(e=>e.textContent.includes('UNSAFE_LINK')); if(!row)return null; const ctx=document.createElement('canvas').getContext('2d');ctx.font=getComputedStyle(row).font;const r=row.getBoundingClientRect();return {x:r.x+(row.textContent.indexOf('UNSAFE_LINK')+3)*ctx.measureText('W').width,y:r.y+r.height/2} })()`)
+    assert.ok(linkPoint, "synthetic terminal link was not rendered")
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...linkPoint })
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...linkPoint })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...linkPoint })
+    assert.equal(await evaluate("location.pathname"), "/terminal")
+    await typeCommand("Write-Output ('NORMAL_'+'BUFFER_SENTINEL')")
+    await see("NORMAL_BUFFER_SENTINEL", ".xterm-rows")
+    const pasteConsumer = join(fixture, "paste-consumer.cjs")
+    await writeFile(pasteConsumer, `process.stdin.setRawMode?.(true);let n=0;console.log('PASTE_CONSUMER_READY');process.stdin.on('data',b=>{n+=b.length;if(n>=60000){console.log('LARGE_PASTE_OK:'+n);process.exit(0)}});process.stdin.resume();`, "utf8")
+    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${pasteConsumer.replaceAll("'", "''")}'`)
+    await see("PASTE_CONSUMER_READY", ".xterm-rows")
+    await evaluate("navigator.clipboard.writeText('x'.repeat(60000))")
+    assert.ok(getClipboard() === "x".repeat(60_000), "large paste fixture did not reach the Windows clipboard")
+    await press("Paste", "main")
+    await see("LARGE_PASTE_OK:60000", ".xterm-rows")
+    const altFixture = join(fixture, "alternate-screen.cjs")
+    await writeFile(altFixture, `const esc='\\x1b[';let n=0;const draw=()=>process.stdout.write(esc+'2J'+esc+'H'+esc+'2;4H'+esc+'31mALT_SCREEN_'+(++n)+esc+'0m'+esc+'4;8HRESIZE_READY');process.stdout.write(esc+'?1049h'+esc+'?25l');draw();process.stdout.on('resize',draw);process.stdin.on('data',b=>{if(b.includes(113)){process.stdout.write(esc+'?25h'+esc+'?1049l');process.exit(0)}else draw()});process.stdin.resume();`, "utf8")
+    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`)
+    await see("ALT_SCREEN_1", ".xterm-rows")
+    assert.equal(await evaluate("document.querySelectorAll('.xterm-cursor').length"), 0)
+    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('NORMAL_BUFFER_SENTINEL')"), false)
+    await typeCommand("r")
+    await see("ALT_SCREEN_2", ".xterm-rows")
+    const beforeResize = (await api(`/api/terminals/${terminal.id}`)).body.data.dimensions
+    await command("Emulation.setDeviceMetricsOverride", { width: 768, height: 900, deviceScaleFactor: 1, mobile: false })
+    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.dimensions.columns !== beforeResize.columns, "native resize acknowledgment")
+    await typeCommand("r")
+    await see("ALT_SCREEN_3", ".xterm-rows")
+    await command("Page.reload")
+    await see("ALT_SCREEN_", ".xterm-rows")
+    assert.equal((await api(`/api/terminals/${terminal.id}`)).body.data.instanceId, terminal.instanceId)
+    await stop(next)
+    next = startNext(environment)
+    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
+    await navigate("/terminal")
+    await see("ALT_SCREEN_", ".xterm-rows")
+    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.status === "RUNNING", "alternate viewer reattachment")
+    await delay(500)
+    await typeCommand("q")
+    await see("NORMAL_BUFFER_SENTINEL", ".xterm-rows")
+    await waitFor(() => evaluate("document.querySelectorAll('.xterm-cursor').length > 0"), "restored visible terminal cursor")
+    await typeCommand("Write-Output ('AFTER_'+'ALT_OK')")
+    await see("AFTER_ALT_OK", ".xterm-rows")
+    await press("Terminate", "main")
+    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.exit?.cleanupVerified, "alternate terminal cleanup")
+    await navigate(`/projects/${projectId}`)
+    await press("Terminal", "main")
+    await press("New Terminal", "[role=dialog]")
+    await see("PS ", ".xterm-rows")
+    const projectTerminal = (await api("/api/terminals")).body.data.terminals.find(item => item.projectId === projectId)
+    assert.ok(projectTerminal)
+    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`)
+    await see("ALT_SCREEN_1", ".xterm-rows")
+    await press("Close", "[role=dialog]")
+    await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "project drawer closure")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "alternate drawer detach")
+    await press("Terminal", "main")
+    await waitFor(() => evaluate("!!document.querySelector('[role=dialog]')"), "project drawer reopening")
+    await see("ALT_SCREEN_1", ".xterm-rows")
+    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
+    await typeCommand("q")
+    await see("PS ", ".xterm-rows")
+    await press("Terminate", "[role=dialog]")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "alternate drawer cleanup")
+    assert.equal(tokenSeen, false)
+    assert.deepEqual(browserErrors, [])
+    console.log(`terminal final browser mode=${nextMode}; clipboard OS copy/paste/Unicode/multiline/failure/OSC=true; alternate screen/refresh/web restart=true`)
+  } else if (terminalsOnly) {
+    const typeCommand = async (text) => {
+      await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+      await command("Input.insertText", { text })
+      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+    }
+    await openBrowser(join(fixture, "edge-profile"))
+    await navigate("/terminal")
+    await see("No terminal sessions", "main")
+    if (nextMode === "dev") assert.equal(hmrConnected, true)
+    for (const theme of ["Light", "Dark", "System"]) {
+      await press("Change theme")
+      const option = `([...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.trim() === ${literal(theme)}))`
+      await waitFor(() => evaluate(`!!${option}`), `${theme} theme option`)
+      await evaluate(`${option}.click()`)
+      await waitFor(() => evaluate(`localStorage.getItem('theme') === ${literal(theme.toLowerCase())}`), `${theme} terminal theme`)
+      await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "closed theme menu")
+    }
+    await press("New Terminal", "main")
+    await see("PS ", ".xterm-rows")
+    await typeCommand("Write-Output ('DEVSTATION_'+'BROWSER_OK')")
+    await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
+    await typeCommand("Write-Output ('UNICODE_' + [char]0x03BB)")
+    await see("UNICODE_λ", ".xterm-rows")
+    await typeCommand("Write-Host ('ANSI_'+'RED') -ForegroundColor Red")
+    await waitFor(() => evaluate("Array.from(document.querySelectorAll('.xterm-rows [class*=xterm-fg-]')).some(el => el.textContent.includes('ANSI_RED'))"), "rendered ANSI colour")
+    await typeCommand("Start-Sleep -Seconds 15")
+    await delay(750)
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 })
+    await delay(300)
+    await typeCommand("Write-Output ('AFTER_'+'INTERRUPT')")
+    await waitFor(() => evaluate("document.querySelector('.xterm-rows').innerText.includes('AFTER_INTERRUPT')"), "Ctrl+C interrupted foreground work", 5_000)
+    await press("Rename terminal", "main")
+    await evaluate("document.querySelector('input[aria-label=\"Terminal name\"]').select()")
+    await command("Input.insertText", { text: "Global fixture" })
+    await press("Save", "main")
+    await see("Global fixture", "main")
+    await command("Page.reload")
+    await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
+    const current = (await api("/api/terminals")).body.data.terminals[0]
+    await press("Terminate", "main")
+    await waitFor(async () => (await api(`/api/terminals/${current.id}`)).body.data.exit?.cleanupVerified, "terminal cleanup")
+    await navigate(`/projects/${projectId}`)
+    await press("Terminal", "main")
+    await press("New Terminal", "[role=dialog]")
+    await see("PS ", ".xterm-rows")
+    await typeCommand("Write-Output ('CWD_' + (Get-Location).Path)")
+    await waitFor(() => evaluate(`document.querySelector('.xterm-rows').textContent.toLowerCase().includes(${literal(("CWD_" + projectRoot).toLowerCase())})`), "actual PowerShell project working directory")
+    const projectTerminal = (await api("/api/terminals")).body.data.terminals.find((item) => item.projectId === projectId)
+    assert.equal(projectTerminal.startingDirectory.toLowerCase(), projectRoot.toLowerCase())
+    await press("Expand terminal drawer", "[role=dialog]")
+    await press("Restore terminal drawer", "[role=dialog]")
+    for (const width of [320, 768, 1440]) {
+      await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
+      await delay(200)
+      const layout = await evaluate(`(() => {
+        const edge = document.querySelector('[role=dialog]').getBoundingClientRect()
+        return { viewport: innerWidth, page: document.documentElement.scrollWidth,
+          drawer: [edge.left, edge.right], overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
+      })()`)
+      assert.ok(layout.page <= width && layout.drawer[0] >= -1 && layout.drawer[1] <= width + 1, `terminal drawer at ${width}px: ${JSON.stringify(layout)}`)
+    }
+    await press("Close", "[role=dialog]")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "drawer detach")
+    assert.equal((await api(`/api/projects/${projectId}`, { method: "DELETE" })).body.error.code, "PROJECT_HAS_TERMINALS")
+    const attachPath = `/api/terminals/${projectTerminal.id}/attach`
+    const ticket = (await api(attachPath, { method: "POST", body: "{}" })).body.data.ticket
+    const endpoint = `ws://${app.host}/api/terminals/connect`
+    const protocols = ["devstation-terminal-v1", ticket]
+    for (const options of [{}, { origin: "http://invalid.test" }, { origin: app.origin, headers: { Host: "localhost:12345" } }]) {
+      const denied = new NodeWebSocket(endpoint, protocols, { ...options, handshakeTimeout: 2_000 })
+      denied.on("error", () => undefined)
+      assert.equal(await new Promise((resolve) => denied.once("close", resolve)), 1006)
+    }
+    const paused = new NodeWebSocket(endpoint, protocols, { origin: app.origin, handshakeTimeout: 2_000 })
+    paused.on("error", () => undefined)
+    try {
+      await new Promise((resolve, reject) => { paused.once("open", resolve); paused.once("error", reject) })
+      paused.pause()
+      await navigate("/terminal")
+      await press("New Terminal", "main")
+      await see("PS ", ".xterm-rows")
+      const healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
+      assert.ok(healthy)
+      await typeCommand("Write-Output ('INDEPENDENT_'+'VIEWER_OK')")
+      await see("INDEPENDENT_VIEWER_OK", ".xterm-rows")
+      await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "paused terminal socket reclamation", 37_000, 500)
+      const closed = new Promise((resolve) => paused.once("close", resolve))
+      paused.resume()
+      assert.equal(await Promise.race([closed, delay(2_000, "still open")]), 1006)
+      const replay = new NodeWebSocket(endpoint, protocols, { origin: app.origin, handshakeTimeout: 2_000 })
+      replay.on("error", () => undefined)
+      assert.equal(await new Promise((resolve) => replay.once("close", resolve)), 1006)
+      assert.equal((await api(`/api/terminals/${healthy.id}`, { method: "DELETE" })).response.status, 200)
+    } finally { paused.terminate(); paused.resume() }
+    await stop(next)
+    next = startNext(environment)
+    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
+    await navigate("/terminal")
+    await press("Project PowerShell", "main")
+    await see("PS ", ".xterm-rows")
+    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
+    await press("Terminate", "main")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "project terminal cleanup")
+    assert.equal(tokenSeen, false)
+    assert.deepEqual(browserErrors, [])
+    console.log(`terminal browser mode=${nextMode}, executed command, refreshed, terminated, and detached the project viewer`)
+  } else if (tcpOnly) {
     await verifyTcp({ app, upstream, token, base: `/api/projects/${projectId}/services/${serviceId}`, trigger, api, waitFor })
   } else {
 
@@ -379,6 +669,9 @@ try {
   console.log("refresh=true; retained_gap_visible=true; daemon_replacement_visible=true")
   }
 } finally {
+  if (clipboardChanged && socket?.readyState === WebSocket.OPEN) {
+    await evaluate(`navigator.clipboard.writeText(${literal(originalClipboard ?? "")})`).catch(() => undefined)
+  }
   socket?.close()
   await stop(browser)
   if (serviceId && app) await api(`/api/projects/${projectId}/services/${serviceId}/stop`, { method: "POST" }).catch(() => undefined)

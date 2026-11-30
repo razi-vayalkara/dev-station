@@ -190,9 +190,9 @@ export function KillPortDialog() {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline">
+        <Button variant="outline" className="max-[399px]:size-8 max-[399px]:p-0">
           <Unplug aria-hidden="true" data-icon="inline-start" />
-          Kill Port
+          <span className="max-[399px]:sr-only">Kill Port</span>
         </Button>
       </DialogTrigger>
       <DialogContent
