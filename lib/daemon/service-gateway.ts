@@ -11,6 +11,7 @@ import {
 } from "../contracts/services.ts"
 import { validateDaemonEnvironment, type Environment } from "../../daemon/src/config/environment.ts"
 import { DaemonClient, DaemonClientError, type DaemonFetch } from "./client.ts"
+import { parseBoundedJson } from "./request-body.ts"
 
 export type ServiceGatewayOperation =
   | { kind: "service-list"; projectId: string }
@@ -21,11 +22,6 @@ export type ServiceGatewayOperation =
 
 function failure(code: string, message: string, status: number) {
   return Response.json({ ok: false, error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } })
-}
-
-async function jsonInput<T>(request: Request, schema: z.ZodType<T>) {
-  if (request.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return null
-  try { return schema.safeParse(await request.json()) } catch { return null }
 }
 
 function validateRequest(request: Request, mutation: boolean): Response | undefined {
@@ -61,13 +57,13 @@ export async function handleServiceGateway(
     if (operation.kind === "service-list") {
       result = await client.getServices(projectId.data); schema = serviceListResponseSchema
     } else if (operation.kind === "service-create") {
-      const input = await jsonInput(request, serviceCreateSchema)
+      const input = await parseBoundedJson(request, serviceCreateSchema)
       if (!input?.success) return failure("VALIDATION_ERROR", "Service input is invalid.", 400)
       result = await client.createService(projectId.data, input.data); schema = serviceResponseSchema
     } else if (operation.kind === "service-detail") {
       result = await client.getService(projectId.data, serviceId!.data); schema = serviceResponseSchema
     } else if (operation.kind === "service-update") {
-      const input = await jsonInput(request, serviceUpdateSchema)
+      const input = await parseBoundedJson(request, serviceUpdateSchema)
       if (!input?.success) return failure("VALIDATION_ERROR", "Service update is invalid.", 400)
       result = await client.updateService(projectId.data, serviceId!.data, input.data); schema = serviceResponseSchema
     } else {

@@ -2,6 +2,20 @@
 
 Interactive sessions use the daemon terminal manager and an x64 Windows terminal helper built by the existing supervisor build command. The shell registry is in memory and independent of managed services. See [terminal ownership and transport](prs/PR-09-powershell-terminals.md).
 
+The authenticated `/system/diagnostics` endpoint is read-only and fixed. It reports the daemon instance UUID, Node version, architecture, active managed-service count, and capacity-reserving terminal count from the live managers. It does not run database work or enumerate the operating system. `/health/live` remains independent of PostgreSQL; `/health/ready` shares one bounded probe even after the HTTP deadline until the underlying Prisma operation actually settles.
+
+The custom web listener configures Node to allow 5,000 ms for headers and 10,000 ms for receipt of the entire HTTP request. Node checks incomplete connections every 500 ms. Expiration can take until the next sweep, plus any event-loop scheduling delay. The 5,000 ms keep-alive timeout applies to idle sockets after a completed response. The general socket inactivity timeout remains disabled.
+
+Once the request is received, SSE responses and native folder-picker responses can remain open under their own lifecycle rules. Upgraded terminal sockets use the WebSocket transport lifecycle. SSE keeps its separate 30-second blocked-write and final-flush deadlines. The web listener still caps headers at 100 and fixed JSON gateways stream-parse at most 16 KiB before Zod validation. The daemon independently enforces its 16 KiB body limit and authenticated Host/Origin policy. See the [Node.js HTTP server documentation](https://nodejs.org/download/release/v22.23.3/docs/api/http.html#httpcreateserveroptions-requestlistener).
+
+### Windows folder picker
+
+`POST /api/filesystem/select-folder` uses the configured web Host, exact browser Origin and CSRF header. The fixed daemon `POST /filesystem/select-folder` requires the loopback Host and server-side bearer credential. Its strict body allows an optional local-drive directory hint and registered project ID. The daemon checks canonical paths and, for services, realpath-based containment. The response contains a result status and the canonical path only when selection succeeds.
+
+The x64 .NET Framework 4.x build produces `dist/daemon/windows/DevStation.FolderPicker.exe`. It uses Windows Forms `FolderBrowserDialog` on an STA thread in the daemon's interactive user desktop. The helper disables the New Folder button and receives only the validated hint through an argument array. It runs under the current user's permissions and returns a single base64 UTF-8 path through a bounded pipe. The dialog has its own window and can appear behind the browser. Session-zero services and processes lacking an interactive window station are unsupported. See the [Windows Forms folder dialog reference](https://learn.microsoft.com/en-us/dotnet/api/system.windows.forms.folderbrowserdialog?view=netframework-4.8).
+
+One request is admitted globally before project lookup, path inspection or helper launch. There is no queue. The 120-second deadline includes lookup, dialog and selection validation. Browser disconnect, explicit cancellation, and daemon shutdown cancel the operation. The daemon closes the helper's control pipe and requests termination. The helper also exits on control-pipe EOF if its daemon disappears. Admission stays occupied until child close and any in-flight validation settle. The browser can cancel immediately and ignores results from obsolete requests. No project or service lifecycle lock is held while browsing.
+
 DevStation's independent Node.js daemon provides authenticated health, readiness, project registration, bounded directory browsing, managed service lifecycle control, and local listener inspection and termination.
 
 ## Local configuration

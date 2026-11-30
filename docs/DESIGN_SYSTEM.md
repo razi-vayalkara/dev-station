@@ -1,5 +1,9 @@
 # DevStation Design System
 
+## Settings and diagnostics
+
+Settings use the existing card, form, semantic color, focus-ring, typography, and responsive grid conventions. Editable browser preferences are grouped separately from read-only diagnostics and environment-managed connection information. Radix Nova Select controls group theme, picker, terminal, service, and log filter choices. Switch controls handle boolean settings, RadioGroup handles port-owner selection, and Textarea handles project descriptions. The shared picker uses Input, Button and Dialog. xterm retains its specialized keyboard surface.
+
 ## Existing foundation
 
 The generated shadcn setup is the source of truth and must be extended rather than replaced. `components.json` records the `radix-nova` style produced by the existing b24 setup, React Server Components, TypeScript, Tailwind CSS variables, neutral base color, subtle menu accent, and Lucide as the icon library. Its aliases and registry settings remain unchanged unless a reviewed requirement demands a migration.

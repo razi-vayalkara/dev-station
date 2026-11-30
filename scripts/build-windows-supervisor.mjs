@@ -8,13 +8,14 @@ if (process.platform === "win32") {
   if (!existsSync(compiler)) throw new Error("Building the Windows job supervisor requires the Windows .NET Framework 4.x x64 C# compiler.")
   const directory = fileURLToPath(new URL("../dist/daemon/windows", import.meta.url))
   mkdirSync(directory, { recursive: true })
-  for (const [sourceName, outputName] of [
+  for (const [sourceName, outputName, ...options] of [
     ["JobSupervisor.cs", "DevStation.JobSupervisor.exe"],
     ["PortManager.cs", "DevStation.PortManager.exe"],
     ["TerminalSupervisor.cs", "DevStation.TerminalSupervisor.exe"],
+    ["FolderPicker.cs", "DevStation.FolderPicker.exe", "/reference:System.Windows.Forms.dll"],
   ]) {
     const source = fileURLToPath(new URL(`../daemon/windows/${sourceName}`, import.meta.url))
-    const result = spawnSync(compiler, ["/nologo", "/warnaserror+", "/optimize+", "/platform:x64", `/out:${join(directory, outputName)}`, source], { stdio: "inherit", windowsHide: true })
+    const result = spawnSync(compiler, ["/nologo", "/warnaserror+", "/optimize+", "/platform:x64", ...options, `/out:${join(directory, outputName)}`, source], { stdio: "inherit", windowsHide: true })
     if (result.error) throw result.error
     if (result.status !== 0) process.exitCode = result.status ?? 1
   }

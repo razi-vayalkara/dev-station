@@ -1,9 +1,9 @@
 import "dotenv/config"
-import { createServer } from "node:http"
 import { parseArgs } from "node:util"
 import { EventEmitter, once } from "node:events"
 import { createLogHttpHandler } from "../lib/daemon/log-http-server.ts"
 import { createTerminalWebSocketGateway } from "../lib/daemon/terminal-websocket-server.ts"
+import { createWebHttpListener } from "./web-http-listener.mjs"
 
 const { positionals: [mode], values } = parseArgs({
   allowPositionals: true,
@@ -23,7 +23,7 @@ process.env.DEVSTATION_WEB_PORT = String(port)
 process.env.DEVSTATION_WEB_HOST = hostname === "::1" ? "[::1]" : hostname
 
 const { default: next } = await import("next")
-const server = createServer()
+const server = createWebHttpListener()
 // The custom listener selects a single upgrade owner. Next registers its HMR
 // handler on this emitter when it receives its first ordinary request.
 const nextUpgrades = new EventEmitter()

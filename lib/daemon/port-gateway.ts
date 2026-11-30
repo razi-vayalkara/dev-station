@@ -12,6 +12,7 @@ import {
   type Environment,
 } from "../../daemon/src/config/environment.ts"
 import { DaemonClient, DaemonClientError, type DaemonFetch } from "./client.ts"
+import { parseBoundedJson } from "./request-body.ts"
 
 export type PortGatewayOperation =
   | { kind: "inventory" }
@@ -97,17 +98,14 @@ export async function handlePortGateway(
         "Content-Type must be application/json.",
         400
       )
-    let input: unknown
-    try {
-      input = await request.json()
-    } catch {
+    const parsed = await parseBoundedJson(request, terminationConfirmationSchema)
+    if (!parsed) {
       return failure(
         "INVALID_REQUEST",
         "The request body must be valid JSON.",
         400
       )
     }
-    const parsed = terminationConfirmationSchema.safeParse(input)
     if (!parsed.success)
       return failure(
         "VALIDATION_ERROR",

@@ -2,6 +2,12 @@
 
 DevStation uses PostgreSQL for durable project and service configuration and Prisma ORM for typed access. Live process handles, PIDs, terminal state, and daemon connectivity do not belong in this database.
 
+## PR-10 operational security review
+
+The 2026-11-30 read-only inspection found PostgreSQL 18.3 on port 5432 with `listen_addresses = '*'`, `ssl = off`, `max_connections = 100`, and SCRAM-SHA-256 HBA entries limited to `127.0.0.1` and `::1`. HBA currently blocks non-loopback clients, but binding every interface still expands host-level exposure if HBA is later relaxed. Separately approved host administration should set `listen_addresses` to loopback and confirm Windows Firewall rules; DevStation does not modify or restart shared PostgreSQL.
+
+The inspected application connection used the `postgres` superuser. Production operation should use a dedicated login with ownership/migration rights scoped to `devstation`, and a separate test credential scoped to `devstation_test`. Credentials remain only in server environment configuration. Both databases were migration-current and connectivity verification passed; no PR-10 schema or migration was required.
+
 ## Prerequisites
 
 - Node.js 22 LTS (Prisma 7.10.1 also supports Node.js `^20.19`, `^22.12`, and `>=24`).

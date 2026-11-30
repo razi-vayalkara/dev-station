@@ -1,4 +1,5 @@
 import { errorEnvelopeSchema } from "../contracts/api"
+import { FOLDER_PICKER_ROUTE, folderPickerResponseSchema, type FolderPickerRequest } from "../contracts/folder-picker"
 import {
   directoryListingResponseSchema,
   directoryValidationResponseSchema,
@@ -51,3 +52,9 @@ export async function removeProject(id: string) { return (await request(`/api/pr
 export async function fetchRoots(signal?: AbortSignal) { return (await request("/api/filesystem/roots", filesystemRootsResponseSchema, { signal })).data.roots }
 export async function fetchDirectories(path: string, signal?: AbortSignal) { const query = new URLSearchParams({ path, limit: "200" }); return (await request(`/api/filesystem/directories?${query}`, directoryListingResponseSchema, { signal })).data }
 export async function validateDirectory(path: string) { return (await request("/api/filesystem/validate", directoryValidationResponseSchema, { method: "POST", body: JSON.stringify({ path }) })).data }
+
+export async function selectNativeFolder(input: FolderPickerRequest, signal: AbortSignal) {
+  return (await request(`/api${FOLDER_PICKER_ROUTE}`, folderPickerResponseSchema, {
+    method: "POST", body: JSON.stringify(input), signal,
+  })).data
+}

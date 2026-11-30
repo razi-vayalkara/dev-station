@@ -11,6 +11,7 @@ import { errorEnvelopeSchema } from "../../lib/contracts/api.js"
 import {
   livenessResponseSchema,
   readinessResponseSchema,
+  runtimeDiagnosticsResponseSchema,
   systemInfoResponseSchema,
 } from "../../lib/contracts/daemon.js"
 
@@ -169,6 +170,26 @@ test("returns only safe system information", async () => {
   assert.deepEqual(Object.keys(body.data).sort(), ["platform", "uptimeSeconds", "version"])
   assert.equal(body.data.platform, "win32")
   assert.equal(body.data.uptimeSeconds, 12.3)
+})
+
+test("returns bounded authoritative runtime diagnostics", async () => {
+  const instanceId = "2dd250d7-0fe1-4f27-915c-287794b65d13"
+  const response = await createDaemonApp(config, {
+    checkReadiness: async () => ({ ready: true, latencyMs: 1 }),
+    instanceId,
+    nodeVersion: () => "v24.0.0",
+    architecture: () => "x64",
+  }).request("/system/diagnostics", { headers: requestHeaders() })
+  const body = runtimeDiagnosticsResponseSchema.parse(await response.json())
+
+  assert.deepEqual(body.data, {
+    instanceId,
+    nodeVersion: "v24.0.0",
+    architecture: "x64",
+    activeManagedServices: 0,
+    activeTerminalSessions: 0,
+  })
+  assert.doesNotMatch(JSON.stringify(body), /token|password|environment/i)
 })
 
 test("uses stable error envelopes for unknown routes and unsupported methods", async () => {

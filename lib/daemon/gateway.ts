@@ -18,6 +18,24 @@ async function getSafeSystemInfo(client: DaemonClient) {
   }
 }
 
+async function getSafeDiagnostics(client: DaemonClient) {
+  try {
+    return (await client.getRuntimeDiagnostics()).data
+  } catch {
+    return undefined
+  }
+}
+
+function webRuntime() {
+  return {
+    status: "available" as const,
+    nodeVersion: process.version,
+    platform: process.platform,
+    architecture: process.arch,
+    uptimeSeconds: Math.max(0, Math.round(process.uptime() * 10) / 10),
+  }
+}
+
 export async function getDaemonStatus(
   environment: Environment = process.env,
   fetchImplementation: DaemonFetch = fetch
@@ -31,6 +49,7 @@ export async function getDaemonStatus(
       state: "not_configured",
       message: "Daemon connection is not configured.",
       observedAt: observedAt(),
+      webRuntime: webRuntime(),
     }
   }
 
@@ -46,6 +65,7 @@ export async function getDaemonStatus(
         error.upstreamCode === "DATABASE_UNAVAILABLE"
       ) {
         const info = await getSafeSystemInfo(client)
+        const diagnostics = await getSafeDiagnostics(client)
         return {
           state: "degraded",
           message: "Daemon is reachable, but its database is unavailable.",
@@ -53,12 +73,16 @@ export async function getDaemonStatus(
           version: info?.version ?? liveness.data.version,
           platform: info?.platform,
           uptimeSeconds: info?.uptimeSeconds,
+          connection: { host: config.host, port: config.port, managedBy: "environment" },
+          diagnostics,
+          webRuntime: webRuntime(),
         }
       }
       throw error
     }
 
     const info = await getSafeSystemInfo(client)
+    const diagnostics = await getSafeDiagnostics(client)
     return {
       state: "connected",
       message: "Daemon and database are ready.",
@@ -66,12 +90,17 @@ export async function getDaemonStatus(
       version: info?.version ?? liveness.data.version,
       platform: info?.platform,
       uptimeSeconds: info?.uptimeSeconds,
+      connection: { host: config.host, port: config.port, managedBy: "environment" },
+      diagnostics,
+      webRuntime: webRuntime(),
     }
   } catch {
     return {
       state: "disconnected",
       message: "Daemon is unreachable or rejected the gateway connection.",
       observedAt: observedAt(),
+      connection: { host: config.host, port: config.port, managedBy: "environment" },
+      webRuntime: webRuntime(),
     }
   }
 }
@@ -92,7 +121,7 @@ export async function handleDaemonStatusRequest(
   const host = request.headers.get("host")
   const origin = request.headers.get("origin")
 
-  if (host && !/^(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/.test(host)) {
+  if (!host || !/^(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/.test(host)) {
     return gatewayError("INVALID_HOST", "The request Host is not allowed.", 400)
   }
 

@@ -84,6 +84,11 @@ export async function verifyTcp({ app, upstream, token, base, trigger, api, wait
     const healthy = await connect(app, base + "/logs/stream", { healthy: true })
     assert.equal(healthy.status, 200)
     assert.equal(healthy.headers.authorization, undefined)
+    const idleStarted = performance.now()
+    await waitFor(() => heartbeats >= 1, "idle SSE heartbeat after the HTTP reception deadline", 20_000)
+    assert.ok(performance.now() - idleStarted > 10_000)
+    assert.equal(downstreamState(healthy.port), "ESTABLISHED")
+    console.log(`Idle SSE viewer heartbeat at ${Math.round(performance.now() - idleStarted)} ms.`)
     for (let cycle = 1; cycle <= 2; cycle++) {
       assert.equal((await api(base + "/start", { method: "POST" })).response.status, 200)
       const paused = await Promise.all([
