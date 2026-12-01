@@ -380,8 +380,10 @@ try {
       await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
     }
     await openBrowser(join(fixture, "edge-profile"))
+    assert.equal((await fetch(new URL("/terminal", app))).status, 404)
     await navigate("/terminal")
-    const fullTerminalAccess = await evaluate(`(() => ({
+    await see("This page could not be found.", "main")
+    const removedTerminalAccess = await evaluate(`(() => ({
       navbarTerminalControls: [...document.querySelectorAll('header a, header button')].filter((item) => item.textContent.trim() === 'Terminal' || /terminal panel/i.test(item.getAttribute('aria-label') || '')).length,
       statusTerminalControls: document.querySelectorAll('footer [data-terminal-panel-toggle]').length,
       pressed: document.querySelector('footer [data-terminal-panel-toggle]')?.getAttribute('aria-pressed'),
@@ -389,18 +391,24 @@ try {
       disabled: document.querySelector('footer [data-terminal-panel-toggle]')?.getAttribute('aria-disabled'),
       integratedPanel: !!document.querySelector('[data-terminal-panel]'),
     }))()`)
-    assert.deepEqual(fullTerminalAccess, {
+    assert.deepEqual(removedTerminalAccess, {
       navbarTerminalControls: 0,
       statusTerminalControls: 1,
-      pressed: "true",
-      current: "page",
-      disabled: "true",
+      pressed: "false",
+      current: null,
+      disabled: null,
       integratedPanel: false,
     })
-    await see("No terminal sessions", "main")
-    await evaluate(`${control("New Terminal", "main")}.click()`)
+    await navigate("/projects")
+    await waitFor(
+      () => evaluate("Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"),
+      "hydrated terminal workspace toggle"
+    )
+    await evaluate("document.querySelector('footer [data-terminal-panel-toggle]').click()")
+    await see("No terminal sessions", "[data-terminal-panel]")
+    await evaluate(`${control("New Terminal", "[data-terminal-panel]")}.click()`)
     await waitFor(async () => (await api("/api/terminals")).body.data.terminals[0]?.status === "DETACHED" || (await api("/api/terminals")).body.data.terminals[0]?.status === "RUNNING", "native terminal startup", 10_000)
-    if (!(await evaluate("!!document.querySelector('.xterm-rows')"))) await press("Refresh terminals", "main")
+    if (!(await evaluate("!!document.querySelector('.xterm-rows')"))) await press("Refresh terminals", "[data-terminal-panel]")
     try { await see("PS ", ".xterm-rows") }
     catch (error) {
       console.error("Terminal state diagnostic:", await evaluate("document.querySelector('main')?.innerText.slice(0,700)"), (await api("/api/terminals")).body.data.terminals.map(({ status, attached }) => ({ status, attached })))
@@ -424,7 +432,7 @@ try {
     await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x: points.x1, y: points.y })
     await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: points.x2, y: points.y })
     await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: points.x2, y: points.y })
-    await press("Copy", "main")
+    await press("Copy", "[data-terminal-panel]")
     await waitFor(() => getClipboard() === marker, "actual Windows clipboard selected text")
     await evaluate("navigator.clipboard.writeText('SHORTCUT_SENTINEL')")
     await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
@@ -434,7 +442,7 @@ try {
     const plainPaste = "Write-Output ('PASTE_'+'ONCE')"
     await evaluate(`navigator.clipboard.writeText(${literal(plainPaste)})`)
     assert.ok(getClipboard() === plainPaste, "plain paste fixture did not reach the Windows clipboard")
-    await press("Paste", "main")
+    await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('PASTE_'+'ONCE')", ".xterm-rows")
     await typeCommand("")
     await see("PASTE_ONCE", ".xterm-rows")
@@ -442,7 +450,7 @@ try {
     const unicodePaste = "Write-Output ('UNICODE_' + [char]0x03BB)"
     await evaluate(`navigator.clipboard.writeText(${literal(unicodePaste)})`)
     assert.ok(getClipboard() === unicodePaste, "Unicode paste fixture did not reach the Windows clipboard")
-    await press("Paste", "main")
+    await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('UNICODE_' + [char]0x03BB)", ".xterm-rows")
     await typeCommand("")
     await see("UNICODE_λ", ".xterm-rows")
@@ -456,18 +464,18 @@ try {
       `navigator.clipboard.writeText(${literal("Write-Output ('MULTILINE_'+'CANCEL')\r\nWrite-Output ('MULTILINE_'+'SECOND')")})`
     )
     dialogChoice = false
-    await press("Paste", "main")
+    await press("Paste", "[data-terminal-panel]")
     await delay(200)
     assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('MULTILINE_CANCEL')"), false)
     dialogChoice = true
-    await press("Paste", "main")
+    await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('MULTILINE_'+'SECOND')", ".xterm-rows")
     await typeCommand("")
     await see("MULTILINE_SECOND", ".xterm-rows")
     assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='MULTILINE_SECOND').length"), 1)
     await command("Browser.setPermission", { origin: app.origin, permission: { name: "clipboard-read" }, setting: "denied" })
-    await press("Paste", "main")
-    await see("Clipboard access was denied.", "main")
+    await press("Paste", "[data-terminal-panel]")
+    await see("Clipboard access was denied.", "[data-terminal-panel]")
     await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
     const sentinel = "SAFE_CLIPBOARD_SENTINEL"
     await evaluate(`navigator.clipboard.writeText(${literal(sentinel)})`)
@@ -481,7 +489,7 @@ try {
     await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...linkPoint })
     await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...linkPoint })
     await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...linkPoint })
-    assert.equal(await evaluate("location.pathname"), "/terminal")
+    assert.equal(await evaluate("location.pathname"), "/projects")
     await typeCommand("Write-Output ('NORMAL_'+'BUFFER_SENTINEL')")
     await see("NORMAL_BUFFER_SENTINEL", ".xterm-rows")
     const pasteConsumer = join(fixture, "paste-consumer.cjs")
@@ -490,7 +498,7 @@ try {
     await see("PASTE_CONSUMER_READY", ".xterm-rows")
     await evaluate("navigator.clipboard.writeText('x'.repeat(60000))")
     assert.ok(getClipboard() === "x".repeat(60_000), "large paste fixture did not reach the Windows clipboard")
-    await press("Paste", "main")
+    await press("Paste", "[data-terminal-panel]")
     await see("LARGE_PASTE_OK:60000", ".xterm-rows")
     const altFixture = join(fixture, "alternate-screen.cjs")
     await writeFile(altFixture, `const esc='\\x1b[';let n=0;const draw=()=>process.stdout.write(esc+'2J'+esc+'H'+esc+'2;4H'+esc+'31mALT_SCREEN_'+(++n)+esc+'0m'+esc+'4;8HRESIZE_READY');process.stdout.write(esc+'?1049h'+esc+'?25l');draw();process.stdout.on('resize',draw);process.stdin.on('data',b=>{if(b.includes(113)){process.stdout.write(esc+'?25h'+esc+'?1049l');process.exit(0)}else draw()});process.stdin.resume();`, "utf8")
@@ -511,7 +519,7 @@ try {
     await stop(next)
     next = startNext(environment)
     await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
-    await navigate("/terminal")
+    await navigate("/projects")
     await see("ALT_SCREEN_", ".xterm-rows")
     await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.status === "RUNNING", "alternate viewer reattachment")
     await delay(500)
@@ -520,26 +528,26 @@ try {
     await waitFor(() => evaluate("document.querySelectorAll('.xterm-cursor').length > 0"), "restored visible terminal cursor")
     await typeCommand("Write-Output ('AFTER_'+'ALT_OK')")
     await see("AFTER_ALT_OK", ".xterm-rows")
-    await press("Terminate", "main")
+    await press("Terminate", "[data-terminal-panel]")
     await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.exit?.cleanupVerified, "alternate terminal cleanup")
     await navigate(`/projects/${projectId}`)
-    await press("Terminal", "main")
-    await press("New Terminal", "[role=dialog]")
+    await press("Open Terminal", "main")
+    await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     const projectTerminal = (await api("/api/terminals")).body.data.terminals.find(item => item.projectId === projectId)
     assert.ok(projectTerminal)
     await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`)
     await see("ALT_SCREEN_1", ".xterm-rows")
-    await press("Close", "[role=dialog]")
-    await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "project drawer closure")
+    await press("Collapse panel", "[data-terminal-panel]")
+    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "project workspace closure")
     await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "alternate drawer detach")
-    await press("Terminal", "main")
-    await waitFor(() => evaluate("!!document.querySelector('[role=dialog]')"), "project drawer reopening")
+    await press("Open Terminal", "main")
+    await waitFor(() => evaluate("!!document.querySelector('[data-terminal-panel]')"), "project workspace reopening")
     await see("ALT_SCREEN_1", ".xterm-rows")
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
     await typeCommand("q")
     await see("PS ", ".xterm-rows")
-    await press("Terminate", "[role=dialog]")
+    await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
     await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "alternate drawer cleanup")
     assert.equal(tokenSeen, false)
     assert.deepEqual(browserErrors, [])
@@ -581,8 +589,17 @@ try {
       await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
     }
     await openBrowser(join(fixture, "edge-profile"))
+    assert.equal((await fetch(new URL("/terminal", app))).status, 404)
     await navigate("/terminal")
-    await see("No terminal sessions", "main")
+    await see("This page could not be found.", "main")
+    assert.equal(await evaluate("!!document.querySelector('[data-terminal-panel]')"), false)
+    await navigate("/projects")
+    await waitFor(
+      () => evaluate("Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"),
+      "hydrated terminal workspace toggle"
+    )
+    await evaluate("document.querySelector('footer [data-terminal-panel-toggle]').click()")
+    await see("No terminal sessions", "[data-terminal-panel]")
     await delay(300)
     if (nextMode === "dev") assert.equal(hmrConnected, true)
     await waitFor(
@@ -623,7 +640,7 @@ try {
       assert.ok(connectedPresentation?.className.includes("text-emerald-600"), `${theme} connected daemon class`)
       assert.match(connectedPresentation.color, /^(lab|oklch|rgb)/)
     }
-    await press("New Terminal", "main")
+    await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     await typeCommand("Write-Output ('DEVSTATION_'+'BROWSER_OK')")
     await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
@@ -638,16 +655,17 @@ try {
     await delay(300)
     await typeCommand("Write-Output ('AFTER_'+'INTERRUPT')")
     await waitFor(() => evaluate("document.querySelector('.xterm-rows').innerText.includes('AFTER_INTERRUPT')"), "Ctrl+C interrupted foreground work", 5_000)
-    await pressLabelPrefix("Rename ", "main")
+    await pressLabelPrefix("Rename ", "[data-terminal-panel]")
     await evaluate("document.querySelector('input[aria-label=\"Terminal name\"]').select()")
     await command("Input.insertText", { text: "Global fixture" })
-    await press("Save", "main")
-    await see("Global fixture", "main")
+    await press("Save", "[data-terminal-panel]")
+    await see("Global fixture", "[data-terminal-panel]")
     await command("Page.reload")
     await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
     const current = (await api("/api/terminals")).body.data.terminals[0]
-    await pressLabelPrefix("Terminate ", "main")
+    await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
     await waitFor(async () => (await api(`/api/terminals/${current.id}`)).body.data.exit?.cleanupVerified, "terminal cleanup")
+    await press("Collapse panel", "[data-terminal-panel]")
     await navigate(`/projects/${projectId}`)
     assert.equal(
       await evaluate(
@@ -1346,9 +1364,11 @@ try {
     try {
       await new Promise((resolve, reject) => { paused.once("open", resolve); paused.once("error", reject) })
       paused.pause()
-      await navigate("/terminal")
+      await press("Collapse panel", "[data-terminal-panel]")
+      await press("Open terminal workspace")
       await see(projectTerminal.name, "[role=tablist]")
-      await press("New Terminal", "main")
+      await press("Terminal creation options", "[data-terminal-panel]")
+      await click(`([...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.trim() === 'New global PowerShell'))`, "New global PowerShell")
       let healthy
       await waitFor(async () => {
         healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
@@ -1372,8 +1392,9 @@ try {
     await stop(next)
     next = startNext(environment)
     await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
-    await navigate("/terminal")
-    await press("Project PowerShell", "main")
+    await navigate(`/projects/${projectId}`)
+    await waitFor(() => evaluate("!!document.querySelector('[data-terminal-panel]')"), "restored integrated terminal workspace")
+    await press("Project PowerShell", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`, { method: "DELETE" })).response.status, 200)

@@ -181,9 +181,10 @@ try {
   assert.ok(daemonListener, "Daemon did not expose a 127.0.0.1:7701 listener")
   assert.ok(!netstat.includes("0.0.0.0:7701"), "Daemon exposed a wildcard IPv4 listener")
 
-  for (const route of ["/projects", "/ports", "/terminal", "/settings"]) {
+  for (const route of ["/projects", "/ports", "/settings"]) {
     assert.equal((await fetch(`${appUrl}${route}`)).status, 200)
   }
+  assert.equal((await fetch(`${appUrl}/terminal`)).status, 404)
 
   const openedAt = performance.now()
   const browser = await openBrowser()
