@@ -4,30 +4,117 @@ import * as React from "react"
 import { cn } from "cn"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 
+type TooltipInteractionContextValue = {
+  blockPointerOpen(): void
+  allowPointerOpen(): void
+  requestOpen(open: boolean): void
+}
+
+const TooltipInteractionContext =
+  React.createContext<TooltipInteractionContextValue | null>(null)
+
 function TooltipProvider({
-  delayDuration = 0,
+  delayDuration = 500,
+  skipDelayDuration = 300,
+  disableHoverableContent = true,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
     <TooltipPrimitive.Provider
       data-slot="tooltip-provider"
       delayDuration={delayDuration}
+      skipDelayDuration={skipDelayDuration}
+      disableHoverableContent={disableHoverableContent}
       {...props}
     />
   )
 }
 
 function Tooltip({
+  open: controlledOpen,
+  defaultOpen = false,
+  onOpenChange,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Root>) {
-  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
+  const pointerOpenBlocked = React.useRef(false)
+  const controlled = controlledOpen !== undefined
+  const open = controlled ? controlledOpen : uncontrolledOpen
+  const openRef = React.useRef(open)
+  React.useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+
+  const requestOpen = React.useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen && pointerOpenBlocked.current) return
+      if (openRef.current === nextOpen) return
+      openRef.current = nextOpen
+      if (!controlled) setUncontrolledOpen(nextOpen)
+      onOpenChange?.(nextOpen)
+    },
+    [controlled, onOpenChange]
+  )
+
+  const interaction = React.useMemo<TooltipInteractionContextValue>(
+    () => ({
+      blockPointerOpen() {
+        pointerOpenBlocked.current = true
+        requestOpen(false)
+      },
+      allowPointerOpen() {
+        pointerOpenBlocked.current = false
+      },
+      requestOpen,
+    }),
+    [requestOpen]
+  )
+
+  return (
+    <TooltipInteractionContext.Provider value={interaction}>
+      <TooltipPrimitive.Root
+        data-slot="tooltip"
+        open={open}
+        onOpenChange={requestOpen}
+        {...props}
+      />
+    </TooltipInteractionContext.Provider>
+  )
 }
 
-function TooltipTrigger({
-  ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
-}
+const TooltipTrigger = React.forwardRef<
+  React.ComponentRef<typeof TooltipPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Trigger>
+>(function TooltipTrigger(
+  { onFocus, onPointerDown, onPointerLeave, ...props },
+  forwardedRef
+) {
+  const interaction = React.useContext(TooltipInteractionContext)
+
+  return (
+    <TooltipPrimitive.Trigger
+      ref={forwardedRef}
+      data-slot="tooltip-trigger"
+      onPointerDown={(event) => {
+        onPointerDown?.(event)
+        if (!event.defaultPrevented) interaction?.blockPointerOpen()
+      }}
+      onPointerLeave={(event) => {
+        onPointerLeave?.(event)
+        if (!event.defaultPrevented) interaction?.allowPointerOpen()
+      }}
+      onFocus={(event) => {
+        onFocus?.(event)
+        if (event.currentTarget.matches(":focus-visible")) {
+          interaction?.allowPointerOpen()
+        } else if (!event.defaultPrevented) {
+          event.preventDefault()
+        }
+      }}
+      {...props}
+    />
+  )
+})
 
 function TooltipContent({
   className,

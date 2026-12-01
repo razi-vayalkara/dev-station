@@ -11,12 +11,22 @@ import { setTimeout as delay } from "node:timers/promises"
 import pg from "pg"
 import { WebSocket as NodeWebSocket } from "ws"
 import { pressureProgram, verifyTcp } from "./verify-logs-tcp.mjs"
-import { measureBodyDeadline, measureHeaderDeadlines, verifyKeepAlive } from "./verify-http-reception.mjs"
+import {
+  measureBodyDeadline,
+  measureHeaderDeadlines,
+  verifyKeepAlive,
+} from "./verify-http-reception.mjs"
 
 const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
 assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
-const database = new pg.Client({ connectionString: databaseUrl.href, connectionTimeoutMillis: 5_000, query_timeout: 5_000 })
-const browserPath = process.env.DEVSTATION_BROWSER ?? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+const database = new pg.Client({
+  connectionString: databaseUrl.href,
+  connectionTimeoutMillis: 5_000,
+  query_timeout: 5_000,
+})
+const browserPath =
+  process.env.DEVSTATION_BROWSER ??
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
@@ -46,17 +56,27 @@ let dialogChoice = true
 let isolatedNextDir
 const hmrSockets = new Set()
 
-async function waitFor(check, label, timeout = nextMode === "dev" ? 30_000 : 15_000, interval = 75) {
+async function waitFor(
+  check,
+  label,
+  timeout = nextMode === "dev" ? 30_000 : 15_000,
+  interval = 75
+) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    try { if (await check()) return } catch { }
+    try {
+      if (await check()) return
+    } catch {}
     await delay(interval)
   }
   throw new Error(`Timed out waiting for ${label}`)
 }
 async function freePort() {
   const server = createServer()
-  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve) })
+  await new Promise((resolve, reject) => {
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", resolve)
+  })
   const address = server.address()
   const port = typeof address === "object" && address ? address.port : 0
   await new Promise((resolve) => server.close(resolve))
@@ -64,27 +84,53 @@ async function freePort() {
 }
 
 function start(executable, arguments_, environment, stdio = "ignore") {
-  const child = spawn(executable, arguments_, { env: environment, windowsHide: true, stdio })
+  const child = spawn(executable, arguments_, {
+    env: environment,
+    windowsHide: true,
+    stdio,
+  })
   child.on("error", () => {})
   return child
 }
 
 function startNext(environment) {
-  return start(process.execPath, ["--experimental-transform-types", "scripts/web-server.mjs", nextMode, "--hostname", "127.0.0.1", "--port", app.port], environment,
-    nextMode === "dev" ? "inherit" : "ignore")
+  return start(
+    process.execPath,
+    [
+      "--experimental-transform-types",
+      "scripts/web-server.mjs",
+      nextMode,
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      app.port,
+    ],
+    environment,
+    nextMode === "dev" ? "inherit" : "ignore"
+  )
 }
 
 async function stop(child) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null)
+    return
   child.kill()
-  await waitFor(() => child.exitCode !== null || child.signalCode !== null, "process shutdown", 8_000)
+  await waitFor(
+    () => child.exitCode !== null || child.signalCode !== null,
+    "process shutdown",
+    8_000
+  )
 }
 
 async function api(path, init = {}) {
   const mutation = init.method && init.method !== "GET"
   const response = await fetch(new URL(path, app), {
     ...init,
-    headers: { Accept: "application/json", ...(mutation ? { "X-DevStation-CSRF": "1", Origin: app.origin } : {}), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
+    headers: {
+      Accept: "application/json",
+      ...(mutation ? { "X-DevStation-CSRF": "1", Origin: app.origin } : {}),
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...init.headers,
+    },
     signal: AbortSignal.timeout(nextMode === "dev" ? 20_000 : 5_000),
   })
   return { response, body: await response.json() }
@@ -93,7 +139,10 @@ async function api(path, init = {}) {
 function command(method, params = {}, timeoutMs = 30_000) {
   const id = ++nextCommandId
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`DevTools command timed out: ${method}`)) }, timeoutMs)
+    const timer = setTimeout(() => {
+      pending.delete(id)
+      reject(new Error(`DevTools command timed out: ${method}`))
+    }, timeoutMs)
     pending.set(id, (message) => {
       clearTimeout(timer)
       pending.delete(id)
@@ -105,13 +154,21 @@ function command(method, params = {}, timeoutMs = 30_000) {
 }
 
 async function evaluate(expression) {
-  const result = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
-  assert.ok(!result.exceptionDetails, `Browser evaluation failed: ${expression}`)
+  const result = await command("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  })
+  assert.ok(
+    !result.exceptionDetails,
+    `Browser evaluation failed: ${expression}`
+  )
   return result.result.value
 }
 
 const literal = JSON.stringify
-const control = (label, scope = "body") => `([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&(el.textContent.trim()===${literal(label)}||el.getAttribute('aria-label')===${literal(label)})))`
+const control = (label, scope = "body") =>
+  `([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&(el.textContent.trim()===${literal(label)}||el.getAttribute('aria-label')===${literal(label)})))`
 async function click(expression, label) {
   let point
   await waitFor(async () => {
@@ -126,34 +183,79 @@ async function click(expression, label) {
     })()`)
     return point
   }, label)
-  await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point })
-  await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point })
+  await command("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
 }
 const press = (label, scope) => click(control(label, scope), label)
-const pressLabelPrefix = (prefix, scope = "body") => click(`([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&el.getAttribute('aria-label')?.startsWith(${literal(prefix)})))`, prefix)
+const pressLabelPrefix = (prefix, scope = "body") =>
+  click(
+    `([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&el.getAttribute('aria-label')?.startsWith(${literal(prefix)})))`,
+    prefix
+  )
 async function choose(trigger, label) {
   const option = `[...document.querySelectorAll('[data-state=open] [role=option]')].find(item => item.textContent.trim() === ${literal(label)})`
   await waitFor(async () => {
     if (await evaluate(`Boolean(${option})`)) return true
-    if (!await evaluate(`(() => {
+    if (
+      !(await evaluate(`(() => {
       const element = ${trigger}
       if (!element || element.disabled || !element.getClientRects().length) return false
       element.focus()
       return document.activeElement === element
-    })()`)) return false
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 })
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 })
+    })()`))
+    )
+      return false
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "ArrowDown",
+      code: "ArrowDown",
+      windowsVirtualKeyCode: 40,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "ArrowDown",
+      code: "ArrowDown",
+      windowsVirtualKeyCode: 40,
+    })
     return evaluate(`Boolean(${option})`)
   }, `open ${label} selector`)
   await click(option, label)
 }
 async function see(text, scope = "body") {
-  try { await waitFor(() => evaluate(`document.querySelector(${literal(scope)})?.innerText.includes(${literal(text)})`), text) }
-  catch (error) {
-    console.error("Rendered text:", await evaluate(`document.querySelector(${literal(scope)})?.innerText` ).catch(() => "unavailable"))
-    console.error("Document:", await evaluate("({url:location.href,state:document.readyState,html:document.documentElement.outerHTML.slice(0,500)})").catch(() => "unavailable"))
+  try {
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector(${literal(scope)})?.innerText.includes(${literal(text)})`
+        ),
+      text
+    )
+  } catch (error) {
+    console.error(
+      "Rendered text:",
+      await evaluate(
+        `document.querySelector(${literal(scope)})?.innerText`
+      ).catch(() => "unavailable")
+    )
+    console.error(
+      "Document:",
+      await evaluate(
+        "({url:location.href,state:document.readyState,html:document.documentElement.outerHTML.slice(0,500)})"
+      ).catch(() => "unavailable")
+    )
     console.error("Browser errors:", browserErrors)
-    if (hmrReloads.size) console.error("Development reload reasons:", [...hmrReloads])
+    if (hmrReloads.size)
+      console.error("Development reload reasons:", [...hmrReloads])
     throw error
   }
 }
@@ -162,55 +264,133 @@ async function openBrowser(profile) {
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
-  browser = spawn(browserPath, [...(terminalFinal || nativeDesktop || headed ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !(terminalFinal || nativeDesktop || headed), stdio: "ignore" })
+  browser = spawn(
+    browserPath,
+    [
+      ...(terminalFinal || nativeDesktop || headed ? [] : ["--headless=new"]),
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "about:blank",
+    ],
+    {
+      env: browserEnvironment,
+      windowsHide: !(terminalFinal || nativeDesktop || headed),
+      stdio: "ignore",
+    }
+  )
   browser.on("error", () => {})
   let target
   await waitFor(async () => {
-    const active = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "")
+    const active = await readFile(
+      join(profile, "DevToolsActivePort"),
+      "utf8"
+    ).catch(() => "")
     if (!active) return false
-    target = await fetch(`http://127.0.0.1:${active.split(/\r?\n/)[0]}/json/list`).then((response) => response.json()).then((items) => items.find((item) => item.type === "page"))
+    target = await fetch(
+      `http://127.0.0.1:${active.split(/\r?\n/)[0]}/json/list`
+    )
+      .then((response) => response.json())
+      .then((items) => items.find((item) => item.type === "page"))
     return target
   }, "Edge DevTools")
   socket = new NodeWebSocket(target.webSocketDebuggerUrl)
-  await waitFor(() => socket.readyState === NodeWebSocket.OPEN, "DevTools connection")
+  await waitFor(
+    () => socket.readyState === NodeWebSocket.OPEN,
+    "DevTools connection"
+  )
   socket.onmessage = ({ data }) => {
     if (data.includes(token)) tokenSeen = true
     const message = JSON.parse(data)
     if (message.id) pending.get(message.id)?.(message)
-    if (message.method === "Runtime.exceptionThrown") browserErrors.push("uncaught exception")
-    if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") browserErrors.push("console error")
-    if (message.method === "Page.javascriptDialogOpening") void command("Page.handleJavaScriptDialog", { accept: dialogChoice }).catch(() => {})
-    if (message.method === "Network.webSocketCreated" && new URL(message.params.url).pathname === "/_next/hmr") hmrSockets.add(message.params.requestId)
-    if (message.method === "Network.webSocketHandshakeResponseReceived" && message.params.response.status === 101 && hmrSockets.has(message.params.requestId)) hmrConnected = true
-    if (nextMode === "dev" && message.method === "Network.webSocketFrameReceived" && message.params.response.opcode === 1) {
+    if (message.method === "Runtime.exceptionThrown")
+      browserErrors.push("uncaught exception")
+    if (
+      message.method === "Runtime.consoleAPICalled" &&
+      message.params.type === "error"
+    )
+      browserErrors.push("console error")
+    if (message.method === "Page.javascriptDialogOpening")
+      void command("Page.handleJavaScriptDialog", {
+        accept: dialogChoice,
+      }).catch(() => {})
+    if (
+      message.method === "Network.webSocketCreated" &&
+      new URL(message.params.url).pathname === "/_next/hmr"
+    )
+      hmrSockets.add(message.params.requestId)
+    if (
+      message.method === "Network.webSocketHandshakeResponseReceived" &&
+      message.params.response.status === 101 &&
+      hmrSockets.has(message.params.requestId)
+    )
+      hmrConnected = true
+    if (
+      nextMode === "dev" &&
+      message.method === "Network.webSocketFrameReceived" &&
+      message.params.response.opcode === 1
+    ) {
       try {
         const frame = JSON.parse(message.params.response.payloadData)
-        if (frame.type === "reloadPage") hmrReloads.add(frame.data === "HMR hash mismatch" ? frame.data : "reload requested")
-      } catch { /* Ignore non-JSON frames. */ }
+        if (frame.type === "reloadPage")
+          hmrReloads.add(
+            frame.data === "HMR hash mismatch" ? frame.data : "reload requested"
+          )
+      } catch {
+        /* Ignore non-JSON frames. */
+      }
     }
   }
   for (const domain of ["Page", "Runtime", "Network"])
     await command(`${domain}.enable`, {}, 60_000)
   if (terminalFinal) await command("Page.bringToFront")
-  await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => undefined)
+  await command("Browser.grantPermissions", {
+    origin: app.origin,
+    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+  }).catch(() => undefined)
 }
 
 async function navigate(path) {
-  await command("Page.navigate", { url: new URL(path, app).href }, nextMode === "dev" ? 30_000 : 5_000)
-  await waitFor(() => evaluate(`location.pathname===${literal(path)}&&!!document.querySelector('main')`), path)
+  await command(
+    "Page.navigate",
+    { url: new URL(path, app).href },
+    nextMode === "dev" ? 30_000 : 5_000
+  )
+  await waitFor(
+    () =>
+      evaluate(
+        `location.pathname===${literal(path)}&&!!document.querySelector('main')`
+      ),
+    path
+  )
 }
 
 // All clipboard bytes stay in this short-lived process and are never logged.
 function clipboard(commandText) {
-  const encoded = Buffer.from("[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + commandText, "utf16le").toString("base64")
+  const encoded = Buffer.from(
+    "[Console]::OutputEncoding=[Text.Encoding]::UTF8;" + commandText,
+    "utf16le"
+  ).toString("base64")
   try {
-    return execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded],
-      { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).replace(/\r?\n$/, "")
+    return execFileSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      }
+    ).replace(/\r?\n$/, "")
   } catch {
     throw new Error("Windows clipboard fixture access failed.")
   }
 }
-function getClipboard() { return clipboard("Get-Clipboard -Raw") }
+function getClipboard() {
+  return clipboard("Get-Clipboard -Raw")
+}
 
 async function invokeNativeFolderButton(buttonId, selectOutside = false) {
   assert.ok(daemon?.pid && ["1", "2"].includes(buttonId))
@@ -232,7 +412,9 @@ async function invokeNativeFolderButton(buttonId, selectOutside = false) {
         [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr window, uint message, System.IntPtr command, System.IntPtr button);
         [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint message, System.IntPtr command, System.IntPtr detail, uint flags, uint timeout, out System.IntPtr result);
       '
-      ${selectOutside ? `
+      ${
+        selectOutside
+          ? `
       # The fixture has an initial leaf inside the expanded project. Move to its
       # parent, collapse the project's branch, and move to the adjacent sibling.
       $treeClass = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty, 'SysTreeView32')
@@ -243,7 +425,9 @@ async function invokeNativeFolderButton(buttonId, selectOutside = false) {
         $reply = [IntPtr]::Zero
         if ([DevStationVerification.DialogControls]::SendMessageTimeout($treeHandle, 0x0100, [IntPtr]$key, [IntPtr]1, 2, 500, [ref]$reply) -eq [IntPtr]::Zero) { exit 9 }
       }
-      ` : ""}
+      `
+          : ""
+      }
       $windowHandle = [IntPtr]$window.Current.NativeWindowHandle
       $buttonHandle = [DevStationVerification.DialogControls]::GetDlgItem($windowHandle, ${buttonId})
       if ($buttonHandle -eq [IntPtr]::Zero -or ![DevStationVerification.DialogControls]::IsWindowEnabled($buttonHandle)) { exit 6 }
@@ -255,18 +439,33 @@ async function invokeNativeFolderButton(buttonId, selectOutside = false) {
   `
   const encoded = Buffer.from(script, "utf16le").toString("base64")
   let status, reason
-  await waitFor(() => {
-    try {
-      execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded], { timeout: 3_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" })
-      return true
-    } catch (error) {
-      status = error.status
-      const detail = error.stdout?.trim()
-      reason = /^[A-Za-z.]+Exception$/.test(detail) ? detail : undefined
-      return false
-    }
-  }, "interactive Windows folder dialog button", 10_000).catch(() => {
-    throw new Error(`Could not automate the fixture's Windows dialog (UI Automation exit ${status}${reason ? `, ${reason}` : ""}).`)
+  await waitFor(
+    () => {
+      try {
+        execFileSync(
+          "powershell.exe",
+          ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded],
+          {
+            timeout: 3_000,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+            encoding: "utf8",
+          }
+        )
+        return true
+      } catch (error) {
+        status = error.status
+        const detail = error.stdout?.trim()
+        reason = /^[A-Za-z.]+Exception$/.test(detail) ? detail : undefined
+        return false
+      }
+    },
+    "interactive Windows folder dialog button",
+    10_000
+  ).catch(() => {
+    throw new Error(
+      `Could not automate the fixture's Windows dialog (UI Automation exit ${status}${reason ? `, ${reason}` : ""}).`
+    )
   })
 }
 
@@ -274,18 +473,28 @@ function runtimeMemory(label) {
   const ids = [next?.pid, daemon?.pid].filter(Boolean)
   const command = `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-Process -Id ${ids.join(",")} | Select-Object Id,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress`
   const encoded = Buffer.from(command, "utf16le").toString("base64")
-  const output = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded], { encoding: "utf8", timeout: 5_000, windowsHide: true })
+  const output = execFileSync(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded],
+    { encoding: "utf8", timeout: 5_000, windowsHide: true }
+  )
   console.log(`runtime_memory_${label}=${output.trim()}`)
 }
 
 async function verifyCombinedTerminalAndLogs(logsPath) {
   const created = await api("/api/terminals", {
     method: "POST",
-    body: JSON.stringify({ name: "Combined pressure shell", dimensions: { columns: 100, rows: 24 } }),
+    body: JSON.stringify({
+      name: "Combined pressure shell",
+      dimensions: { columns: 100, rows: 24 },
+    }),
   })
   assert.equal(created.response.status, 201)
   const terminalId = created.body.data.id
-  const ticket = await api(`/api/terminals/${terminalId}/attach`, { method: "POST", body: "{}" })
+  const ticket = await api(`/api/terminals/${terminalId}/attach`, {
+    method: "POST",
+    body: "{}",
+  })
   assert.equal(ticket.response.status, 200)
   const before = (await api(logsPath)).body.data.execution.latestSequence
   let markerSeen = false
@@ -302,73 +511,312 @@ async function verifyCombinedTerminalAndLogs(logsPath) {
     const message = JSON.parse(String(raw))
     if (message.type === "attached") {
       attachmentId = message.attachmentId
-      terminal.send(JSON.stringify({
-        v: 1,
-        type: "input",
-        attachmentId: message.attachmentId,
-        data: Buffer.from("Write-Output COMBINED-TRANSPORT-OK\r", "utf8").toString("base64"),
-      }))
+      terminal.send(
+        JSON.stringify({
+          v: 1,
+          type: "input",
+          attachmentId: message.attachmentId,
+          data: Buffer.from(
+            "Write-Output COMBINED-TRANSPORT-OK\r",
+            "utf8"
+          ).toString("base64"),
+        })
+      )
     } else if (message.type === "output") {
-      const output = terminalTail + Buffer.from(message.data, "base64").toString("utf8")
+      const output =
+        terminalTail + Buffer.from(message.data, "base64").toString("utf8")
       markerSeen ||= output.includes("COMBINED-TRANSPORT-OK")
       receptionMarkerSeen ||= output.includes("RECEPTION-SURVIVED")
       terminalTail = output.slice(-64)
-      terminal.send(JSON.stringify({ v: 1, type: "ack", attachmentId: message.attachmentId, sequence: message.sequence }))
+      terminal.send(
+        JSON.stringify({
+          v: 1,
+          type: "ack",
+          attachmentId: message.attachmentId,
+          sequence: message.sequence,
+        })
+      )
     }
   })
   try {
-    await waitFor(() => markerSeen, "terminal output during live log streaming", 10_000)
+    await waitFor(
+      () => markerSeen,
+      "terminal output during live log streaming",
+      10_000
+    )
     const established = performance.now()
     await delay(16_000)
     assert.equal(terminal.readyState, NodeWebSocket.OPEN)
-    terminal.send(JSON.stringify({
-      v: 1,
-      type: "input",
-      attachmentId,
-      data: Buffer.from('Write-Output ("RECEPTION-" + "SURVIVED")\r', "utf8").toString("base64"),
-    }))
-    await waitFor(() => receptionMarkerSeen, "same terminal accepting input after HTTP reception deadlines", 10_000)
-    console.log(`established_terminal_idle_then_active_ms=${Math.round(performance.now() - established)}`)
-    await waitFor(async () => (await api(logsPath)).body.data.execution.latestSequence > before, "service output during terminal communication", 5_000)
+    terminal.send(
+      JSON.stringify({
+        v: 1,
+        type: "input",
+        attachmentId,
+        data: Buffer.from(
+          'Write-Output ("RECEPTION-" + "SURVIVED")\r',
+          "utf8"
+        ).toString("base64"),
+      })
+    )
+    await waitFor(
+      () => receptionMarkerSeen,
+      "same terminal accepting input after HTTP reception deadlines",
+      10_000
+    )
+    console.log(
+      `established_terminal_idle_then_active_ms=${Math.round(performance.now() - established)}`
+    )
+    await waitFor(
+      async () =>
+        (await api(logsPath)).body.data.execution.latestSequence > before,
+      "service output during terminal communication",
+      5_000
+    )
     const diagnostics = (await api("/api/daemon/status")).body.data.diagnostics
     assert.ok(diagnostics.activeManagedServices >= 1)
     assert.ok(diagnostics.activeTerminalSessions >= 1)
   } finally {
     terminal.close()
-    await api(`/api/terminals/${terminalId}`, { method: "DELETE" }).catch(() => undefined)
+    await api(`/api/terminals/${terminalId}`, { method: "DELETE" }).catch(
+      () => undefined
+    )
   }
 }
 
 try {
   await database.connect()
-  assert.equal((await database.query('SELECT COUNT(*)::int AS count FROM "Project"')).rows[0].count, 0, "Empty devstation_test database required")
+  assert.equal(
+    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
+      .rows[0].count,
+    0,
+    "Empty devstation_test database required"
+  )
   await mkdir(projectRoot)
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
-  isolatedNextDir = nextMode === "dev" ? `.next/verification-${app.port}` : undefined
-  const environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port, ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}) }
+  isolatedNextDir =
+    nextMode === "dev" ? `.next/verification-${app.port}` : undefined
+  const environment = {
+    ...process.env,
+    DATABASE_URL: databaseUrl.href,
+    DAEMON_HOST: "127.0.0.1",
+    DAEMON_PORT: upstream.port,
+    DAEMON_URL: upstream.origin,
+    DAEMON_AUTH_TOKEN: token,
+    DEVSTATION_WEB_PORT: app.port,
+    ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
+  }
   const terminalHome = join(fixture, "terminal-profile")
-  if (terminalsOnly) await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
-  const startFixtureDaemon = () => start(process.execPath, ["dist/daemon/src/index.js"], {
-    ...environment, NODE_ENV: "test",
-    ...(terminalsOnly ? { USERPROFILE: terminalHome, APPDATA: join(terminalHome, "AppData", "Roaming"), PSREADLINE_HISTORY_SAVE: "0" } : {}),
-  })
+  if (terminalsOnly)
+    await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
+  const startFixtureDaemon = () =>
+    start(process.execPath, ["dist/daemon/src/index.js"], {
+      ...environment,
+      NODE_ENV: "test",
+      ...(terminalsOnly
+        ? {
+            USERPROFILE: terminalHome,
+            APPDATA: join(terminalHome, "AppData", "Roaming"),
+            PSREADLINE_HISTORY_SAVE: "0",
+          }
+        : {}),
+    })
   daemon = startFixtureDaemon()
   next = startNext(environment)
-  await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "compiled runtimes", 20_000)
+  await waitFor(
+    async () =>
+      (await api("/api/daemon/status")).body.data?.state === "connected",
+    "compiled runtimes",
+    20_000
+  )
   const verificationStartedAt = Date.now()
   if (!tcpOnly && !terminalsOnly && !terminalFinal) runtimeMemory("baseline")
 
-  const project = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "Log Fixture", rootPath: projectRoot }) })
+  const project = await api("/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ name: "Log Fixture", rootPath: projectRoot }),
+  })
   assert.equal(project.response.status, 201)
   projectId = project.body.data.id
   const program =
     "let n=0;console.log('PID='+process.pid+' stdout Unicode 🧪');console.error('stderr <script>alert(1)</script>');console.log('\\u001b[31mred\\u001b[0m');setInterval(()=>console.log('tick '+(++n)),30)"
   const trigger = join(projectRoot, "start-output")
   const args = tcpOnly ? ["-e", pressureProgram(), trigger] : ["-e", program]
-  const service = await api(`/api/projects/${projectId}/services`, { method: "POST", body: JSON.stringify({ name: "Log service", category: "CUSTOM", workingDirectory: projectRoot, executable: process.execPath, arguments: args, configuredPort: null, portStrategy: "MONITOR_ONLY", portEnvironmentVariable: null, portArguments: [] }) })
+  const service = await api(`/api/projects/${projectId}/services`, {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Log service",
+      category: "CUSTOM",
+      workingDirectory: projectRoot,
+      executable: process.execPath,
+      arguments: args,
+      configuredPort: null,
+      portStrategy: "MONITOR_ONLY",
+      portEnvironmentVariable: null,
+      portArguments: [],
+    }),
+  })
   assert.equal(service.response.status, 201)
   serviceId = service.body.data.id
+
+  async function verifyTooltipInteractions() {
+    const terminal = "footer [data-terminal-panel-toggle]"
+    const theme = 'button[aria-label="Change theme"]'
+    const tooltip = () =>
+      evaluate("document.querySelector('[role=tooltip]')?.textContent ?? null")
+    const move = async (expression) => {
+      const point = await evaluate(
+        `(() => {const r=(${expression}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`
+      )
+      await command("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        ...point,
+      })
+    }
+    const away = () =>
+      command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 20, y: 200 })
+    const absent = async (duration = 700) => {
+      const until = Date.now() + duration
+      do {
+        assert.equal(await tooltip(), null)
+        await delay(70)
+      } while (Date.now() < until)
+    }
+    await move(`document.querySelector('${terminal}')`)
+    await waitFor(
+      async () => (await tooltip()) === "Open terminal workspace",
+      "footer hover tooltip"
+    )
+    await away()
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "footer tooltip exit animation"
+    )
+    await absent(150)
+    await move(`document.querySelector('${terminal}')`)
+    await delay(100)
+    await click(`document.querySelector('${terminal}')`, "footer toggle")
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "footer tooltip close animation"
+    )
+    await absent()
+    await waitFor(
+      () => evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      "terminal panel"
+    )
+    await move(`document.querySelector('button[aria-label="Collapse panel"]')`)
+    await waitFor(
+      async () => (await tooltip()) === "Collapse panel",
+      "collapse hover tooltip"
+    )
+    await press("Collapse panel", "[data-terminal-panel]")
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "collapse tooltip cleanup"
+    )
+    await absent()
+    assert.equal(
+      await evaluate(
+        `document.activeElement === document.querySelector('${terminal}')`
+      ),
+      true
+    )
+    assert.equal(
+      await evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      false
+    )
+    await away()
+    await move(`document.querySelector('${terminal}')`)
+    await waitFor(
+      async () => (await tooltip()) === "Open terminal workspace",
+      "fresh footer hover"
+    )
+    await away()
+    await move(`document.querySelector('${theme}')`)
+    try {
+      await waitFor(async () => (await tooltip()) === "Theme", "theme hover")
+    } catch (error) {
+      console.error(
+        "Theme hover diagnostic:",
+        await evaluate(
+          `(() => {const t=document.querySelector('${theme}');return {tooltip:document.querySelector('[role=tooltip]')?.textContent,state:t?.getAttribute('data-state'),focus:document.activeElement?.outerHTML.slice(0,180),point:(()=>{const r=t.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()}})()`
+        )
+      )
+      throw error
+    }
+    await click(`document.querySelector('${theme}')`, "theme trigger")
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "theme tooltip close animation"
+    )
+    await absent(100)
+    for (const name of ["Light", "Dark", "System"]) {
+      if (!(await evaluate("!!document.querySelector('[role=menu]')")))
+        await click(`document.querySelector('${theme}')`, "theme trigger")
+      await click(
+        `([...document.querySelectorAll('[role=menuitemradio]')].find(el=>el.textContent.trim()==='${name}'))`,
+        name
+      )
+      await waitFor(
+        async () => (await tooltip()) === null,
+        `${name} theme tooltip cleanup`
+      )
+      await absent()
+      assert.equal(
+        await evaluate(
+          `document.documentElement.classList.contains('${name === "Dark" ? "dark" : "light"}') || ${name === "System"}`
+        ),
+        true
+      )
+    }
+    await away()
+    await evaluate("document.querySelector('a[aria-label=Settings]').focus()")
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+      modifiers: 8,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Tab",
+      code: "Tab",
+      windowsVirtualKeyCode: 9,
+      modifiers: 8,
+    })
+    assert.equal(
+      await evaluate(
+        `document.activeElement === document.querySelector('${theme}')`
+      ),
+      true
+    )
+    await waitFor(
+      async () => (await tooltip()) !== null,
+      "keyboard focus tooltip"
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    })
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "keyboard tooltip dismissal"
+    )
+    await absent(150)
+    console.log(
+      `tooltip_browser_mode=${nextMode}; footer_hover=true; click_suppression=true; collapse_focus=true; theme_pointer=true; keyboard_focus=true`
+    )
+  }
 
   if (terminalFinal) {
     originalClipboard = getClipboard()
@@ -376,8 +824,18 @@ try {
     const typeCommand = async (text) => {
       await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
       await command("Input.insertText", { text })
-      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
-      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+      await command("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
+      await command("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
     }
     await openBrowser(join(fixture, "edge-profile"))
     assert.equal((await fetch(new URL("/terminal", app))).status, 404)
@@ -401,17 +859,42 @@ try {
     })
     await navigate("/projects")
     await waitFor(
-      () => evaluate("Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"),
+      () =>
+        evaluate(
+          "Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"
+        ),
       "hydrated terminal workspace toggle"
     )
-    await evaluate("document.querySelector('footer [data-terminal-panel-toggle]').click()")
+    await evaluate(
+      "document.querySelector('footer [data-terminal-panel-toggle]').click()"
+    )
     await see("No terminal sessions", "[data-terminal-panel]")
-    await evaluate(`${control("New Terminal", "[data-terminal-panel]")}.click()`)
-    await waitFor(async () => (await api("/api/terminals")).body.data.terminals[0]?.status === "DETACHED" || (await api("/api/terminals")).body.data.terminals[0]?.status === "RUNNING", "native terminal startup", 10_000)
-    if (!(await evaluate("!!document.querySelector('.xterm-rows')"))) await press("Refresh terminals", "[data-terminal-panel]")
-    try { await see("PS ", ".xterm-rows") }
-    catch (error) {
-      console.error("Terminal state diagnostic:", await evaluate("document.querySelector('main')?.innerText.slice(0,700)"), (await api("/api/terminals")).body.data.terminals.map(({ status, attached }) => ({ status, attached })))
+    await evaluate(
+      `${control("New Terminal", "[data-terminal-panel]")}.click()`
+    )
+    await waitFor(
+      async () =>
+        (await api("/api/terminals")).body.data.terminals[0]?.status ===
+          "DETACHED" ||
+        (await api("/api/terminals")).body.data.terminals[0]?.status ===
+          "RUNNING",
+      "native terminal startup",
+      10_000
+    )
+    if (!(await evaluate("!!document.querySelector('.xterm-rows')")))
+      await press("Refresh terminals", "[data-terminal-panel]")
+    try {
+      await see("PS ", ".xterm-rows")
+    } catch (error) {
+      console.error(
+        "Terminal state diagnostic:",
+        await evaluate(
+          "document.querySelector('main')?.innerText.slice(0,700)"
+        ),
+        (await api("/api/terminals")).body.data.terminals.map(
+          ({ status, attached }) => ({ status, attached })
+        )
+      )
       throw error
     }
     const terminal = (await api("/api/terminals")).body.data.terminals[0]
@@ -429,27 +912,73 @@ try {
       return { x1: rect.x + start * cell + 1, x2: rect.x + (start + ${marker.length}) * cell - 1, y: rect.y + rect.height / 2 }
     })()`)
     assert.ok(points, "clipboard selection row was absent")
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, x: points.x1, y: points.y })
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: points.x2, y: points.y })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: points.x2, y: points.y })
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      x: points.x1,
+      y: points.y,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: points.x2,
+      y: points.y,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: points.x2,
+      y: points.y,
+    })
     await press("Copy", "[data-terminal-panel]")
-    await waitFor(() => getClipboard() === marker, "actual Windows clipboard selected text")
+    await waitFor(
+      () => getClipboard() === marker,
+      "actual Windows clipboard selected text"
+    )
     await evaluate("navigator.clipboard.writeText('SHORTCUT_SENTINEL')")
     await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 10 })
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 10 })
-    assert.ok(getClipboard() === marker, "selected text copy shortcut changed the expected clipboard value")
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "c",
+      code: "KeyC",
+      windowsVirtualKeyCode: 67,
+      modifiers: 10,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "c",
+      code: "KeyC",
+      windowsVirtualKeyCode: 67,
+      modifiers: 10,
+    })
+    assert.ok(
+      getClipboard() === marker,
+      "selected text copy shortcut changed the expected clipboard value"
+    )
     const plainPaste = "Write-Output ('PASTE_'+'ONCE')"
     await evaluate(`navigator.clipboard.writeText(${literal(plainPaste)})`)
-    assert.ok(getClipboard() === plainPaste, "plain paste fixture did not reach the Windows clipboard")
+    assert.ok(
+      getClipboard() === plainPaste,
+      "plain paste fixture did not reach the Windows clipboard"
+    )
     await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('PASTE_'+'ONCE')", ".xterm-rows")
     await typeCommand("")
     await see("PASTE_ONCE", ".xterm-rows")
-    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='PASTE_ONCE').length"), 1)
+    assert.equal(
+      await evaluate(
+        "[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='PASTE_ONCE').length"
+      ),
+      1
+    )
     const unicodePaste = "Write-Output ('UNICODE_' + [char]0x03BB)"
     await evaluate(`navigator.clipboard.writeText(${literal(unicodePaste)})`)
-    assert.ok(getClipboard() === unicodePaste, "Unicode paste fixture did not reach the Windows clipboard")
+    assert.ok(
+      getClipboard() === unicodePaste,
+      "Unicode paste fixture did not reach the Windows clipboard"
+    )
     await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('UNICODE_' + [char]0x03BB)", ".xterm-rows")
     await typeCommand("")
@@ -466,93 +995,220 @@ try {
     dialogChoice = false
     await press("Paste", "[data-terminal-panel]")
     await delay(200)
-    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('MULTILINE_CANCEL')"), false)
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.xterm-rows').textContent.includes('MULTILINE_CANCEL')"
+      ),
+      false
+    )
     dialogChoice = true
     await press("Paste", "[data-terminal-panel]")
     await see("Write-Output ('MULTILINE_'+'SECOND')", ".xterm-rows")
     await typeCommand("")
     await see("MULTILINE_SECOND", ".xterm-rows")
-    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='MULTILINE_SECOND').length"), 1)
-    await command("Browser.setPermission", { origin: app.origin, permission: { name: "clipboard-read" }, setting: "denied" })
+    assert.equal(
+      await evaluate(
+        "[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='MULTILINE_SECOND').length"
+      ),
+      1
+    )
+    await command("Browser.setPermission", {
+      origin: app.origin,
+      permission: { name: "clipboard-read" },
+      setting: "denied",
+    })
     await press("Paste", "[data-terminal-panel]")
     await see("Clipboard access was denied.", "[data-terminal-panel]")
-    await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
+    await command("Browser.grantPermissions", {
+      origin: app.origin,
+      permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+    })
     const sentinel = "SAFE_CLIPBOARD_SENTINEL"
     await evaluate(`navigator.clipboard.writeText(${literal(sentinel)})`)
-    await typeCommand("[Console]::Write([char]27 + ']52;c;Rk9SR0VE' + [char]7); [Console]::Write([char]27 + ']52;c;?' + [char]7); [Console]::Write([char]27 + ']0;FORGED_TITLE' + [char]7); [Console]::Write([char]27 + ']8;;https://example.invalid/' + [char]7 + 'UNSAFE_LINK' + [char]27 + ']8;;' + [char]7); Write-Output ('OSC_'+'DONE')")
+    await typeCommand(
+      "[Console]::Write([char]27 + ']52;c;Rk9SR0VE' + [char]7); [Console]::Write([char]27 + ']52;c;?' + [char]7); [Console]::Write([char]27 + ']0;FORGED_TITLE' + [char]7); [Console]::Write([char]27 + ']8;;https://example.invalid/' + [char]7 + 'UNSAFE_LINK' + [char]27 + ']8;;' + [char]7); Write-Output ('OSC_'+'DONE')"
+    )
     await see("OSC_DONE", ".xterm-rows")
-    assert.ok(getClipboard() === sentinel, "terminal output changed the Windows clipboard")
-    assert.equal(await evaluate("document.title.includes('FORGED_TITLE')"), false)
-    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('SAFE_CLIPBOARD_SENTINEL')"), false)
-    const linkPoint = await evaluate(`(() => { const row=[...document.querySelectorAll('.xterm-rows > div')].find(e=>e.textContent.includes('UNSAFE_LINK')); if(!row)return null; const ctx=document.createElement('canvas').getContext('2d');ctx.font=getComputedStyle(row).font;const r=row.getBoundingClientRect();return {x:r.x+(row.textContent.indexOf('UNSAFE_LINK')+3)*ctx.measureText('W').width,y:r.y+r.height/2} })()`)
+    assert.ok(
+      getClipboard() === sentinel,
+      "terminal output changed the Windows clipboard"
+    )
+    assert.equal(
+      await evaluate("document.title.includes('FORGED_TITLE')"),
+      false
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.xterm-rows').textContent.includes('SAFE_CLIPBOARD_SENTINEL')"
+      ),
+      false
+    )
+    const linkPoint = await evaluate(
+      `(() => { const row=[...document.querySelectorAll('.xterm-rows > div')].find(e=>e.textContent.includes('UNSAFE_LINK')); if(!row)return null; const ctx=document.createElement('canvas').getContext('2d');ctx.font=getComputedStyle(row).font;const r=row.getBoundingClientRect();return {x:r.x+(row.textContent.indexOf('UNSAFE_LINK')+3)*ctx.measureText('W').width,y:r.y+r.height/2} })()`
+    )
     assert.ok(linkPoint, "synthetic terminal link was not rendered")
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...linkPoint })
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...linkPoint })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...linkPoint })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      ...linkPoint,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...linkPoint,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      ...linkPoint,
+    })
     assert.equal(await evaluate("location.pathname"), "/projects")
     await typeCommand("Write-Output ('NORMAL_'+'BUFFER_SENTINEL')")
     await see("NORMAL_BUFFER_SENTINEL", ".xterm-rows")
     const pasteConsumer = join(fixture, "paste-consumer.cjs")
-    await writeFile(pasteConsumer, `process.stdin.setRawMode?.(true);let n=0;console.log('PASTE_CONSUMER_READY');process.stdin.on('data',b=>{n+=b.length;if(n>=60000){console.log('LARGE_PASTE_OK:'+n);process.exit(0)}});process.stdin.resume();`, "utf8")
-    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${pasteConsumer.replaceAll("'", "''")}'`)
+    await writeFile(
+      pasteConsumer,
+      `process.stdin.setRawMode?.(true);let n=0;console.log('PASTE_CONSUMER_READY');process.stdin.on('data',b=>{n+=b.length;if(n>=60000){console.log('LARGE_PASTE_OK:'+n);process.exit(0)}});process.stdin.resume();`,
+      "utf8"
+    )
+    await typeCommand(
+      `& '${process.execPath.replaceAll("'", "''")}' '${pasteConsumer.replaceAll("'", "''")}'`
+    )
     await see("PASTE_CONSUMER_READY", ".xterm-rows")
     await evaluate("navigator.clipboard.writeText('x'.repeat(60000))")
-    assert.ok(getClipboard() === "x".repeat(60_000), "large paste fixture did not reach the Windows clipboard")
+    assert.ok(
+      getClipboard() === "x".repeat(60_000),
+      "large paste fixture did not reach the Windows clipboard"
+    )
     await press("Paste", "[data-terminal-panel]")
     await see("LARGE_PASTE_OK:60000", ".xterm-rows")
     const altFixture = join(fixture, "alternate-screen.cjs")
-    await writeFile(altFixture, `const esc='\\x1b[';let n=0;const draw=()=>process.stdout.write(esc+'2J'+esc+'H'+esc+'2;4H'+esc+'31mALT_SCREEN_'+(++n)+esc+'0m'+esc+'4;8HRESIZE_READY');process.stdout.write(esc+'?1049h'+esc+'?25l');draw();process.stdout.on('resize',draw);process.stdin.on('data',b=>{if(b.includes(113)){process.stdout.write(esc+'?25h'+esc+'?1049l');process.exit(0)}else draw()});process.stdin.resume();`, "utf8")
-    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`)
+    await writeFile(
+      altFixture,
+      `const esc='\\x1b[';let n=0;const draw=()=>process.stdout.write(esc+'2J'+esc+'H'+esc+'2;4H'+esc+'31mALT_SCREEN_'+(++n)+esc+'0m'+esc+'4;8HRESIZE_READY');process.stdout.write(esc+'?1049h'+esc+'?25l');draw();process.stdout.on('resize',draw);process.stdin.on('data',b=>{if(b.includes(113)){process.stdout.write(esc+'?25h'+esc+'?1049l');process.exit(0)}else draw()});process.stdin.resume();`,
+      "utf8"
+    )
+    await typeCommand(
+      `& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`
+    )
     await see("ALT_SCREEN_1", ".xterm-rows")
-    assert.equal(await evaluate("document.querySelectorAll('.xterm-cursor').length"), 0)
-    assert.equal(await evaluate("document.querySelector('.xterm-rows').textContent.includes('NORMAL_BUFFER_SENTINEL')"), false)
+    assert.equal(
+      await evaluate("document.querySelectorAll('.xterm-cursor').length"),
+      0
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('.xterm-rows').textContent.includes('NORMAL_BUFFER_SENTINEL')"
+      ),
+      false
+    )
     await typeCommand("r")
     await see("ALT_SCREEN_2", ".xterm-rows")
-    const beforeResize = (await api(`/api/terminals/${terminal.id}`)).body.data.dimensions
-    await command("Emulation.setDeviceMetricsOverride", { width: 768, height: 900, deviceScaleFactor: 1, mobile: false })
-    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.dimensions.columns !== beforeResize.columns, "native resize acknowledgment")
+    const beforeResize = (await api(`/api/terminals/${terminal.id}`)).body.data
+      .dimensions
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 768,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${terminal.id}`)).body.data.dimensions
+          .columns !== beforeResize.columns,
+      "native resize acknowledgment"
+    )
     await typeCommand("r")
     await see("ALT_SCREEN_3", ".xterm-rows")
     await command("Page.reload")
     await see("ALT_SCREEN_", ".xterm-rows")
-    assert.equal((await api(`/api/terminals/${terminal.id}`)).body.data.instanceId, terminal.instanceId)
+    assert.equal(
+      (await api(`/api/terminals/${terminal.id}`)).body.data.instanceId,
+      terminal.instanceId
+    )
     await stop(next)
     next = startNext(environment)
-    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
+    await waitFor(
+      async () =>
+        (await api("/api/daemon/status")).body.data?.state === "connected",
+      "restarted terminal gateway",
+      20_000
+    )
     await navigate("/projects")
     await see("ALT_SCREEN_", ".xterm-rows")
-    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.status === "RUNNING", "alternate viewer reattachment")
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${terminal.id}`)).body.data.status ===
+        "RUNNING",
+      "alternate viewer reattachment"
+    )
     await delay(500)
     await typeCommand("q")
     await see("NORMAL_BUFFER_SENTINEL", ".xterm-rows")
-    await waitFor(() => evaluate("document.querySelectorAll('.xterm-cursor').length > 0"), "restored visible terminal cursor")
+    await waitFor(
+      () => evaluate("document.querySelectorAll('.xterm-cursor').length > 0"),
+      "restored visible terminal cursor"
+    )
     await typeCommand("Write-Output ('AFTER_'+'ALT_OK')")
     await see("AFTER_ALT_OK", ".xterm-rows")
     await press("Terminate", "[data-terminal-panel]")
-    await waitFor(async () => (await api(`/api/terminals/${terminal.id}`)).body.data.exit?.cleanupVerified, "alternate terminal cleanup")
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${terminal.id}`)).body.data.exit
+          ?.cleanupVerified,
+      "alternate terminal cleanup"
+    )
     await navigate(`/projects/${projectId}`)
     await press("Open Terminal", "main")
     await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
-    const projectTerminal = (await api("/api/terminals")).body.data.terminals.find(item => item.projectId === projectId)
+    const projectTerminal = (
+      await api("/api/terminals")
+    ).body.data.terminals.find((item) => item.projectId === projectId)
     assert.ok(projectTerminal)
-    await typeCommand(`& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`)
+    await typeCommand(
+      `& '${process.execPath.replaceAll("'", "''")}' '${altFixture.replaceAll("'", "''")}'`
+    )
     await see("ALT_SCREEN_1", ".xterm-rows")
     await press("Collapse panel", "[data-terminal-panel]")
-    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "project workspace closure")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "alternate drawer detach")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-terminal-panel]')"),
+      "project workspace closure"
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status ===
+        "DETACHED",
+      "alternate drawer detach"
+    )
     await press("Open Terminal", "main")
-    await waitFor(() => evaluate("!!document.querySelector('[data-terminal-panel]')"), "project workspace reopening")
+    await waitFor(
+      () => evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      "project workspace reopening"
+    )
     await see("ALT_SCREEN_1", ".xterm-rows")
-    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      projectTerminal.instanceId
+    )
     await typeCommand("q")
     await see("PS ", ".xterm-rows")
     await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "alternate drawer cleanup")
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit
+          ?.cleanupVerified,
+      "alternate drawer cleanup"
+    )
     assert.equal(tokenSeen, false)
     assert.deepEqual(browserErrors, [])
-    console.log(`terminal final browser mode=${nextMode}; clipboard OS copy/paste/Unicode/multiline/failure/OSC=true; alternate screen/refresh/web restart=true`)
+    console.log(
+      `terminal final browser mode=${nextMode}; clipboard OS copy/paste/Unicode/multiline/failure/OSC=true; alternate screen/refresh/web restart=true`
+    )
   } else if (terminalsOnly) {
+    // This branch reuses the same Edge target and CDP connection for tooltip
+    // verification and the existing native terminal and service-log workflow.
     const alternateService = await api(`/api/projects/${projectId}/services`, {
       method: "POST",
       body: JSON.stringify({
@@ -585,20 +1241,47 @@ try {
     const typeCommand = async (text) => {
       await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
       await command("Input.insertText", { text })
-      await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
-      await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+      await command("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
+      await command("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
     }
     await openBrowser(join(fixture, "edge-profile"))
+    await navigate("/settings")
+    await waitFor(
+      () =>
+        evaluate(
+          "Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"
+        ),
+      "hydrated tooltip verification shell"
+    )
+    await verifyTooltipInteractions()
     assert.equal((await fetch(new URL("/terminal", app))).status, 404)
     await navigate("/terminal")
     await see("This page could not be found.", "main")
-    assert.equal(await evaluate("!!document.querySelector('[data-terminal-panel]')"), false)
+    assert.equal(
+      await evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      false
+    )
     await navigate("/projects")
     await waitFor(
-      () => evaluate("Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"),
+      () =>
+        evaluate(
+          "Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"
+        ),
       "hydrated terminal workspace toggle"
     )
-    await evaluate("document.querySelector('footer [data-terminal-panel-toggle]').click()")
+    await evaluate(
+      "document.querySelector('footer [data-terminal-panel-toggle]').click()"
+    )
     await see("No terminal sessions", "[data-terminal-panel]")
     await delay(300)
     if (nextMode === "dev") assert.equal(hmrConnected, true)
@@ -634,10 +1317,24 @@ try {
       const option = `([...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.trim() === ${literal(theme)}))`
       await waitFor(() => evaluate(`!!${option}`), `${theme} theme option`)
       await evaluate(`${option}.click()`)
-      await waitFor(() => evaluate(`localStorage.getItem('theme') === ${literal(theme.toLowerCase())}`), `${theme} terminal theme`)
-      await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "closed theme menu")
-      const connectedPresentation = await evaluate(`(() => { const item=document.querySelector('[data-daemon-state="connected"]'); return item ? { color:getComputedStyle(item).color, className:item.className } : null })()`)
-      assert.ok(connectedPresentation?.className.includes("text-emerald-600"), `${theme} connected daemon class`)
+      await waitFor(
+        () =>
+          evaluate(
+            `localStorage.getItem('theme') === ${literal(theme.toLowerCase())}`
+          ),
+        `${theme} terminal theme`
+      )
+      await waitFor(
+        () => evaluate("!document.querySelector('[role=menuitemradio]')"),
+        "closed theme menu"
+      )
+      const connectedPresentation = await evaluate(
+        `(() => { const item=document.querySelector('[data-daemon-state="connected"]'); return item ? { color:getComputedStyle(item).color, className:item.className } : null })()`
+      )
+      assert.ok(
+        connectedPresentation?.className.includes("text-emerald-600"),
+        `${theme} connected daemon class`
+      )
       assert.match(connectedPresentation.color, /^(lab|oklch|rgb)/)
     }
     await press("New Terminal", "[data-terminal-panel]")
@@ -647,16 +1344,43 @@ try {
     await typeCommand("Write-Output ('UNICODE_' + [char]0x03BB)")
     await see("UNICODE_λ", ".xterm-rows")
     await typeCommand("Write-Host ('ANSI_'+'RED') -ForegroundColor Red")
-    await waitFor(() => evaluate("Array.from(document.querySelectorAll('.xterm-rows [class*=xterm-fg-]')).some(el => el.textContent.includes('ANSI_RED'))"), "rendered ANSI colour")
+    await waitFor(
+      () =>
+        evaluate(
+          "Array.from(document.querySelectorAll('.xterm-rows [class*=xterm-fg-]')).some(el => el.textContent.includes('ANSI_RED'))"
+        ),
+      "rendered ANSI colour"
+    )
     await typeCommand("Start-Sleep -Seconds 15")
     await delay(750)
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 })
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "c", code: "KeyC", windowsVirtualKeyCode: 67, modifiers: 2 })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "c",
+      code: "KeyC",
+      windowsVirtualKeyCode: 67,
+      modifiers: 2,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "c",
+      code: "KeyC",
+      windowsVirtualKeyCode: 67,
+      modifiers: 2,
+    })
     await delay(300)
     await typeCommand("Write-Output ('AFTER_'+'INTERRUPT')")
-    await waitFor(() => evaluate("document.querySelector('.xterm-rows').innerText.includes('AFTER_INTERRUPT')"), "Ctrl+C interrupted foreground work", 5_000)
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('.xterm-rows').innerText.includes('AFTER_INTERRUPT')"
+        ),
+      "Ctrl+C interrupted foreground work",
+      5_000
+    )
     await pressLabelPrefix("Rename ", "[data-terminal-panel]")
-    await evaluate("document.querySelector('input[aria-label=\"Terminal name\"]').select()")
+    await evaluate(
+      "document.querySelector('input[aria-label=\"Terminal name\"]').select()"
+    )
     await command("Input.insertText", { text: "Global fixture" })
     await press("Save", "[data-terminal-panel]")
     await see("Global fixture", "[data-terminal-panel]")
@@ -664,7 +1388,12 @@ try {
     await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
     const current = (await api("/api/terminals")).body.data.terminals[0]
     await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
-    await waitFor(async () => (await api(`/api/terminals/${current.id}`)).body.data.exit?.cleanupVerified, "terminal cleanup")
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${current.id}`)).body.data.exit
+          ?.cleanupVerified,
+      "terminal cleanup"
+    )
     await press("Collapse panel", "[data-terminal-panel]")
     await navigate(`/projects/${projectId}`)
     assert.equal(
@@ -1197,22 +1926,74 @@ try {
       "custom height after maximize restore"
     )
 
-    const beforeListResize = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
-    const listHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal session list"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...listHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: listHandle.x - 60, y: listHandle.y })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: listHandle.x - 60, y: listHandle.y })
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.columns !== beforeListResize.columns, "native pointer session list resize")
-    const afterListDrag = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
-    await evaluate("document.querySelector('[aria-label=\"Resize terminal session list\"]').focus()")
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 })
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 })
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.columns !== afterListDrag.columns, "native keyboard session list resize")
-    const resizedListWidth = await evaluate("document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width")
-    const heightBeforeSelection = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    const beforeListResize = (await api(`/api/terminals/${projectTerminal.id}`))
+      .body.data.dimensions
+    const listHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize terminal session list"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...listHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: listHandle.x - 60,
+      y: listHandle.y,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: listHandle.x - 60,
+      y: listHandle.y,
+    })
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+          .columns !== beforeListResize.columns,
+      "native pointer session list resize"
+    )
+    const afterListDrag = (await api(`/api/terminals/${projectTerminal.id}`))
+      .body.data.dimensions
+    await evaluate(
+      "document.querySelector('[aria-label=\"Resize terminal session list\"]').focus()"
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Home",
+      code: "Home",
+      windowsVirtualKeyCode: 36,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Home",
+      code: "Home",
+      windowsVirtualKeyCode: 36,
+    })
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+          .columns !== afterListDrag.columns,
+      "native keyboard session list resize"
+    )
+    const resizedListWidth = await evaluate(
+      "document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width"
+    )
+    const heightBeforeSelection = await evaluate(
+      "document.querySelector('[data-terminal-panel]').getBoundingClientRect().height"
+    )
     await press("Global fixture", "[data-terminal-panel]")
     await press(projectTerminal.name, "[data-terminal-panel]")
-    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${heightBeforeSelection})<=1`), "height after session switching")
+    await waitFor(
+      () =>
+        evaluate(
+          `Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${heightBeforeSelection})<=1`
+        ),
+      "height after session switching"
+    )
     await see("PS ", ".xterm-rows")
 
     await press("Maximize workspace", "[data-terminal-panel]")
@@ -1304,7 +2085,11 @@ try {
           layout.sessionListVisible === width >= 640,
         `terminal panel at ${width}x${height}: ${JSON.stringify(layout)}`
       )
-      assert.ok(statusLayout.daemon[0] < statusLayout.terminal[0] && statusLayout.footer[1] - statusLayout.terminal[1] <= 20, `status alignment at ${width}x${height}: ${JSON.stringify(statusLayout)}`)
+      assert.ok(
+        statusLayout.daemon[0] < statusLayout.terminal[0] &&
+          statusLayout.footer[1] - statusLayout.terminal[1] <= 20,
+        `status alignment at ${width}x${height}: ${JSON.stringify(statusLayout)}`
+      )
       assert.equal(statusLayout.text.includes("Local control plane"), false)
       assert.equal(statusLayout.logs, 0)
       await press("Maximize workspace", "[data-terminal-panel]")
@@ -1348,201 +2133,509 @@ try {
     )
     await press("Open terminal workspace")
     await see("PS ", ".xterm-rows")
-    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
-    assert.equal((await api(`/api/projects/${projectId}`, { method: "DELETE" })).body.error.code, "PROJECT_HAS_TERMINALS")
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      projectTerminal.instanceId
+    )
+    assert.equal(
+      (await api(`/api/projects/${projectId}`, { method: "DELETE" })).body.error
+        .code,
+      "PROJECT_HAS_TERMINALS"
+    )
     const attachPath = `/api/terminals/${projectTerminal.id}/attach`
-    const ticket = (await api(attachPath, { method: "POST", body: "{}" })).body.data.ticket
+    const ticket = (await api(attachPath, { method: "POST", body: "{}" })).body
+      .data.ticket
     const endpoint = `ws://${app.host}/api/terminals/connect`
     const protocols = ["devstation-terminal-v1", ticket]
-    for (const options of [{}, { origin: "http://invalid.test" }, { origin: app.origin, headers: { Host: "localhost:12345" } }]) {
-      const denied = new NodeWebSocket(endpoint, protocols, { ...options, handshakeTimeout: 2_000 })
+    for (const options of [
+      {},
+      { origin: "http://invalid.test" },
+      { origin: app.origin, headers: { Host: "localhost:12345" } },
+    ]) {
+      const denied = new NodeWebSocket(endpoint, protocols, {
+        ...options,
+        handshakeTimeout: 2_000,
+      })
       denied.on("error", () => undefined)
-      assert.equal(await new Promise((resolve) => denied.once("close", resolve)), 1006)
+      assert.equal(
+        await new Promise((resolve) => denied.once("close", resolve)),
+        1006
+      )
     }
-    const paused = new NodeWebSocket(endpoint, protocols, { origin: app.origin, handshakeTimeout: 2_000 })
+    const paused = new NodeWebSocket(endpoint, protocols, {
+      origin: app.origin,
+      handshakeTimeout: 2_000,
+    })
     paused.on("error", () => undefined)
     try {
-      await new Promise((resolve, reject) => { paused.once("open", resolve); paused.once("error", reject) })
+      await new Promise((resolve, reject) => {
+        paused.once("open", resolve)
+        paused.once("error", reject)
+      })
       paused.pause()
       await press("Collapse panel", "[data-terminal-panel]")
       await press("Open terminal workspace")
       await see(projectTerminal.name, "[role=tablist]")
       await press("Terminal creation options", "[data-terminal-panel]")
-      await click(`([...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.trim() === 'New global PowerShell'))`, "New global PowerShell")
+      await click(
+        `([...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.trim() === 'New global PowerShell'))`,
+        "New global PowerShell"
+      )
       let healthy
       await waitFor(async () => {
-        healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
+        healthy = (await api("/api/terminals")).body.data.terminals.find(
+          (item) => item.id !== current.id && !item.projectId
+        )
         return healthy
       }, "independent terminal creation")
       assert.ok(healthy)
-      await waitFor(async () => (await api(`/api/terminals/${healthy.id}`)).body.data.attached, "independent terminal attachment")
-      await waitFor(() => evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes(${literal(healthy.name)})`), "independent terminal selection")
+      await waitFor(
+        async () =>
+          (await api(`/api/terminals/${healthy.id}`)).body.data.attached,
+        "independent terminal attachment"
+      )
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes(${literal(healthy.name)})`
+          ),
+        "independent terminal selection"
+      )
       await see("PS ", ".xterm-rows")
       await typeCommand("Write-Output ('INDEPENDENT_'+'VIEWER_OK')")
       await see("INDEPENDENT_VIEWER_OK", ".xterm-rows")
-      await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "paused terminal socket reclamation", 37_000, 500)
+      await waitFor(
+        async () =>
+          (await api(`/api/terminals/${projectTerminal.id}`)).body.data
+            .status === "DETACHED",
+        "paused terminal socket reclamation",
+        37_000,
+        500
+      )
       const closed = new Promise((resolve) => paused.once("close", resolve))
       paused.resume()
-      assert.ok([1006, 1008].includes(await Promise.race([closed, delay(2_000, "still open")])))
-      const replay = new NodeWebSocket(endpoint, protocols, { origin: app.origin, handshakeTimeout: 2_000 })
+      assert.ok(
+        [1006, 1008].includes(
+          await Promise.race([closed, delay(2_000, "still open")])
+        )
+      )
+      const replay = new NodeWebSocket(endpoint, protocols, {
+        origin: app.origin,
+        handshakeTimeout: 2_000,
+      })
       replay.on("error", () => undefined)
-      assert.ok([1006, 1008].includes(await new Promise((resolve) => replay.once("close", resolve))))
-      assert.equal((await api(`/api/terminals/${healthy.id}`, { method: "DELETE" })).response.status, 200)
-    } finally { paused.terminate(); paused.resume() }
+      assert.ok(
+        [1006, 1008].includes(
+          await new Promise((resolve) => replay.once("close", resolve))
+        )
+      )
+      assert.equal(
+        (await api(`/api/terminals/${healthy.id}`, { method: "DELETE" }))
+          .response.status,
+        200
+      )
+    } finally {
+      paused.terminate()
+      paused.resume()
+    }
     await stop(next)
     next = startNext(environment)
-    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted terminal gateway", 20_000)
+    await waitFor(
+      async () =>
+        (await api("/api/daemon/status")).body.data?.state === "connected",
+      "restarted terminal gateway",
+      20_000
+    )
     await navigate(`/projects/${projectId}`)
-    await waitFor(() => evaluate("!!document.querySelector('[data-terminal-panel]')"), "restored integrated terminal workspace")
+    await waitFor(
+      () => evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      "restored integrated terminal workspace"
+    )
     await press("Project PowerShell", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
-    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
-    assert.equal((await api(`/api/terminals/${projectTerminal.id}`, { method: "DELETE" })).response.status, 200)
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "project terminal cleanup")
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      projectTerminal.instanceId
+    )
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`, { method: "DELETE" }))
+        .response.status,
+      200
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit
+          ?.cleanupVerified,
+      "project terminal cleanup"
+    )
     await stop(daemon)
     daemon = undefined
-    await waitFor(() => evaluate("document.querySelector('[data-daemon-state=\"disconnected\"]')?.classList.contains('text-destructive')"), "rendered disconnected daemon status", 20_000, 500)
-    const disconnectedColor = await evaluate("getComputedStyle(document.querySelector('[data-daemon-state=\"disconnected\"]')).color")
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('[data-daemon-state=\"disconnected\"]')?.classList.contains('text-destructive')"
+        ),
+      "rendered disconnected daemon status",
+      20_000,
+      500
+    )
+    const disconnectedColor = await evaluate(
+      "getComputedStyle(document.querySelector('[data-daemon-state=\"disconnected\"]')).color"
+    )
     assert.match(disconnectedColor, /^(lab|oklch|rgb)/)
     daemon = startFixtureDaemon()
-    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "reconnected daemon fixture", 20_000)
+    await waitFor(
+      async () =>
+        (await api("/api/daemon/status")).body.data?.state === "connected",
+      "reconnected daemon fixture",
+      20_000
+    )
     assert.equal(tokenSeen, false)
     assert.deepEqual(browserErrors, [])
-    console.log(`terminal browser mode=${nextMode}, executed command, refreshed, terminated, and detached the project viewer`)
+    console.log(
+      `terminal browser mode=${nextMode}, executed command, refreshed, terminated, and detached the project viewer`
+    )
   } else if (tcpOnly) {
-    await verifyTcp({ app, upstream, token, base: `/api/projects/${projectId}/services/${serviceId}`, trigger, api, waitFor })
+    await verifyTcp({
+      app,
+      upstream,
+      token,
+      base: `/api/projects/${projectId}/services/${serviceId}`,
+      trigger,
+      api,
+      waitFor,
+    })
   } else {
+    const statusPath = "/api/daemon/status"
+    const validationPath = "/api/filesystem/validate"
+    const validBody = JSON.stringify({ path: projectRoot })
+    assert.equal(
+      (await api(validationPath, { method: "POST", body: validBody })).response
+        .status,
+      200
+    )
+    const [headers, bodyMs] = await Promise.all([
+      measureHeaderDeadlines(app, statusPath),
+      measureBodyDeadline(app, validationPath, validBody),
+    ])
+    await verifyKeepAlive(app, statusPath)
+    assert.equal(
+      (await api(validationPath, { method: "POST", body: validBody })).response
+        .status,
+      200
+    )
+    assert.equal(
+      (
+        await api(validationPath, {
+          method: "POST",
+          body: JSON.stringify({ path: "x".repeat(16 * 1024) }),
+        })
+      ).response.status,
+      400
+    )
+    console.log(
+      `http_reception_mode=${nextMode}; headers_ms=${JSON.stringify(headers)}; body_ms=${bodyMs}; keep_alive=true; body_limit_preserved=true`
+    )
 
-  const statusPath = "/api/daemon/status"
-  const validationPath = "/api/filesystem/validate"
-  const validBody = JSON.stringify({ path: projectRoot })
-  assert.equal((await api(validationPath, { method: "POST", body: validBody })).response.status, 200)
-  const [headers, bodyMs] = await Promise.all([
-    measureHeaderDeadlines(app, statusPath),
-    measureBodyDeadline(app, validationPath, validBody),
-  ])
-  await verifyKeepAlive(app, statusPath)
-  assert.equal((await api(validationPath, { method: "POST", body: validBody })).response.status, 200)
-  assert.equal((await api(validationPath, { method: "POST", body: JSON.stringify({ path: "x".repeat(16 * 1024) }) })).response.status, 400)
-  console.log(`http_reception_mode=${nextMode}; headers_ms=${JSON.stringify(headers)}; body_ms=${bodyMs}; keep_alive=true; body_limit_preserved=true`)
-
-  await openBrowser(join(fixture, "edge-profile"))
-  await navigate("/settings")
-  await see("Runtime diagnostics", "main")
-  await see("Daemon and database are ready.", "main")
-  await see("Environment managed; credentials are never shown", "main")
-  if (nextMode === "dev") await waitFor(() => hmrConnected, "development HMR upgrade")
-  await choose("document.querySelector('#terminal-font-size')", "16px")
-  await evaluate(`[...document.querySelectorAll('label')].find(node=>node.textContent.includes('Wrap log output')).querySelector('[role=switch]').click()`)
-  await waitFor(() => evaluate("document.querySelector('#file-picker')?.textContent.includes('DevStation Explorer')"), "default picker")
-  await choose("document.querySelector('#file-picker')", "System Default")
-  await waitFor(() => evaluate(`(()=>{const value=JSON.parse(localStorage.getItem('devstation.preferences.v1'));return value.terminalFontSize===16&&value.logWordWrap===true})()`), "persisted settings")
-  await command("Page.reload")
-  await see("Runtime diagnostics", "main")
-  await waitFor(() => evaluate("document.querySelector('#terminal-font-size')?.textContent.includes('16px') && document.querySelector('#file-picker')?.textContent.includes('System Default')"), "restored settings")
-  for (const width of [320, 768, 1440]) {
-    await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
-    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, `settings overflow at ${width}px`)
-  }
-  await navigate("/projects/new")
-  if (nativeDesktop) {
-    await waitFor(() => evaluate(`Boolean(${control("Browse", "main")} && !${control("Browse", "main")}.disabled)`), "hydrated registration form")
-    await evaluate("document.querySelector('#project-path').focus()")
-    await command("Input.insertText", { text: projectRoot.replaceAll("\\", "/") })
-    await waitFor(() => evaluate(`document.querySelector('#project-path').value === ${literal(projectRoot.replaceAll("\\", "/"))}`), "native initial directory")
+    await openBrowser(join(fixture, "edge-profile"))
+    await navigate("/settings")
+    await see("Runtime diagnostics", "main")
+    await see("Daemon and database are ready.", "main")
+    await see("Environment managed; credentials are never shown", "main")
+    if (nextMode === "dev")
+      await waitFor(() => hmrConnected, "development HMR upgrade")
+    await choose("document.querySelector('#terminal-font-size')", "16px")
+    await evaluate(
+      `[...document.querySelectorAll('label')].find(node=>node.textContent.includes('Wrap log output')).querySelector('[role=switch]').click()`
+    )
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('#file-picker')?.textContent.includes('DevStation Explorer')"
+        ),
+      "default picker"
+    )
+    await choose("document.querySelector('#file-picker')", "System Default")
+    await waitFor(
+      () =>
+        evaluate(
+          `(()=>{const value=JSON.parse(localStorage.getItem('devstation.preferences.v1'));return value.terminalFontSize===16&&value.logWordWrap===true})()`
+        ),
+      "persisted settings"
+    )
+    await command("Page.reload")
+    await see("Runtime diagnostics", "main")
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('#terminal-font-size')?.textContent.includes('16px') && document.querySelector('#file-picker')?.textContent.includes('System Default')"
+        ),
+      "restored settings"
+    )
+    for (const width of [320, 768, 1440]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      assert.equal(
+        await evaluate("document.documentElement.scrollWidth <= innerWidth"),
+        true,
+        `settings overflow at ${width}px`
+      )
+    }
+    await navigate("/projects/new")
+    if (nativeDesktop) {
+      await waitFor(
+        () =>
+          evaluate(
+            `Boolean(${control("Browse", "main")} && !${control("Browse", "main")}.disabled)`
+          ),
+        "hydrated registration form"
+      )
+      await evaluate("document.querySelector('#project-path').focus()")
+      await command("Input.insertText", {
+        text: projectRoot.replaceAll("\\", "/"),
+      })
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('#project-path').value === ${literal(projectRoot.replaceAll("\\", "/"))}`
+          ),
+        "native initial directory"
+      )
+      await press("Browse", "main")
+      await waitFor(
+        async () =>
+          (
+            await api("/api/filesystem/select-folder", {
+              method: "POST",
+              body: JSON.stringify({
+                initialDirectory: join(fixture, "missing-folder"),
+              }),
+            })
+          ).body.data?.status === "busy",
+        "Windows folder picker admission"
+      )
+      const pickerOpened = performance.now()
+      await delay(11_000)
+      await invokeNativeFolderButton("1")
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('#project-path').value === ${literal(projectRoot)}`
+          ),
+        "native canonical folder selection"
+      )
+      console.log(
+        `native_picker_canonical_selection_ms=${Math.round(performance.now() - pickerOpened)}`
+      )
+      await press("Browse", "main")
+      await invokeNativeFolderButton("2")
+      await waitFor(
+        () =>
+          evaluate(
+            "!document.querySelector('main').innerText.includes('Waiting for Windows')"
+          ),
+        "native dialog cancellation"
+      )
+      assert.equal(
+        await evaluate("document.querySelector('#project-path').value"),
+        projectRoot
+      )
+      console.log("visible_windows_folder_selection_and_cancellation=true")
+      const inside = join(projectRoot, "Service picker fixture")
+      await mkdir(inside)
+      await mkdir(join(fixture, "Outside picker fixture"))
+      await navigate(`/projects/${projectId}`)
+      await see("View Logs", "main")
+      await press("Add Service", "main")
+      await see("Add service", "[role=dialog]")
+      await evaluate("document.querySelector('#service-directory').select()")
+      const draftPath = inside.replaceAll("\\", "/")
+      await command("Input.insertText", { text: draftPath })
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('#service-directory').value === ${literal(draftPath)}`
+          ),
+        "native service hint"
+      )
+      await press("Browse", "[role=dialog]")
+      await invokeNativeFolderButton("1")
+      await waitFor(
+        () =>
+          evaluate(
+            `document.querySelector('#service-directory').value === ${literal(inside)}`
+          ),
+        "native contained service directory"
+      )
+      console.log("visible_windows_service_folder_selected=true")
+      await press("Browse", "[role=dialog]")
+      await invokeNativeFolderButton("1", true)
+      await see(
+        "The selected folder is inaccessible or outside the allowed project directory.",
+        "[role=dialog]"
+      )
+      assert.equal(
+        await evaluate("document.querySelector('#service-directory').value"),
+        inside
+      )
+      console.log("visible_windows_outside_service_folder_rejected=true")
+      await navigate("/projects/new")
+    }
     await press("Browse", "main")
-    await waitFor(async () => (await api("/api/filesystem/select-folder", {
-      method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
-    })).body.data?.status === "busy", "Windows folder picker admission")
-    const pickerOpened = performance.now()
-    await delay(11_000)
-    await invokeNativeFolderButton("1")
-    await waitFor(() => evaluate(`document.querySelector('#project-path').value === ${literal(projectRoot)}`), "native canonical folder selection")
-    console.log(`native_picker_canonical_selection_ms=${Math.round(performance.now() - pickerOpened)}`)
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('main')?.innerText.includes('Waiting for Windows') || document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"
+        ),
+      "native picker request"
+    )
+    if (
+      await evaluate(
+        "document.querySelector('main')?.innerText.includes('Waiting for Windows')"
+      )
+    ) {
+      const pending = await api("/api/filesystem/select-folder", {
+        method: "POST",
+        body: JSON.stringify({
+          initialDirectory: join(fixture, "missing-folder"),
+        }),
+      })
+      if (pending.body.data?.status === "busy") {
+        await press("Cancel selection", "main")
+        await waitFor(
+          async () =>
+            (
+              await api("/api/filesystem/select-folder", {
+                method: "POST",
+                body: JSON.stringify({
+                  initialDirectory: join(fixture, "missing-folder"),
+                }),
+              })
+            ).body.data?.status === "invalid_hint",
+          "native picker admission recovery"
+        )
+        console.log("native_picker_busy_and_browser_cancellation=true")
+      } else {
+        await waitFor(
+          () =>
+            evaluate(
+              "document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"
+            ),
+          "native picker fallback"
+        )
+      }
+    }
+    assert.equal(
+      await evaluate("document.querySelector('#project-path').value"),
+      ""
+    )
+    await navigate("/settings")
+    await choose(
+      "document.querySelector('#file-picker')",
+      "DevStation Explorer"
+    )
+    await navigate("/projects/new")
     await press("Browse", "main")
-    await invokeNativeFolderButton("2")
-    await waitFor(() => evaluate("!document.querySelector('main').innerText.includes('Waiting for Windows')"), "native dialog cancellation")
-    assert.equal(await evaluate("document.querySelector('#project-path').value"), projectRoot)
-    console.log("visible_windows_folder_selection_and_cancellation=true")
-    const inside = join(projectRoot, "Service picker fixture")
-    await mkdir(inside)
-    await mkdir(join(fixture, "Outside picker fixture"))
+    await see("Select project folder", "[role=dialog]")
+    const fixturePath = JSON.stringify(projectRoot)
+    await evaluate(
+      `(() => { const input=document.querySelector('[aria-label="Absolute directory path"]'); input.focus(); input.select() })()`
+    )
+    await command("Input.insertText", { text: projectRoot })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await press("Select Folder", "[role=dialog]")
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector('#project-path')?.value === ${fixturePath}`
+        ),
+      "Explorer selected path"
+    )
+    await waitFor(
+      () => evaluate("document.activeElement?.textContent.trim() === 'Browse'"),
+      "Browse focus restoration"
+    )
+    assert.match(await evaluate("location.pathname"), /projects\/new$/)
     await navigate(`/projects/${projectId}`)
     await see("View Logs", "main")
+    await press("Edit Project", "main")
+    await see("Edit project", "[role=dialog]")
+    await press("Browse", "[role=dialog]")
+    await see("Select project folder")
+    await press("Select Folder", "[role=dialog]")
+    await waitFor(
+      () => evaluate("document.querySelectorAll('[role=dialog]').length === 1"),
+      "return to project edit"
+    )
+    await press("Cancel", "[role=dialog]")
+    await waitFor(
+      () =>
+        evaluate(
+          "!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"
+        ),
+      "project edit closed"
+    )
     await press("Add Service", "main")
     await see("Add service", "[role=dialog]")
-    await evaluate("document.querySelector('#service-directory').select()")
-    const draftPath = inside.replaceAll("\\", "/")
-    await command("Input.insertText", { text: draftPath })
-    await waitFor(() => evaluate(`document.querySelector('#service-directory').value === ${literal(draftPath)}`), "native service hint")
+    await choose("document.querySelector('#service-category')", "Frontend")
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('#service-category').textContent.trim() === 'Frontend' && !document.querySelector('[data-slot=select-content]')"
+        ),
+      "Service category applied"
+    )
     await press("Browse", "[role=dialog]")
-    await invokeNativeFolderButton("1")
-    await waitFor(() => evaluate(`document.querySelector('#service-directory').value === ${literal(inside)}`), "native contained service directory")
-    console.log("visible_windows_service_folder_selected=true")
-    await press("Browse", "[role=dialog]")
-    await invokeNativeFolderButton("1", true)
-    await see("The selected folder is inaccessible or outside the allowed project directory.", "[role=dialog]")
-    assert.equal(await evaluate("document.querySelector('#service-directory').value"), inside)
-    console.log("visible_windows_outside_service_folder_rejected=true")
-    await navigate("/projects/new")
-  }
-  await press("Browse", "main")
-  await waitFor(() => evaluate("document.querySelector('main')?.innerText.includes('Waiting for Windows') || document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"), "native picker request")
-  if (await evaluate("document.querySelector('main')?.innerText.includes('Waiting for Windows')")) {
-    const pending = await api("/api/filesystem/select-folder", {
-      method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
+    await see("Select project folder")
+    await press("Select Folder", "[role=dialog]")
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelectorAll('[role=dialog]').length === 1 && Boolean(document.querySelector('#service-category'))"
+        ),
+      "return to service configuration"
+    ).catch(async (error) => {
+      console.error(
+        "Service dialog state:",
+        await evaluate(
+          "[...document.querySelectorAll('[role=dialog]')].map(dialog => dialog.querySelector('[data-slot=dialog-title]')?.textContent)"
+        )
+      )
+      throw error
     })
-    if (pending.body.data?.status === "busy") {
-      await press("Cancel selection", "main")
-      await waitFor(async () => (await api("/api/filesystem/select-folder", {
-        method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
-      })).body.data?.status === "invalid_hint", "native picker admission recovery")
-      console.log("native_picker_busy_and_browser_cancellation=true")
-    } else {
-      await waitFor(() => evaluate("document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"), "native picker fallback")
-    }
-  }
-  assert.equal(await evaluate("document.querySelector('#project-path').value"), "")
-  await navigate("/settings")
-  await choose("document.querySelector('#file-picker')", "DevStation Explorer")
-  await navigate("/projects/new")
-  await press("Browse", "main")
-  await see("Select project folder", "[role=dialog]")
-  const fixturePath = JSON.stringify(projectRoot)
-  await evaluate(`(() => { const input=document.querySelector('[aria-label="Absolute directory path"]'); input.focus(); input.select() })()`)
-  await command("Input.insertText", { text: projectRoot })
-  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
-  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
-  await press("Select Folder", "[role=dialog]")
-  await waitFor(() => evaluate(`document.querySelector('#project-path')?.value === ${fixturePath}`), "Explorer selected path")
-  await waitFor(() => evaluate("document.activeElement?.textContent.trim() === 'Browse'"), "Browse focus restoration")
-  assert.match(await evaluate("location.pathname"), /projects\/new$/)
-  await navigate(`/projects/${projectId}`)
-  await see("View Logs", "main")
-  await press("Edit Project", "main")
-  await see("Edit project", "[role=dialog]")
-  await press("Browse", "[role=dialog]")
-  await see("Select project folder")
-  await press("Select Folder", "[role=dialog]")
-  await waitFor(() => evaluate("document.querySelectorAll('[role=dialog]').length === 1"), "return to project edit")
-  await press("Cancel", "[role=dialog]")
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"), "project edit closed")
-  await press("Add Service", "main")
-  await see("Add service", "[role=dialog]")
-  await choose("document.querySelector('#service-category')", "Frontend")
-  await waitFor(() => evaluate("document.querySelector('#service-category').textContent.trim() === 'Frontend' && !document.querySelector('[data-slot=select-content]')"), "Service category applied")
-  await press("Browse", "[role=dialog]")
-  await see("Select project folder")
-  await press("Select Folder", "[role=dialog]")
-  await waitFor(() => evaluate("document.querySelectorAll('[role=dialog]').length === 1 && Boolean(document.querySelector('#service-category'))"), "return to service configuration").catch(async (error) => {
-    console.error("Service dialog state:", await evaluate("[...document.querySelectorAll('[role=dialog]')].map(dialog => dialog.querySelector('[data-slot=dialog-title]')?.textContent)"))
-    throw error
-  })
-  assert.equal(await evaluate("document.querySelector('#service-category').textContent.trim()"), "Frontend")
-  await press("Cancel", "[role=dialog]")
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"), "service form closed")
-  console.log(`picker_rendering_mode=${nextMode}; settings_persistence=true; explorer_registration_edit_service=true`)
-  await evaluate(`(() => {
+    assert.equal(
+      await evaluate(
+        "document.querySelector('#service-category').textContent.trim()"
+      ),
+      "Frontend"
+    )
+    await press("Cancel", "[role=dialog]")
+    await waitFor(
+      () =>
+        evaluate(
+          "!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"
+        ),
+      "service form closed"
+    )
+    console.log(
+      `picker_rendering_mode=${nextMode}; settings_persistence=true; explorer_registration_edit_service=true`
+    )
+    await evaluate(`(() => {
     const original = window.fetch.bind(window)
     window.restoreFixtureFetch = () => { window.fetch = original }
     window.fixtureEstablishment = { attempts: 0, cancelled: 0 }
@@ -1768,14 +2861,23 @@ try {
     )
     await press("Collapse panel", "[data-bottom-workspace]")
 
-  for (const theme of ["Light", "Dark", "System"]) {
-    await click(control("Change theme", "header"), "theme selector")
-    const item = `([...document.querySelectorAll('[role=menuitemradio]')].find(node=>node.textContent.trim()===${literal(theme)}))`
-    await waitFor(() => evaluate(`Boolean(${item})`), `${theme} theme option`)
-    await evaluate(`${item}.click()`)
-    await waitFor(() => evaluate(`localStorage.getItem('theme')===${literal(theme.toLowerCase())}`), theme)
-    await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "theme menu closed")
-  }
+    for (const theme of ["Light", "Dark", "System"]) {
+      await click(control("Change theme", "header"), "theme selector")
+      const item = `([...document.querySelectorAll('[role=menuitemradio]')].find(node=>node.textContent.trim()===${literal(theme)}))`
+      await waitFor(() => evaluate(`Boolean(${item})`), `${theme} theme option`)
+      await evaluate(`${item}.click()`)
+      await waitFor(
+        () =>
+          evaluate(
+            `localStorage.getItem('theme')===${literal(theme.toLowerCase())}`
+          ),
+        theme
+      )
+      await waitFor(
+        () => evaluate("!document.querySelector('[role=menuitemradio]')"),
+        "theme menu closed"
+      )
+    }
 
     const restarted = await api(
       `/api/projects/${projectId}/services/${serviceId}/restart`,
@@ -1799,10 +2901,19 @@ try {
       false
     )
 
-  for (const width of [320, 768, 1440]) {
-    await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
-    assert.equal(await evaluate("document.documentElement.scrollWidth<=innerWidth"), true, `horizontal overflow at ${width}px`)
-  }
+    for (const width of [320, 768, 1440]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      assert.equal(
+        await evaluate("document.documentElement.scrollWidth<=innerWidth"),
+        true,
+        `horizontal overflow at ${width}px`
+      )
+    }
 
     await stop(next)
     next = undefined
@@ -1905,21 +3016,51 @@ try {
 } finally {
   const cleanupErrors = []
   const cleanup = async (action) => {
-    try { await action() } catch (error) { cleanupErrors.push(error) }
+    try {
+      await action()
+    } catch (error) {
+      cleanupErrors.push(error)
+    }
   }
   if (clipboardChanged && socket?.readyState === WebSocket.OPEN) {
-    await evaluate(`navigator.clipboard.writeText(${literal(originalClipboard ?? "")})`).catch(() => undefined)
+    await evaluate(
+      `navigator.clipboard.writeText(${literal(originalClipboard ?? "")})`
+    ).catch(() => undefined)
   }
   socket?.close()
   await cleanup(() => stop(browser))
-  if (serviceId && app) await api(`/api/projects/${projectId}/services/${serviceId}/stop`, { method: "POST" }).catch(() => undefined)
+  if (serviceId && app)
+    await api(`/api/projects/${projectId}/services/${serviceId}/stop`, {
+      method: "POST",
+    }).catch(() => undefined)
   await Promise.all([cleanup(() => stop(next)), cleanup(() => stop(daemon))])
-  if (projectId) await cleanup(() => database.query('DELETE FROM "Project" WHERE id = $1', [projectId]))
+  if (projectId)
+    await cleanup(() =>
+      database.query('DELETE FROM "Project" WHERE id = $1', [projectId])
+    )
   await cleanup(() => database.end())
-  await cleanup(() => rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
-  if (isolatedNextDir) await cleanup(() => rm(join(process.cwd(), isolatedNextDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  await cleanup(() =>
+    rm(fixture, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    })
+  )
+  if (isolatedNextDir)
+    await cleanup(() =>
+      rm(join(process.cwd(), isolatedNextDir), {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      })
+    )
   if (cleanupErrors.length) {
-    console.error("Fixture cleanup errors:", cleanupErrors.map((error) => error.code ?? error.name))
+    console.error(
+      "Fixture cleanup errors:",
+      cleanupErrors.map((error) => error.code ?? error.name)
+    )
     process.exitCode = 1
   }
 }

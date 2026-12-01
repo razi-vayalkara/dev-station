@@ -23,7 +23,6 @@ import { Input } from "@/components/ui/input"
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import type { TerminalSession } from "@/lib/contracts/terminals"
@@ -255,7 +254,7 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
   const error = create.error ?? remove.error ?? rename.error
 
   return (
-    <TooltipProvider delayDuration={350}>
+    <>
       <section
         ref={container}
         data-terminal-workspace
@@ -423,6 +422,6 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
           )}
         </div>
       </section>
-    </TooltipProvider>
+    </>
   )
 }

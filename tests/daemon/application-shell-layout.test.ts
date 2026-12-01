@@ -34,3 +34,25 @@ test("the directory picker bounds long content to the dynamic viewport", async (
   assert.match(picker, /max-h-\[calc\(100dvh-2rem\)\]/)
   assert.match(picker, /overflow-y-auto/)
 })
+
+test("the application shell owns one shared tooltip interaction policy", async () => {
+  const [layout, tooltip, navbar, status, terminal, logs] = await Promise.all([
+    source("app/layout.tsx"),
+    source("components/ui/tooltip.tsx"),
+    source("components/app-shell/global-navbar.tsx"),
+    source("components/app-shell/status-bar.tsx"),
+    source("components/terminals/terminal-workspace.tsx"),
+    source("components/services/service-logs-workspace.tsx"),
+  ])
+
+  assert.match(layout, /<TooltipProvider>/)
+  assert.match(tooltip, /delayDuration = 500/)
+  assert.match(tooltip, /skipDelayDuration = 300/)
+  assert.match(tooltip, /disableHoverableContent = true/)
+  assert.match(tooltip, /blockPointerOpen/)
+  assert.match(tooltip, /allowPointerOpen/)
+  assert.match(tooltip, /matches\(":focus-visible"\)/)
+  for (const consumer of [navbar, status, terminal, logs]) {
+    assert.doesNotMatch(consumer, /TooltipProvider/)
+  }
+})

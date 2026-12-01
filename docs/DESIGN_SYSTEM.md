@@ -91,6 +91,9 @@ Reserve destructive styling for destructive actions and actual failure, not ordi
 
 - All controls are keyboard reachable with visible focus rings.
 - Icon-only controls have tooltips where useful and always have accessible names.
+- The application shell owns one Radix tooltip provider. Tooltips use a 500 ms initial hover delay and a 300 ms adjacent-control skip delay. Leaving the trigger dismisses non-interactive tooltip content.
+- Pointer activation dismisses the tooltip and requires a real pointer leave and fresh entry before hover can open it again. Focus restoration after a pointer-driven menu, dialog, or panel interaction does not open a tooltip merely because focus returned to its trigger.
+- Keyboard focus that matches `:focus-visible` may open a tooltip immediately. Enter, Space, Escape, focus rings, accessible descriptions, and Radix overlay focus restoration remain intact.
 - Dialogs trap focus, restore focus to their trigger, and expose title/description semantics.
 - Announce important asynchronous state changes through appropriate live regions without flooding screen readers with logs.
 - Respect `prefers-reduced-motion`. Motion should explain state change, not decorate idle surfaces.
