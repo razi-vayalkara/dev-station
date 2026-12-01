@@ -33,10 +33,20 @@ export function ResizeSeparator({
       }
     | undefined
   >(undefined)
-  const latest = useRef({ maximum, minimum, onChange, orientation })
+  const latest = useRef({
+    maximum,
+    minimum,
+    onChange,
+    orientation,
+  })
 
   useEffect(() => {
-    latest.current = { maximum, minimum, onChange, orientation }
+    latest.current = {
+      maximum,
+      minimum,
+      onChange,
+      orientation,
+    }
   }, [maximum, minimum, onChange, orientation])
 
   useEffect(() => {

@@ -19,7 +19,7 @@ export function StatusBar() {
     : "Open terminal workspace"
 
   return (
-    <footer className="shrink-0 border-t bg-muted/40 px-2 py-1 text-xs text-muted-foreground sm:px-4">
+    <footer className="shrink-0 border-t bg-muted/40 px-2 py-1 text-xs text-muted-foreground sm:px-4 dark:bg-background">
       <ul
         aria-label="Application status"
         className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:gap-x-5"

@@ -71,9 +71,29 @@ test("terminal panel preferences ignore legacy height and preserve list settings
     terminalSessionListWidth: 300,
     terminalSessionListVisible: false,
     serviceLogListWidth: 300,
+    projectSidebarWidth: 300,
+    projectSidebarCollapsed: true,
   })
   assert.equal(bounded.terminalPanelOpen, true)
   assert.equal(bounded.terminalSessionListWidth, 300)
   assert.equal(bounded.terminalSessionListVisible, false)
   assert.equal(bounded.serviceLogListWidth, 300)
+  assert.equal("projectSidebarWidth" in bounded, false)
+  assert.equal(bounded.projectSidebarCollapsed, true)
+})
+
+test("sidebar collapse defaults safely and obsolete widths are ignored", () => {
+  const restored = parsePreferences({
+    ...DEFAULT_PREFERENCES,
+    projectSidebarCollapsed: undefined,
+    projectSidebarWidth: 300,
+  })
+  assert.equal(restored.projectSidebarCollapsed, false)
+  assert.equal("projectSidebarWidth" in restored, false)
+  for (const width of [199, 401, "wide"]) {
+    assert.deepEqual(
+      parsePreferences({ ...DEFAULT_PREFERENCES, projectSidebarWidth: width }),
+      DEFAULT_PREFERENCES
+    )
+  }
 })

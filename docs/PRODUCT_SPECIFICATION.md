@@ -79,11 +79,12 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 
 ## Global application structure
 
-- Horizontal global navigation; no permanent sidebar.
-- Global destinations: Projects and Ports.
-- Global actions: Kill Port, integrated terminal workspace toggle, and theme selection.
+- A 56 px primary navigation rail for Projects, Ports, theme, and Settings; a fixed 256 px contextual Projects sidebar on desktop, with a semantic right border, a persisted collapse preference, and no width resize control.
+- The contextual sidebar contains registered projects, Add Project, search, and existing project actions. Below 1024 px it opens as a temporary drawer.
+- The workspace header exposes Kill Port. The full-width status bar exposes the integrated Terminal workspace toggle.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
-- Contextual project navigation remains within the project page rather than becoming a global sidebar.
+- Project selection follows the route; the contextual project list shares the Projects overview query cache.
+- Dark mode uses the existing sidebar surface token as the application base background while retaining distinct cards, controls, and state surfaces. Light mode retains its established background.
 - Settings distinguish editable browser presentation preferences from read-only runtime diagnostics and environment-managed endpoint configuration. Presentation values apply without restart; daemon/web/database changes remain deployment configuration and require an appropriate runtime restart.
 
 ## Data requirements

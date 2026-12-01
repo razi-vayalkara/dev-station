@@ -35,11 +35,11 @@ Support light, dark, and system themes through `next-themes`. System is the defa
 
 Components consume semantic tokens such as `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `input`, and `ring`; they must not hardcode palette values for ordinary UI. Add new semantic tokens only for repeated product meaning that cannot be expressed clearly with the existing set. Runtime status colors should be accessible in both themes and paired with text or icons.
 
-Sidebar variables remain generated compatibility tokens; their existence does not authorize a permanent sidebar.
+Sidebar variables style the primary navigation rail and contextual Projects sidebar in both themes.
 
 ## Layout
 
-The application uses a horizontal global navbar. It contains the product identity, Projects and Ports destinations, the Kill Port action, theme control, and settings access. On narrow viewports, lower-priority labels may collapse into an accessible menu, while critical status and controls remain reachable.
+The application uses a compact 56 px icon-only primary navigation rail with Projects and Ports above Theme and Settings. A contextual Projects sidebar uses compact rows and an independently scrollable project list. The main workspace header owns the route title/breadcrumb and global Kill Port action. At 1024 px and above the Projects sidebar is inline, fixed at 256 px including its semantic right border, and collapsible; below 1024 px it opens as a temporary Dialog drawer without changing the desktop collapsed preference. In dark mode, the base application background resolves to the existing sidebar background token; Light mode retains its established background.
 
 Below the navbar, a compact status bar places daemon connectivity and relevant local runtime information on the left and the sole global Terminal workspace control on the far right. The former “Local control plane” label is omitted. Connected uses a theme-aware emerald foreground, connecting and degraded use amber, disconnected uses the destructive foreground, and not configured inherits the neutral muted foreground; icons and text labels remain present so color is never the only signal. The subtle ghost-style Terminal control remains labeled and reachable at narrow widths, uses shared presentation state for active styling, switches contextual Logs back to Terminal, and collapses when Terminal is already active. Its behavior is consistent across supported application pages; the removed `/terminal` path has no route-specific control state. Service Logs is available only after an explicit project-service View Logs action. Main content uses a bounded readable width for forms and can expand for tables, logs, and terminal surfaces. Project-specific navigation is contextual and horizontal or section-based.
 
@@ -101,7 +101,7 @@ Reserve destructive styling for destructive actions and actual failure, not ordi
 
 ## Responsive behavior
 
-- Navigation wraps or condenses without introducing a persistent sidebar.
+- The primary rail remains accessible at narrow widths; contextual project navigation moves into a Dialog drawer below 1024 px.
 - Project and service grids become single-column lists at narrow widths.
 - Dense tables provide responsive alternatives or deliberate horizontal scrolling with preserved context.
 - Dialogs fit within the viewport and long paths/commands wrap or scroll safely.
@@ -118,5 +118,5 @@ Use specific verbs: Register project, Start service, Restart, Stop, Kill process
 - Works by keyboard with visible focus and correct dialog behavior.
 - Communicates status without color alone.
 - Fits compact desktop and narrow layouts.
-- Adds no permanent sidebar or unnecessary decoration.
+- Keeps navigation compact and avoids unnecessary decoration.
 - Preserves generated shadcn configuration, tokens, and fonts unless the change is explicitly justified.

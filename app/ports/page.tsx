@@ -1,5 +1,4 @@
 import { PortsDashboard } from "@/components/ports/ports-dashboard"
-import { PageHeader } from "@/components/shared/page-header"
 
 export const metadata = { title: "Ports" }
 
@@ -13,10 +12,10 @@ export default async function PortsPage({
     port && /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65_535 ? port : ""
   return (
     <div className="mx-auto grid max-w-6xl gap-6">
-      <PageHeader
-        title="Ports"
-        description="Inspect actual local TCP listeners and UDP bound endpoints. Termination always targets a verified owning process."
-      />
+      <p className="text-sm text-muted-foreground">
+        Inspect actual local TCP listeners and UDP bound endpoints. Termination
+        always targets a verified owning process.
+      </p>
       <PortsDashboard initialSearch={initialSearch} />
     </div>
   )
