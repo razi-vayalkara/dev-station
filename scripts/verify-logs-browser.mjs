@@ -54,7 +54,6 @@ async function waitFor(check, label, timeout = nextMode === "dev" ? 30_000 : 15_
   }
   throw new Error(`Timed out waiting for ${label}`)
 }
-
 async function freePort() {
   const server = createServer()
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve) })
@@ -158,7 +157,6 @@ async function see(text, scope = "body") {
     throw error
   }
 }
-
 async function openBrowser(profile) {
   const browserEnvironment = { ...process.env }
   delete browserEnvironment.DATABASE_URL
@@ -191,7 +189,8 @@ async function openBrowser(profile) {
       } catch { /* Ignore non-JSON frames. */ }
     }
   }
-  for (const domain of ["Page", "Runtime", "Network"]) await command(`${domain}.enable`)
+  for (const domain of ["Page", "Runtime", "Network"])
+    await command(`${domain}.enable`, {}, 60_000)
   if (terminalFinal) await command("Page.bringToFront")
   await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] }).catch(() => undefined)
 }
@@ -350,10 +349,11 @@ try {
   const environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port, ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}) }
   const terminalHome = join(fixture, "terminal-profile")
   if (terminalsOnly) await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
-  daemon = start(process.execPath, ["dist/daemon/src/index.js"], {
+  const startFixtureDaemon = () => start(process.execPath, ["dist/daemon/src/index.js"], {
     ...environment, NODE_ENV: "test",
     ...(terminalsOnly ? { USERPROFILE: terminalHome, APPDATA: join(terminalHome, "AppData", "Roaming"), PSREADLINE_HISTORY_SAVE: "0" } : {}),
   })
+  daemon = startFixtureDaemon()
   next = startNext(environment)
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "compiled runtimes", 20_000)
   const verificationStartedAt = Date.now()
@@ -362,7 +362,8 @@ try {
   const project = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "Log Fixture", rootPath: projectRoot }) })
   assert.equal(project.response.status, 201)
   projectId = project.body.data.id
-  const program = "let n=0;console.log('PID='+process.pid+' stdout Unicode 🧪');console.error('stderr <script>alert(1)</script>');console.log('\\u001b[31mred\\u001b[0m');setInterval(()=>console.log('tick '+(++n)),30)"
+  const program =
+    "let n=0;console.log('PID='+process.pid+' stdout Unicode 🧪');console.error('stderr <script>alert(1)</script>');console.log('\\u001b[31mred\\u001b[0m');setInterval(()=>console.log('tick '+(++n)),30)"
   const trigger = join(projectRoot, "start-output")
   const args = tcpOnly ? ["-e", pressureProgram(), trigger] : ["-e", program]
   const service = await api(`/api/projects/${projectId}/services`, { method: "POST", body: JSON.stringify({ name: "Log service", category: "CUSTOM", workingDirectory: projectRoot, executable: process.execPath, arguments: args, configuredPort: null, portStrategy: "MONITOR_ONLY", portEnvironmentVariable: null, portArguments: [] }) })
@@ -380,6 +381,22 @@ try {
     }
     await openBrowser(join(fixture, "edge-profile"))
     await navigate("/terminal")
+    const fullTerminalAccess = await evaluate(`(() => ({
+      navbarTerminalControls: [...document.querySelectorAll('header a, header button')].filter((item) => item.textContent.trim() === 'Terminal' || /terminal panel/i.test(item.getAttribute('aria-label') || '')).length,
+      statusTerminalControls: document.querySelectorAll('footer [data-terminal-panel-toggle]').length,
+      pressed: document.querySelector('footer [data-terminal-panel-toggle]')?.getAttribute('aria-pressed'),
+      current: document.querySelector('footer [data-terminal-panel-toggle]')?.getAttribute('aria-current'),
+      disabled: document.querySelector('footer [data-terminal-panel-toggle]')?.getAttribute('aria-disabled'),
+      integratedPanel: !!document.querySelector('[data-terminal-panel]'),
+    }))()`)
+    assert.deepEqual(fullTerminalAccess, {
+      navbarTerminalControls: 0,
+      statusTerminalControls: 1,
+      pressed: "true",
+      current: "page",
+      disabled: "true",
+      integratedPanel: false,
+    })
     await see("No terminal sessions", "main")
     await evaluate(`${control("New Terminal", "main")}.click()`)
     await waitFor(async () => (await api("/api/terminals")).body.data.terminals[0]?.status === "DETACHED" || (await api("/api/terminals")).body.data.terminals[0]?.status === "RUNNING", "native terminal startup", 10_000)
@@ -429,8 +446,15 @@ try {
     await see("Write-Output ('UNICODE_' + [char]0x03BB)", ".xterm-rows")
     await typeCommand("")
     await see("UNICODE_λ", ".xterm-rows")
-    assert.equal(await evaluate("[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='UNICODE_λ').length"), 1)
-    await evaluate(`navigator.clipboard.writeText(${literal("Write-Output ('MULTILINE_'+'CANCEL')\r\nWrite-Output ('MULTILINE_'+'SECOND')")})`)
+    assert.equal(
+      await evaluate(
+        "[...document.querySelectorAll('.xterm-rows > div')].filter(e=>e.textContent.trim()==='UNICODE_λ').length"
+      ),
+      1
+    )
+    await evaluate(
+      `navigator.clipboard.writeText(${literal("Write-Output ('MULTILINE_'+'CANCEL')\r\nWrite-Output ('MULTILINE_'+'SECOND')")})`
+    )
     dialogChoice = false
     await press("Paste", "main")
     await delay(200)
@@ -521,6 +545,35 @@ try {
     assert.deepEqual(browserErrors, [])
     console.log(`terminal final browser mode=${nextMode}; clipboard OS copy/paste/Unicode/multiline/failure/OSC=true; alternate screen/refresh/web restart=true`)
   } else if (terminalsOnly) {
+    const alternateService = await api(`/api/projects/${projectId}/services`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Alternate log service",
+        category: "CUSTOM",
+        workingDirectory: projectRoot,
+        executable: process.execPath,
+        arguments: [
+          "-e",
+          "console.log('ALTERNATE_LOG_OK');setInterval(()=>console.log('alternate tick'),250)",
+        ],
+        configuredPort: null,
+        portStrategy: "MONITOR_ONLY",
+        portEnvironmentVariable: null,
+        portArguments: [],
+      }),
+    })
+    assert.equal(alternateService.response.status, 201)
+    const alternateServiceId = alternateService.body.data.id
+    const primaryServiceScope = `[data-service-id="${serviceId}"]`
+    assert.equal(
+      (
+        await api(
+          `/api/projects/${projectId}/services/${alternateServiceId}/start`,
+          { method: "POST" }
+        )
+      ).response.status,
+      200
+    )
     const typeCommand = async (text) => {
       await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
       await command("Input.insertText", { text })
@@ -532,13 +585,43 @@ try {
     await see("No terminal sessions", "main")
     await delay(300)
     if (nextMode === "dev") assert.equal(hmrConnected, true)
+    await waitFor(
+      () =>
+        evaluate(
+          "Object.keys(document.querySelector('button[aria-label=\"Change theme\"]')).some((key) => key.startsWith('__reactProps$'))"
+        ),
+      "hydrated theme selector"
+    )
+    await command("Page.bringToFront")
     for (const theme of ["Light", "Dark", "System"]) {
-      await press("Change theme")
+      if (nextMode === "dev") {
+        await evaluate(
+          "document.querySelector('button[aria-label=\"Change theme\"]').focus()"
+        )
+        await command("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: "Enter",
+          code: "Enter",
+          text: "\r",
+          unmodifiedText: "\r",
+          windowsVirtualKeyCode: 13,
+          nativeVirtualKeyCode: 13,
+        })
+        await command("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Enter",
+          code: "Enter",
+          windowsVirtualKeyCode: 13,
+        })
+      } else await press("Change theme")
       const option = `([...document.querySelectorAll('[role=menuitemradio]')].find(el => el.textContent.trim() === ${literal(theme)}))`
       await waitFor(() => evaluate(`!!${option}`), `${theme} theme option`)
       await evaluate(`${option}.click()`)
       await waitFor(() => evaluate(`localStorage.getItem('theme') === ${literal(theme.toLowerCase())}`), `${theme} terminal theme`)
       await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "closed theme menu")
+      const connectedPresentation = await evaluate(`(() => { const item=document.querySelector('[data-daemon-state="connected"]'); return item ? { color:getComputedStyle(item).color, className:item.className } : null })()`)
+      assert.ok(connectedPresentation?.className.includes("text-emerald-600"), `${theme} connected daemon class`)
+      assert.match(connectedPresentation.color, /^(lab|oklch|rgb)/)
     }
     await press("New Terminal", "main")
     await see("PS ", ".xterm-rows")
@@ -566,61 +649,535 @@ try {
     await pressLabelPrefix("Terminate ", "main")
     await waitFor(async () => (await api(`/api/terminals/${current.id}`)).body.data.exit?.cleanupVerified, "terminal cleanup")
     await navigate(`/projects/${projectId}`)
+    assert.equal(
+      await evaluate(
+        "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
+      ),
+      "false"
+    )
+    await waitFor(
+      () =>
+        evaluate(
+          "Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"
+        ),
+      "hydrated terminal panel toggle"
+    )
+    await delay(500)
+    await command("Page.bringToFront")
+    await evaluate(
+      "document.querySelector('footer [data-terminal-panel-toggle]').focus()"
+    )
+    assert.equal(
+      await evaluate(
+        "document.activeElement === document.querySelector('footer [data-terminal-panel-toggle]')"
+      ),
+      true
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      text: "\r",
+      unmodifiedText: "\r",
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await waitFor(
+      () => evaluate("!!document.querySelector('[data-terminal-panel]')"),
+      "keyboard terminal panel opening"
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
+      ),
+      "true"
+    )
+    await evaluate(
+      "document.querySelector('footer [data-terminal-panel-toggle]').focus()"
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      text: "\r",
+      unmodifiedText: "\r",
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-terminal-panel]')"),
+      "keyboard terminal panel hiding"
+    )
     await press("Open Terminal", "main")
+    assert.equal(
+      await evaluate(
+        "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
+      ),
+      "true"
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('footer [data-terminal-panel-toggle]').length"
+      ),
+      1
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('footer [data-service-logs-toggle]').length"
+      ),
+      0
+    )
+    assert.equal(
+      await evaluate("!!document.querySelector('[data-terminal-only-header]')"),
+      true
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('[data-bottom-workspace] [role=tablist][aria-label=\"Bottom workspace\"]').length"
+      ),
+      0
+    )
     await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     await typeCommand("Write-Output ('CWD_' + (Get-Location).Path)")
-    await waitFor(() => evaluate(`document.querySelector('.xterm-rows').textContent.toLowerCase().includes(${literal(("CWD_" + projectRoot).toLowerCase())})`), "actual PowerShell project working directory")
-    const projectTerminal = (await api("/api/terminals")).body.data.terminals.find((item) => item.projectId === projectId)
-    assert.equal(projectTerminal.startingDirectory.toLowerCase(), projectRoot.toLowerCase())
-    await press("Start", "main")
-    await see("Running", "main")
-    await press("View Logs", "main")
-    await see("PID=", "[role=dialog]")
-    await press("Close", "[role=dialog]")
-    await press("Stop", "main")
-    await see("Stopped", "main")
-    const defaultPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
-    assert.ok(Math.abs(defaultPanelHeight - 320) <= 1, `default panel height was ${defaultPanelHeight}`)
-    const initialDimensions = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
-    const panelHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...panelHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: panelHandle.x, y: panelHandle.y - 80 })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: panelHandle.x, y: panelHandle.y - 80 })
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows !== initialDimensions.rows, "native pointer panel resize")
-    const customPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
-    assert.ok(customPanelHeight > defaultPanelHeight + 50)
-    await press("Hide terminal panel", "[data-terminal-panel]")
-    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "first panel hiding")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "first panel detach")
-    await press("Open terminal panel")
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector('.xterm-rows').textContent.toLowerCase().includes(${literal(("CWD_" + projectRoot).toLowerCase())})`
+        ),
+      "actual PowerShell project working directory"
+    )
+    const projectTerminal = (
+      await api("/api/terminals")
+    ).body.data.terminals.find((item) => item.projectId === projectId)
+    assert.equal(
+      projectTerminal.startingDirectory.toLowerCase(),
+      projectRoot.toLowerCase()
+    )
+    await press("Start", primaryServiceScope)
+    await see("Running", primaryServiceScope)
+    await press("View Logs", primaryServiceScope)
+    await see("PID=", "[data-service-logs-workspace]")
+    assert.equal(
+      await evaluate("!!document.querySelector('[role=dialog]')"),
+      false
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('[data-bottom-workspace] [role=tablist][aria-label=\"Bottom workspace\"] [role=tab]').length"
+      ),
+      2
+    )
+    await choose(
+      "document.querySelector('[aria-label=\"Output source\"]')",
+      "stderr"
+    )
+    await see("stderr <script>", "[data-service-logs-workspace]")
+    await choose(
+      "document.querySelector('[aria-label=\"Output source\"]')",
+      "All output"
+    )
+    await evaluate(
+      `(()=>{const input=document.querySelector('[data-service-logs-workspace] input[aria-label="Search log output"]');input.focus();input.select()})()`
+    )
+    await command("Input.insertText", { text: "NO MATCH" })
+    await see("No visible output matches", "[data-service-logs-workspace]")
+    await evaluate(
+      `(()=>{const input=document.querySelector('[data-service-logs-workspace] input[aria-label="Search log output"]');input.focus();input.select()})()`
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    })
+    await press("Pause", "[data-service-logs-workspace]")
+    await press("Resume", "[data-service-logs-workspace]")
+    await press("Copy visible", "[data-service-logs-workspace]")
+    await see("Copied", "[data-service-logs-workspace]")
+    for (const label of ["Wrap", "Time"]) {
+      const before = await evaluate(
+        `${control(label, "[data-service-logs-workspace]")}.getAttribute('aria-pressed')`
+      )
+      await press(label, "[data-service-logs-workspace]")
+      assert.notEqual(
+        await evaluate(
+          `${control(label, "[data-service-logs-workspace]")}.getAttribute('aria-pressed')`
+        ),
+        before
+      )
+    }
+    await evaluate(
+      `(()=>{const output=document.querySelector('[aria-label="Service log output"]');output.scrollTop=0;output.dispatchEvent(new Event('scroll',{bubbles:true}))})()`
+    )
+    await see("Jump to Latest", "[data-service-logs-workspace]")
+    await press("Jump to Latest", "[data-service-logs-workspace]")
+    await press("Clear View", "[data-service-logs-workspace]")
+    await see("No visible output matches", "[data-service-logs-workspace]")
+    const logsHeight = await evaluate(
+      "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+    )
+    const serviceListHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize service log list"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...serviceListHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: serviceListHandle.x - 40,
+      y: serviceListHandle.y,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: serviceListHandle.x - 40,
+      y: serviceListHandle.y,
+    })
+    const serviceListWidth = await evaluate(
+      "document.querySelector('[data-service-log-list]').getBoundingClientRect().width"
+    )
+    await press("Alternate log service", "[data-service-log-list]")
+    await see("ALTERNATE_LOG_OK", "[data-service-logs-workspace]")
+    assert.ok(
+      Math.abs(
+        (await evaluate(
+          "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+        )) - logsHeight
+      ) <= 1
+    )
+    await press("Log service", "[data-service-log-list]")
+    await see("PID=", "[data-service-logs-workspace]")
+    const beforeRestart = (
+      await api(`/api/projects/${projectId}/services/runtime`)
+    ).body.data.services.find((item) => item.serviceId === serviceId)
+    const restartedPrimary = await api(
+      `/api/projects/${projectId}/services/${serviceId}/restart`,
+      { method: "POST" }
+    )
+    assert.equal(restartedPrimary.response.status, 200)
+    assert.notEqual(
+      restartedPrimary.body.data.executionId,
+      beforeRestart.executionId
+    )
+    await see(
+      `PID=${restartedPrimary.body.data.pid}`,
+      "[data-service-logs-workspace]"
+    )
+    const contextualHeight = await evaluate(
+      "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+    )
+    await press("Maximize workspace", "[data-bottom-workspace]")
+    const logMaximizedBounds = await evaluate(`(() => {
+      const panel = document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
+      const nav = document.querySelector('header').getBoundingClientRect()
+      const status = document.querySelector('footer').getBoundingClientRect()
+      const main = document.querySelector('main')
+      return { panel: [panel.top, panel.bottom, panel.height], navBottom: nav.bottom, statusTop: status.top,
+        main: [main.getBoundingClientRect().height, getComputedStyle(main).display], scroll: [scrollX, scrollY] }
+    })()`)
+    assert.ok(
+      Math.abs(logMaximizedBounds.panel[0] - logMaximizedBounds.navBottom) <= 1,
+      JSON.stringify(logMaximizedBounds)
+    )
+    assert.ok(
+      Math.abs(logMaximizedBounds.panel[1] - logMaximizedBounds.statusTop) <= 1,
+      JSON.stringify(logMaximizedBounds)
+    )
+    assert.equal(logMaximizedBounds.main[0], 0)
+    assert.equal(logMaximizedBounds.main[1], "none")
+    assert.deepEqual(logMaximizedBounds.scroll, [0, 0])
+    await press("Restore workspace", "[data-bottom-workspace]")
+    await waitFor(
+      () =>
+        evaluate(
+          `Math.abs(document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height-${contextualHeight})<=1`
+        ),
+      "service logs custom height after restore"
+    )
+    await press("Collapse panel", "[data-bottom-workspace]")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-bottom-workspace]')"),
+      "contextual workspace collapse"
+    )
+    assert.equal(
+      (
+        await api(`/api/projects/${projectId}/services/runtime`)
+      ).body.data.services.find((item) => item.serviceId === serviceId).status,
+      "RUNNING"
+    )
+    await press("Open terminal workspace")
+    assert.equal(
+      await evaluate("!!document.querySelector('[data-terminal-only-header]')"),
+      true
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('[data-bottom-workspace] [role=tablist][aria-label=\"Bottom workspace\"]').length"
+      ),
+      0
+    )
+    await press("View Logs", primaryServiceScope)
+    await see(
+      `PID=${restartedPrimary.body.data.pid}`,
+      "[data-service-logs-workspace]"
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('[data-service-logs-workspace] [aria-label=\"Service log output\"]').length"
+      ),
+      1
+    )
+    await press("Stop", primaryServiceScope)
+    await see("Stopped", primaryServiceScope)
+    await press("Terminal", "[data-bottom-workspace]")
     await see("PS ", ".xterm-rows")
-    const reopenedPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
-    assert.ok(Math.abs(reopenedPanelHeight - defaultPanelHeight) <= 1, `reopened panel height ${reopenedPanelHeight}, default ${defaultPanelHeight}`)
-    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
+    assert.ok(
+      Math.abs(
+        (await evaluate(
+          "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+        )) - logsHeight
+      ) <= 1
+    )
+    assert.equal(
+      (
+        await api(
+          `/api/projects/${projectId}/services/${alternateServiceId}/stop`,
+          { method: "POST" }
+        )
+      ).response.status,
+      200
+    )
+    const defaultPanelHeight = await evaluate(
+      "document.querySelector('[data-terminal-panel]').getBoundingClientRect().height"
+    )
+    assert.ok(
+      Math.abs(defaultPanelHeight - 320) <= 1,
+      `default panel height was ${defaultPanelHeight}`
+    )
+    const initialDimensions = (
+      await api(`/api/terminals/${projectTerminal.id}`)
+    ).body.data.dimensions
+    const panelHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize bottom workspace"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...panelHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: panelHandle.x,
+      y: panelHandle.y - 80,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: panelHandle.x,
+      y: panelHandle.y - 80,
+    })
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+          .rows !== initialDimensions.rows,
+      "native pointer panel resize"
+    )
+    const customPanelHeight = await evaluate(
+      "document.querySelector('[data-terminal-panel]').getBoundingClientRect().height"
+    )
+    assert.ok(customPanelHeight > defaultPanelHeight + 50)
+    await press("Collapse panel", "[data-terminal-panel]")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-terminal-panel]')"),
+      "first panel hiding"
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
+      ),
+      "false"
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status ===
+        "DETACHED",
+      "first panel detach"
+    )
+    await press("Open terminal workspace")
+    await see("PS ", ".xterm-rows")
+    assert.equal(
+      await evaluate(
+        "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
+      ),
+      "true"
+    )
+    const reopenedPanelHeight = await evaluate(
+      "document.querySelector('[data-terminal-panel]').getBoundingClientRect().height"
+    )
+    assert.ok(
+      Math.abs(reopenedPanelHeight - defaultPanelHeight) <= 1,
+      `reopened panel height ${reopenedPanelHeight}, default ${defaultPanelHeight}`
+    )
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      projectTerminal.instanceId
+    )
 
-    const beforeDoubleClickDimensions = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
-    const resetDragHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...resetDragHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: resetDragHandle.x, y: resetDragHandle.y - 100 })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: resetDragHandle.x, y: resetDragHandle.y - 100 })
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows !== beforeDoubleClickDimensions.rows, "pre-reset native panel resize")
-    const doubleClickHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...doubleClickHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...doubleClickHandle })
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 2, ...doubleClickHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 2, ...doubleClickHandle })
-    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`), "double-click default height reset")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows === beforeDoubleClickDimensions.rows, "native dimensions after default reset")
+    const beforeDoubleClickDimensions = (
+      await api(`/api/terminals/${projectTerminal.id}`)
+    ).body.data.dimensions
+    const resetDragHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize bottom workspace"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...resetDragHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: resetDragHandle.x,
+      y: resetDragHandle.y - 100,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: resetDragHandle.x,
+      y: resetDragHandle.y - 100,
+    })
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+          .rows !== beforeDoubleClickDimensions.rows,
+      "pre-reset native panel resize"
+    )
+    const doubleClickHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize bottom workspace"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...doubleClickHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      ...doubleClickHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 2,
+      ...doubleClickHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 2,
+      ...doubleClickHandle,
+    })
+    await waitFor(
+      () =>
+        evaluate(
+          `Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`
+        ),
+      "double-click default height reset"
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+          .rows === beforeDoubleClickDimensions.rows,
+      "native dimensions after default reset"
+    )
 
-    const maximizeDragHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
-    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...maximizeDragHandle })
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: maximizeDragHandle.x, y: maximizeDragHandle.y - 90 })
-    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: maximizeDragHandle.x, y: maximizeDragHandle.y - 90 })
-    const preMaximizeHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
-    await press("Maximize terminal panel", "[data-terminal-panel]")
-    await press("Restore terminal panel", "[data-terminal-panel]")
-    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${preMaximizeHeight})<=1`), "custom height after maximize restore")
+    const maximizeDragHandle = await evaluate(
+      `(()=>{const r=document.querySelector('[aria-label="Resize bottom workspace"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`
+    )
+    await command("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...maximizeDragHandle,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      button: "left",
+      x: maximizeDragHandle.x,
+      y: maximizeDragHandle.y - 90,
+    })
+    await command("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      x: maximizeDragHandle.x,
+      y: maximizeDragHandle.y - 90,
+    })
+    const preMaximizeHeight = await evaluate(
+      "document.querySelector('[data-terminal-panel]').getBoundingClientRect().height"
+    )
+    await press("Maximize workspace", "[data-terminal-panel]")
+    const terminalMaximizedBounds = await evaluate(`(() => {
+      const panel = document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
+      const nav = document.querySelector('header').getBoundingClientRect()
+      const status = document.querySelector('footer').getBoundingClientRect()
+      const main = document.querySelector('main')
+      return { top: panel.top, bottom: panel.bottom, navBottom: nav.bottom, statusTop: status.top,
+        mainHeight: main.getBoundingClientRect().height, mainDisplay: getComputedStyle(main).display }
+    })()`)
+    assert.ok(
+      Math.abs(
+        terminalMaximizedBounds.top - terminalMaximizedBounds.navBottom
+      ) <= 1,
+      JSON.stringify(terminalMaximizedBounds)
+    )
+    assert.ok(
+      Math.abs(
+        terminalMaximizedBounds.bottom - terminalMaximizedBounds.statusTop
+      ) <= 1,
+      JSON.stringify(terminalMaximizedBounds)
+    )
+    assert.equal(terminalMaximizedBounds.mainHeight, 0)
+    assert.equal(terminalMaximizedBounds.mainDisplay, "none")
+    await press("Restore workspace", "[data-terminal-panel]")
+    await waitFor(
+      () =>
+        evaluate(
+          `Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${preMaximizeHeight})<=1`
+        ),
+      "custom height after maximize restore"
+    )
 
     const beforeListResize = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
     const listHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal session list"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
@@ -640,19 +1197,66 @@ try {
     await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${heightBeforeSelection})<=1`), "height after session switching")
     await see("PS ", ".xterm-rows")
 
-    await press("Maximize terminal panel", "[data-terminal-panel]")
-    await press("Hide terminal panel", "[data-terminal-panel]")
-    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "maximized panel hiding")
-    await press("Open terminal panel")
+    await press("Maximize workspace", "[data-terminal-panel]")
+    await press("Collapse panel", "[data-terminal-panel]")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-terminal-panel]')"),
+      "maximized panel hiding"
+    )
+    await press("Open terminal workspace")
     await see("PS ", ".xterm-rows")
-    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`), "normal default height after maximized hide")
-    assert.ok(Math.abs((await evaluate("document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width")) - resizedListWidth) <= 1)
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.attached,
+      "post-collapse terminal reattachment"
+    )
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('.xterm-helper-textarea')?.isConnected"
+        ),
+      "post-collapse terminal input"
+    )
+    await delay(500)
+    await waitFor(
+      () =>
+        evaluate(
+          `Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`
+        ),
+      "normal default height after maximized hide"
+    )
+    assert.ok(
+      Math.abs(
+        (await evaluate(
+          "document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width"
+        )) - resizedListWidth
+      ) <= 1
+    )
     await typeCommand("Write-Output ('HEIGHT_'+'RESET_OK')")
     await see("HEIGHT_RESET_OK", ".xterm-rows")
-    assert.equal((await api("/api/terminals")).body.data.terminals.filter((item) => item.id === projectTerminal.id).length, 1)
-    console.log(`terminal_panel_height_reset=${JSON.stringify({ defaultPanelHeight, customPanelHeight, reopenedPanelHeight, preMaximizeHeight, resizedListWidth })}`)
-    for (const [width, height] of [[320, 500], [375, 667], [768, 600], [1024, 768], [1440, 900], [1920, 1080]]) {
-      await command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
+    assert.equal(
+      (await api("/api/terminals")).body.data.terminals.filter(
+        (item) => item.id === projectTerminal.id
+      ).length,
+      1
+    )
+    console.log(
+      `terminal_panel_height_reset=${JSON.stringify({ defaultPanelHeight, customPanelHeight, reopenedPanelHeight, preMaximizeHeight, resizedListWidth, serviceListWidth, logMaximizedBounds, terminalMaximizedBounds })}`
+    )
+    for (const [width, height] of [
+      [320, 500],
+      [375, 667],
+      [768, 600],
+      [1024, 768],
+      [1440, 900],
+      [1920, 1080],
+    ]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
       await delay(200)
       const layout = await evaluate(`(() => {
         const panel = document.querySelector('[data-terminal-panel]').getBoundingClientRect()
@@ -663,12 +1267,68 @@ try {
           panel: [panel.left, panel.top, panel.right, panel.bottom], main: [main.top, main.bottom], nav: [nav.top, nav.bottom], status: [status.top, status.bottom], sessionListVisible: !!document.querySelector('[data-terminal-session-list]')?.getClientRects().length, overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
       })()`)
       console.log(`terminal_panel_layout=${JSON.stringify(layout)}`)
-      assert.ok(layout.document[0] <= width + 1 && layout.document[1] <= height + 1 && layout.document[2] === 0 && layout.document[3] === 0 && layout.panel[0] >= -1 && layout.panel[2] <= width + 1 && layout.main[1] <= layout.panel[1] + 1 && layout.nav[0] === 0 && layout.status[1] <= height + 1 && layout.sessionListVisible === (width >= 640), `terminal panel at ${width}x${height}: ${JSON.stringify(layout)}`)
+      const statusLayout = await evaluate(`(() => {
+        const footer=document.querySelector('footer').getBoundingClientRect()
+        const terminal=document.querySelector('footer [data-terminal-panel-toggle]').getBoundingClientRect()
+        const daemon=document.querySelector('footer [data-daemon-state]').getBoundingClientRect()
+        return { footer:[footer.left,footer.right], terminal:[terminal.left,terminal.right], daemon:[daemon.left,daemon.right], text:document.querySelector('footer').innerText, logs:document.querySelectorAll('footer [data-service-logs-toggle]').length }
+      })()`)
+      assert.ok(
+        layout.document[0] <= width + 1 &&
+          layout.document[1] <= height + 1 &&
+          layout.document[2] === 0 &&
+          layout.document[3] === 0 &&
+          layout.panel[0] >= -1 &&
+          layout.panel[2] <= width + 1 &&
+          layout.main[1] <= layout.panel[1] + 1 &&
+          layout.nav[0] === 0 &&
+          layout.status[1] <= height + 1 &&
+          layout.sessionListVisible === width >= 640,
+        `terminal panel at ${width}x${height}: ${JSON.stringify(layout)}`
+      )
+      assert.ok(statusLayout.daemon[0] < statusLayout.terminal[0] && statusLayout.footer[1] - statusLayout.terminal[1] <= 20, `status alignment at ${width}x${height}: ${JSON.stringify(statusLayout)}`)
+      assert.equal(statusLayout.text.includes("Local control plane"), false)
+      assert.equal(statusLayout.logs, 0)
+      await press("Maximize workspace", "[data-terminal-panel]")
+      const responsiveMaximized = await evaluate(`(() => {
+        const panel=document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
+        const nav=document.querySelector('header').getBoundingClientRect()
+        const status=document.querySelector('footer').getBoundingClientRect()
+        const main=document.querySelector('main')
+        return { panel:[panel.top,panel.bottom], available:[nav.bottom,status.top], main:[main.getBoundingClientRect().height,getComputedStyle(main).display], document:[document.documentElement.scrollWidth,document.documentElement.scrollHeight,scrollX,scrollY] }
+      })()`)
+      console.log(
+        `terminal_panel_maximized=${JSON.stringify({ width, height, ...responsiveMaximized })}`
+      )
+      assert.ok(
+        Math.abs(
+          responsiveMaximized.panel[0] - responsiveMaximized.available[0]
+        ) <= 1 &&
+          Math.abs(
+            responsiveMaximized.panel[1] - responsiveMaximized.available[1]
+          ) <= 1 &&
+          responsiveMaximized.main[0] === 0 &&
+          responsiveMaximized.main[1] === "none" &&
+          responsiveMaximized.document[0] <= width + 1 &&
+          responsiveMaximized.document[1] <= height + 1 &&
+          responsiveMaximized.document[2] === 0 &&
+          responsiveMaximized.document[3] === 0,
+        `maximized terminal panel at ${width}x${height}: ${JSON.stringify(responsiveMaximized)}`
+      )
+      await press("Restore workspace", "[data-terminal-panel]")
     }
-    await press("Hide terminal panel", "[data-terminal-panel]")
-    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "panel hiding")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "panel detach")
-    await press("Open terminal panel")
+    await press("Collapse panel", "[data-terminal-panel]")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-terminal-panel]')"),
+      "panel hiding"
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status ===
+        "DETACHED",
+      "panel detach"
+    )
+    await press("Open terminal workspace")
     await see("PS ", ".xterm-rows")
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
     assert.equal((await api(`/api/projects/${projectId}`, { method: "DELETE" })).body.error.code, "PROJECT_HAS_TERMINALS")
@@ -718,6 +1378,13 @@ try {
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`, { method: "DELETE" })).response.status, 200)
     await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "project terminal cleanup")
+    await stop(daemon)
+    daemon = undefined
+    await waitFor(() => evaluate("document.querySelector('[data-daemon-state=\"disconnected\"]')?.classList.contains('text-destructive')"), "rendered disconnected daemon status", 20_000, 500)
+    const disconnectedColor = await evaluate("getComputedStyle(document.querySelector('[data-daemon-state=\"disconnected\"]')).color")
+    assert.match(disconnectedColor, /^(lab|oklch|rgb)/)
+    daemon = startFixtureDaemon()
+    await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "reconnected daemon fixture", 20_000)
     assert.equal(tokenSeen, false)
     assert.deepEqual(browserErrors, [])
     console.log(`terminal browser mode=${nextMode}, executed command, refreshed, terminated, and detached the project viewer`)
@@ -870,14 +1537,20 @@ try {
       })
     }
   })()`)
-  await press("View Logs", "main")
-  await waitFor(() => evaluate("window.fixtureEstablishment.attempts === 1"), "pending viewer establishment")
-  await press("Close", "[role=dialog]")
-  await waitFor(() => evaluate("window.fixtureEstablishment.cancelled === 1"), "aborted viewer establishment")
-  assert.equal(await evaluate("window.fixtureEstablishment.attempts"), 1)
-  await evaluate("window.restoreFixtureFetch()")
-  // Control only this test page's stream reads. Requests still use the real gateway.
-  await evaluate(`(() => {
+    await press("View Logs", "main")
+    await waitFor(
+      () => evaluate("window.fixtureEstablishment.attempts === 1"),
+      "pending viewer establishment"
+    )
+    await press("Collapse panel", "[data-bottom-workspace]")
+    await waitFor(
+      () => evaluate("window.fixtureEstablishment.cancelled === 1"),
+      "aborted viewer establishment"
+    )
+    assert.equal(await evaluate("window.fixtureEstablishment.attempts"), 1)
+    await evaluate("window.restoreFixtureFetch()")
+    // Control only this test page's stream reads. Requests still use the real gateway.
+    await evaluate(`(() => {
     const fetchOriginal = window.fetch.bind(window)
     const requests = window.logReplayRequests = []
     const firstConnection = new Promise(resolve => { window.releaseLogStream = resolve })
@@ -917,73 +1590,162 @@ try {
       }), { status: response.status, headers: response.headers })
     }
   })()`)
-  await press("View Logs", "main")
-  await see("Start the service to capture its first execution output.", "[role=dialog]")
-  await waitFor(() => evaluate("window.logReplayRequests.length === 1"), "held stream after empty snapshot")
-  const started = await api(`/api/projects/${projectId}/services/${serviceId}/start`, { method: "POST" })
-  assert.equal(started.response.status, 200)
-  const firstPid = started.body.data.pid
-  const logsPath = `/api/projects/${projectId}/services/${serviceId}/logs`
-  await waitFor(async () => {
-    const {body} = await api(logsPath)
-    return body.data.execution?.records.some(record => record.text.startsWith("tick 5"))
-  }, "numbered startup output retained before subscribing")
-  await evaluate("window.releaseLogStream()")
-  await see(`PID=${firstPid} stdout Unicode 🧪`, "[role=dialog]")
-  await see("stderr <script>alert(1)</script>", "[role=dialog]")
-  await see("red", "[role=dialog]")
-  await see("tick 5", "[role=dialog]")
-  await verifyCombinedTerminalAndLogs(logsPath)
-  runtimeMemory("warm_combined")
-  const reconnectCursors = await evaluate("window.logReplayRequests.slice(0, 4)")
-  assert.equal(reconnectCursors[1].split(".").at(-1), "0", "metadata must not acknowledge replay")
-  assert.equal(reconnectCursors[2].split(".").at(-1), "2", "partial replay must acknowledge exactly two records")
-  assert.equal(reconnectCursors[3], reconnectCursors[2], "a failed establishment must preserve the accepted cursor")
-  const startupTicks = await evaluate(`Array.from(document.querySelector('[aria-label="Service log output"]').innerText.matchAll(/\\btick ([1-5])\\b/g), match => Number(match[1]))`)
-  assert.deepEqual(startupTicks, [1, 2, 3, 4, 5])
-  assert.equal(await evaluate("document.querySelector('[role=dialog]')?.innerHTML.includes('<script>alert(1)</script>')"), false)
-  assert.equal(await evaluate("document.querySelector('[role=dialog]')?.innerText.includes('\\u001b[31m')"), false)
-  for (let index = 0; index < 8; index++) {
-    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 })
-    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 })
-    assert.equal(await evaluate("Boolean(document.activeElement.closest('[role=dialog]'))"), true)
-  }
+    await press("View Logs", "main")
+    await see(
+      "Start the service to capture its first execution output.",
+      "[data-service-logs-workspace]"
+    )
+    await waitFor(
+      () => evaluate("window.logReplayRequests.length === 1"),
+      "held stream after empty snapshot"
+    )
+    const started = await api(
+      `/api/projects/${projectId}/services/${serviceId}/start`,
+      { method: "POST" }
+    )
+    assert.equal(started.response.status, 200)
+    const firstPid = started.body.data.pid
+    const logsPath = `/api/projects/${projectId}/services/${serviceId}/logs`
+    await waitFor(async () => {
+      const { body } = await api(logsPath)
+      return body.data.execution?.records.some((record) =>
+        record.text.startsWith("tick 5")
+      )
+    }, "numbered startup output retained before subscribing")
+    await evaluate("window.releaseLogStream()")
+    await see(
+      `PID=${firstPid} stdout Unicode 🧪`,
+      "[data-service-logs-workspace]"
+    )
+    await see(
+      "stderr <script>alert(1)</script>",
+      "[data-service-logs-workspace]"
+    )
+    await see("red", "[data-service-logs-workspace]")
+    await see("tick 5", "[data-service-logs-workspace]")
+    await verifyCombinedTerminalAndLogs(logsPath)
+    runtimeMemory("warm_combined")
+    const reconnectCursors = await evaluate(
+      "window.logReplayRequests.slice(0, 4)"
+    )
+    assert.equal(
+      reconnectCursors[1].split(".").at(-1),
+      "0",
+      "metadata must not acknowledge replay"
+    )
+    assert.equal(
+      reconnectCursors[2].split(".").at(-1),
+      "2",
+      "partial replay must acknowledge exactly two records"
+    )
+    assert.equal(
+      reconnectCursors[3],
+      reconnectCursors[2],
+      "a failed establishment must preserve the accepted cursor"
+    )
+    const startupTicks = await evaluate(
+      `Array.from(document.querySelector('[aria-label="Service log output"]').innerText.matchAll(/\\btick ([1-5])\\b/g), match => Number(match[1]))`
+    )
+    assert.deepEqual(startupTicks, [1, 2, 3, 4, 5])
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-service-logs-workspace]')?.innerHTML.includes('<script>alert(1)</script>')"
+      ),
+      false
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-service-logs-workspace]')?.innerText.includes('\\u001b[31m')"
+      ),
+      false
+    )
+    assert.equal(
+      await evaluate("!!document.querySelector('[role=dialog]')"),
+      false
+    )
+    await press("Copy Path", "main")
 
-  await choose("document.querySelector('[aria-label=\"Output source\"]')", "stderr")
-  await see("stderr <script>", "[role=dialog]")
-  assert.equal(await evaluate("document.querySelector('[role=dialog]')?.innerText.includes('stdout Unicode')"), false)
-  await choose("document.querySelector('[aria-label=\"Output source\"]')", "All output")
-  await evaluate(`(()=>{const input=document.querySelector('[role=dialog] input[aria-label="Search log output"]');input.focus();input.select()})()`)
-  await command("Input.insertText", { text: "NO MATCH" })
-  await see("No visible output matches", "[role=dialog]")
-  await evaluate(`(()=>{const input=document.querySelector('[role=dialog] input[aria-label=\"Search log output\"]');input.focus();input.select()})()`)
-  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
-  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
+    await choose(
+      "document.querySelector('[aria-label=\"Output source\"]')",
+      "stderr"
+    )
+    await see("stderr <script>", "[data-service-logs-workspace]")
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-service-logs-workspace]')?.innerText.includes('stdout Unicode')"
+      ),
+      false
+    )
+    await choose(
+      "document.querySelector('[aria-label=\"Output source\"]')",
+      "All output"
+    )
+    await evaluate(
+      `(()=>{const input=document.querySelector('[data-service-logs-workspace] input[aria-label="Search log output"]');input.focus();input.select()})()`
+    )
+    await command("Input.insertText", { text: "NO MATCH" })
+    await see("No visible output matches", "[data-service-logs-workspace]")
+    await evaluate(
+      `(()=>{const input=document.querySelector('[data-service-logs-workspace] input[aria-label=\"Search log output\"]');input.focus();input.select()})()`
+    )
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Backspace",
+      code: "Backspace",
+      windowsVirtualKeyCode: 8,
+    })
 
-  await press("Pause", "[role=dialog]")
-  const beforePause = (await api(`/api/projects/${projectId}/services/${serviceId}/logs`)).body.data.execution.latestSequence
-  await delay(500)
-  const afterPause = (await api(`/api/projects/${projectId}/services/${serviceId}/logs`)).body.data.execution.latestSequence
-  assert.ok(afterPause > beforePause, "daemon capture must continue while the viewer is paused")
-  await press("Resume", "[role=dialog]")
-  await evaluate(`(()=>{const output=document.querySelector('[aria-label="Service log output"]');output.scrollTop=0;output.dispatchEvent(new Event('scroll',{bubbles:true}))})()`)
-  await see("Jump to Latest", "[role=dialog]")
-  await press("Jump to Latest", "[role=dialog]")
-  await press("Copy visible", "[role=dialog]")
-  await see("Copied", "[role=dialog]")
-  assert.match(await evaluate("navigator.clipboard.readText()"), /stdout Unicode|tick/)
-  assert.equal(await evaluate(`${control("Wrap", "[role=dialog]")}.getAttribute('aria-pressed')`), "true")
-  await press("Clear View", "[role=dialog]")
-  await see("No visible output matches", "[role=dialog]")
-  await see("tick", "[role=dialog]")
+    await press("Pause", "[data-service-logs-workspace]")
+    const beforePause = (
+      await api(`/api/projects/${projectId}/services/${serviceId}/logs`)
+    ).body.data.execution.latestSequence
+    await delay(500)
+    const afterPause = (
+      await api(`/api/projects/${projectId}/services/${serviceId}/logs`)
+    ).body.data.execution.latestSequence
+    assert.ok(
+      afterPause > beforePause,
+      "daemon capture must continue while the viewer is paused"
+    )
+    await press("Resume", "[data-service-logs-workspace]")
+    await evaluate(
+      `(()=>{const output=document.querySelector('[aria-label="Service log output"]');output.scrollTop=0;output.dispatchEvent(new Event('scroll',{bubbles:true}))})()`
+    )
+    await see("Jump to Latest", "[data-service-logs-workspace]")
+    await press("Jump to Latest", "[data-service-logs-workspace]")
+    await press("Copy visible", "[data-service-logs-workspace]")
+    await see("Copied", "[data-service-logs-workspace]")
+    assert.match(
+      await evaluate("navigator.clipboard.readText()"),
+      /stdout Unicode|tick/
+    )
+    assert.equal(
+      await evaluate(
+        `${control("Wrap", "[data-service-logs-workspace]")}.getAttribute('aria-pressed')`
+      ),
+      "true"
+    )
+    await press("Clear View", "[data-service-logs-workspace]")
+    await see("No visible output matches", "[data-service-logs-workspace]")
+    await see("tick", "[data-service-logs-workspace]")
 
-  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
-  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
-  await delay(350)
-  await press("View Logs", "main")
-  await see(`PID=${firstPid} stdout Unicode 🧪`, "[role=dialog]")
-  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
-  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
+    await press("Collapse panel", "[data-bottom-workspace]")
+    await waitFor(
+      () => evaluate("!document.querySelector('[data-bottom-workspace]')"),
+      "logs workspace hiding"
+    )
+    await press("View Logs", "main")
+    await see(
+      `PID=${firstPid} stdout Unicode 🧪`,
+      "[data-service-logs-workspace]"
+    )
+    await press("Collapse panel", "[data-bottom-workspace]")
 
   for (const theme of ["Light", "Dark", "System"]) {
     await click(control("Change theme", "header"), "theme selector")
@@ -994,60 +1756,130 @@ try {
     await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "theme menu closed")
   }
 
-  const restarted = await api(`/api/projects/${projectId}/services/${serviceId}/restart`, { method: "POST" })
-  assert.equal(restarted.response.status, 200)
-  assert.notEqual(restarted.body.data.executionId, started.body.data.executionId)
-  const secondPid = restarted.body.data.pid
-  await press("View Logs", "main")
-  await see(`PID=${secondPid} stdout Unicode 🧪`, "[role=dialog]")
-  assert.equal(await evaluate(`document.querySelector('[role=dialog]')?.innerText.includes(${literal(`PID=${firstPid} stdout`)})`), false)
+    const restarted = await api(
+      `/api/projects/${projectId}/services/${serviceId}/restart`,
+      { method: "POST" }
+    )
+    assert.equal(restarted.response.status, 200)
+    assert.notEqual(
+      restarted.body.data.executionId,
+      started.body.data.executionId
+    )
+    const secondPid = restarted.body.data.pid
+    await press("View Logs", "main")
+    await see(
+      `PID=${secondPid} stdout Unicode 🧪`,
+      "[data-service-logs-workspace]"
+    )
+    assert.equal(
+      await evaluate(
+        `document.querySelector('[data-service-logs-workspace]')?.innerText.includes(${literal(`PID=${firstPid} stdout`)})`
+      ),
+      false
+    )
 
   for (const width of [320, 768, 1440]) {
     await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
     assert.equal(await evaluate("document.documentElement.scrollWidth<=innerWidth"), true, `horizontal overflow at ${width}px`)
   }
 
-  await stop(next); next = undefined
-  next = startNext(environment)
-  await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted Next", 20_000)
-  await navigate(`/projects/${projectId}`)
-  await press("View Logs", "main")
-  await see(`PID=${secondPid} stdout Unicode 🧪`, "[role=dialog]")
+    await stop(next)
+    next = undefined
+    next = startNext(environment)
+    await waitFor(
+      async () =>
+        (await api("/api/daemon/status")).body.data?.state === "connected",
+      "restarted Next",
+      20_000
+    )
+    await navigate(`/projects/${projectId}`)
+    await press("View Logs", "main")
+    await see(
+      `PID=${secondPid} stdout Unicode 🧪`,
+      "[data-service-logs-workspace]"
+    )
 
-  const stopped = await api(`/api/projects/${projectId}/services/${serviceId}/stop`, { method: "POST" })
-  assert.equal(stopped.response.status, 200)
-  await see("Execution stopped by request.", "[role=dialog]")
-  await command("Page.reload")
-  await see("View Logs", "main")
-  await press("View Logs", "main")
-  await see("Execution stopped by request.", "[role=dialog]")
-  await press("Close", "[role=dialog]")
-  const configured = await api(`/api/projects/${projectId}/services/${serviceId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ arguments: ["-e", "for(let i=1;i<=5100;i++)console.log('pressure '+i);setInterval(()=>{},1000)"] }),
-  })
-  assert.equal(configured.response.status, 200)
-  assert.equal((await api(`/api/projects/${projectId}/services/${serviceId}/start`, { method: "POST" })).response.status, 200)
-  await waitFor(async () => {
-    const { body } = await api(logsPath)
-    return body.data.execution?.truncated && body.data.execution.latestSequence >= 5101
-  }, "full pressure burst retained within the record limit")
-  await press("View Logs", "main")
-  await see("Older output was evicted by the daemon retention limit.", "[role=dialog]")
-  await see("pressure 5100", "[role=dialog]")
-  assert.equal((await api(`/api/projects/${projectId}/services/${serviceId}/stop`, { method: "POST" })).response.status, 200)
-  await stop(daemon)
-  await see("Reconnecting", "[role=dialog]")
-  daemon = start(process.execPath, ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" })
-  await see("The daemon restarted. Earlier in-memory log history is unavailable.", "[role=dialog]")
-  runtimeMemory("recovered")
-  console.log(`bounded_runtime_verification_ms=${Date.now() - verificationStartedAt}; combined_sse_websocket=true`)
-  assert.equal(browserErrors.length, 0)
-  assert.equal(tokenSeen, false)
-  console.log(`next_mode=${nextMode}; streaming=true; actual_stdout_stderr=true; retained_replay=true; execution_isolation=true`)
-  console.log("search_filter_pause_copy_clear_wrap=true; responsive=true; unsafe_output_text_only=true; daemon_token_exposed=false")
-  console.log("empty_snapshot_race=true; metadata_interruption=true; partial_replay=true; startup_ticks_exactly_once=true")
-  console.log("refresh=true; retained_gap_visible=true; daemon_replacement_visible=true")
+    const stopped = await api(
+      `/api/projects/${projectId}/services/${serviceId}/stop`,
+      { method: "POST" }
+    )
+    assert.equal(stopped.response.status, 200)
+    await see("Execution stopped by request.", "[data-service-logs-workspace]")
+    await command("Page.reload")
+    await see("View Logs", "main")
+    await press("View Logs", "main")
+    await see("Execution stopped by request.", "[data-service-logs-workspace]")
+    await press("Collapse panel", "[data-bottom-workspace]")
+    const configured = await api(
+      `/api/projects/${projectId}/services/${serviceId}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({
+          arguments: [
+            "-e",
+            "for(let i=1;i<=5100;i++)console.log('pressure '+i);setInterval(()=>{},1000)",
+          ],
+        }),
+      }
+    )
+    assert.equal(configured.response.status, 200)
+    assert.equal(
+      (
+        await api(`/api/projects/${projectId}/services/${serviceId}/start`, {
+          method: "POST",
+        })
+      ).response.status,
+      200
+    )
+    await waitFor(async () => {
+      const { body } = await api(logsPath)
+      return (
+        body.data.execution?.truncated &&
+        body.data.execution.latestSequence >= 5101
+      )
+    }, "full pressure burst retained within the record limit")
+    await press("View Logs", "main")
+    await see(
+      "Older output was evicted by the daemon retention limit.",
+      "[data-service-logs-workspace]"
+    )
+    await see("pressure 5100", "[data-service-logs-workspace]")
+    assert.equal(
+      (
+        await api(`/api/projects/${projectId}/services/${serviceId}/stop`, {
+          method: "POST",
+        })
+      ).response.status,
+      200
+    )
+    await stop(daemon)
+    await see("Reconnecting", "[data-service-logs-workspace]")
+    daemon = start(process.execPath, ["dist/daemon/src/index.js"], {
+      ...environment,
+      NODE_ENV: "test",
+    })
+    await see(
+      "The daemon restarted. Earlier in-memory log history is unavailable.",
+      "[data-service-logs-workspace]"
+    )
+    runtimeMemory("recovered")
+    console.log(
+      `bounded_runtime_verification_ms=${Date.now() - verificationStartedAt}; combined_sse_websocket=true`
+    )
+    assert.equal(browserErrors.length, 0)
+    assert.equal(tokenSeen, false)
+    console.log(
+      `next_mode=${nextMode}; streaming=true; actual_stdout_stderr=true; retained_replay=true; execution_isolation=true`
+    )
+    console.log(
+      "search_filter_pause_copy_clear_wrap=true; responsive=true; unsafe_output_text_only=true; daemon_token_exposed=false"
+    )
+    console.log(
+      "empty_snapshot_race=true; metadata_interruption=true; partial_replay=true; startup_ticks_exactly_once=true"
+    )
+    console.log(
+      "refresh=true; retained_gap_visible=true; daemon_replacement_visible=true"
+    )
   }
 } finally {
   const cleanupErrors = []

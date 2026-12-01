@@ -20,10 +20,26 @@ const presentation: Record<
   { label: string; icon: LucideIcon; className?: string }
 > = {
   not_configured: { label: "Daemon not configured", icon: CircleOff },
-  connecting: { label: "Daemon connecting", icon: CircleDashed },
-  connected: { label: "Daemon connected", icon: CircleCheck, className: "text-foreground" },
-  degraded: { label: "Daemon degraded", icon: TriangleAlert, className: "text-foreground" },
-  disconnected: { label: "Daemon disconnected", icon: Unplug, className: "text-destructive" },
+  connecting: {
+    label: "Daemon connecting",
+    icon: CircleDashed,
+    className: "text-amber-600 dark:text-amber-400",
+  },
+  connected: {
+    label: "Daemon connected",
+    icon: CircleCheck,
+    className: "text-emerald-600 dark:text-emerald-400",
+  },
+  degraded: {
+    label: "Daemon degraded",
+    icon: TriangleAlert,
+    className: "text-amber-600 dark:text-amber-400",
+  },
+  disconnected: {
+    label: "Daemon disconnected",
+    icon: Unplug,
+    className: "text-destructive",
+  },
 }
 
 export function DaemonStatus() {
@@ -53,11 +69,13 @@ export function DaemonStatus() {
 
   const item = presentation[status.state]
   const Icon = item.icon
-  const canRetry = status.state === "degraded" || status.state === "disconnected"
+  const canRetry =
+    status.state === "degraded" || status.state === "disconnected"
 
   return (
     <span
       className={`flex items-center gap-1.5 ${item.className ?? ""}`}
+      data-daemon-state={status.state}
       title={status.message}
       aria-live="polite"
       aria-atomic="true"

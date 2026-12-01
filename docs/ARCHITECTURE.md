@@ -12,6 +12,14 @@ Presentation preferences are browser-local and schema bounded. Terminal font siz
 
 The terminal is an in-flow sibling of route content inside the viewport-constrained application workspace. A client presentation controller owns panel visibility, bounded normal height, maximize/restore state, bounded session-list width and visibility, selected session, and explicit project context. Visibility and session-list preferences are browser-local and schema validated; panel height is an open-lifecycle value that begins at 320 px and resets after explicit hide/reopen. Legacy stored heights are ignored. None of this state competes with the daemon's authoritative terminal registry.
 
+Global terminal access is consolidated in a single compact status-bar control. It reads and updates the shared presentation controller, so project actions, panel toolbar actions, and the status bar always report the same visibility state. The control never navigates or creates a shell. On `/terminal`, it indicates the active full workspace and is intentionally non-interactive while the integrated panel remains suppressed.
+
+The same in-flow presentation provides Terminal and contextual Service Logs surfaces. One controller owns visibility, active tab, shared height/maximize state, independent terminal and service selection, terminal-list preferences, and the service-list width. A global or project terminal opening has a Terminal-only header. An explicit project-service View Logs action establishes temporary service-log context and exposes keyboard-navigable Terminal and Service Logs tabs. Switching tabs or selected services never resets height. Explicit collapse clears that temporary log context, resets the next opening to 320 px, and preserves terminal selection and both list-width preferences.
+
+The Service Logs tab mounts exactly one existing `useServiceLogs` viewer for the selected stable project/service identity. Switching service, switching to Terminal, or collapsing unmounts that viewer and triggers its existing abort cleanup, so the browser never subscribes to every sidebar row. Client retention remains bounded at 5,000 records and 2 MiB. The status bar exposes only Terminal; log availability never derives from arbitrary running services.
+
+Project View Logs actions now select their service and open the shared workspace rather than a modal. The right service list obtains configuration and authoritative runtime status through the existing project queries, is independently scrollable/resizable, and becomes a selector below 640 px. Removed services produce an unavailable state and are never replaced with an unrelated selection. On `/terminal`, the integrated Terminal surface remains suppressed to preserve exclusive controlling attachment; an already established contextual Service Logs surface remains supported without mounting a second terminal surface.
+
 Opening the panel never creates a process. Project context affects only subsequent explicit creation through the existing terminal API. Hiding unmounts and detaches the controlling xterm surface without terminating the daemon session. The `/terminal` route suppresses the integrated panel and uses the same workspace components, preserving exclusive attachment semantics. Resize separators change container geometry; the existing debounced xterm fit observer converts that geometry into bounded native PTY dimensions.
 
 ## Current baseline
@@ -54,7 +62,7 @@ Keeping the daemon independent prevents process lifecycles from being coupled to
 
 The planned frontend uses server components by default and introduces client boundaries only for providers, interactive controls, live subscriptions, dialogs, and the terminal.
 
-The application shell is a viewport-constrained vertical flex layout. The existing navigation and status bar are non-shrinking siblings of a `min-height: 0` main region, and that main region owns route-content scrolling. `html` and `body` remain non-scrolling; independently scrollable terminals, log output, directory listings, and portal-based overlays retain their own scroll boundaries.
+The application shell is a viewport-constrained vertical flex layout. The existing navigation and status bar are non-shrinking siblings of a `min-height: 0` main region, and that main region owns route-content scrolling. When the bottom workspace is maximized, route content is removed from flex allocation and the workspace consumes the complete area between navbar and status bar; restore returns the prior normal height. `html` and `body` remain non-scrolling; independently scrollable terminals, log output, directory listings, and portal-based overlays retain their own scroll boundaries.
 
 Proposed top-level paths:
 

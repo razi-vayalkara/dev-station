@@ -18,21 +18,33 @@ import {
 } from "@/lib/terminals/panel-presentation"
 
 type ProjectContext = { id: string; name: string }
+type WorkspaceTab = "terminal" | "logs"
+type ServiceContext = {
+  projectId: string
+  projectName: string
+  serviceId: string
+}
 
 type TerminalPanelController = {
   open: boolean
+  activeTab: WorkspaceTab
   maximized: boolean
   height: number
   listWidth: number
   listVisible: boolean
+  serviceListWidth: number
   selected?: string
   project?: ProjectContext
+  service?: ServiceContext
   openPanel(project?: ProjectContext): void
+  openLogs(service: ServiceContext): void
   hidePanel(): void
-  togglePanel(): void
+  toggleTerminal(): void
+  setActiveTab(tab: WorkspaceTab): void
   setHeight(value: number): void
   setListWidth(value: number): void
   setListVisible(value: boolean): void
+  setServiceListWidth(value: number): void
   setMaximized(value: boolean): void
   setSelected(value: string): void
 }
@@ -50,6 +62,8 @@ export function TerminalPanelProvider({ children }: { children: ReactNode }) {
   )
   const [selected, setSelectedState] = useState<string>()
   const [project, setProject] = useState<ProjectContext>()
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("terminal")
+  const [service, setService] = useState<ServiceContext>()
 
   useEffect(() => {
     if (!ready || initialized.current) return
@@ -60,14 +74,25 @@ export function TerminalPanelProvider({ children }: { children: ReactNode }) {
   const value = useMemo<TerminalPanelController>(
     () => ({
       open,
+      activeTab,
       maximized: size.maximized,
       height: size.height,
       listWidth: preferences.terminalSessionListWidth,
       listVisible: preferences.terminalSessionListVisible,
+      serviceListWidth: preferences.serviceLogListWidth,
       selected,
       project,
+      service,
       openPanel(nextProject) {
         if (nextProject) setProject(nextProject)
+        setActiveTab("terminal")
+        if (!open) updateSize({ type: "reset" })
+        setOpen(true)
+        setPreference("terminalPanelOpen", true)
+      },
+      openLogs(nextService) {
+        setService(nextService)
+        setActiveTab("logs")
         if (!open) updateSize({ type: "reset" })
         setOpen(true)
         setPreference("terminalPanelOpen", true)
@@ -75,23 +100,31 @@ export function TerminalPanelProvider({ children }: { children: ReactNode }) {
       hidePanel() {
         updateSize({ type: "reset" })
         setOpen(false)
+        setActiveTab("terminal")
+        setService(undefined)
         setPreference("terminalPanelOpen", false)
         requestAnimationFrame(() =>
           document
-            .querySelector<HTMLElement>("[data-terminal-panel-toggle]")
+            .querySelector<HTMLElement>(`[data-workspace-toggle="terminal"]`)
             ?.focus()
         )
       },
-      togglePanel() {
-        if (open) {
+      toggleTerminal() {
+        if (open && activeTab === "terminal") {
           updateSize({ type: "reset" })
           setOpen(false)
+          setService(undefined)
           setPreference("terminalPanelOpen", false)
-        } else {
-          updateSize({ type: "reset" })
-          setOpen(true)
-          setPreference("terminalPanelOpen", true)
+          return
         }
+        setActiveTab("terminal")
+        if (!open) updateSize({ type: "reset" })
+        setOpen(true)
+        setPreference("terminalPanelOpen", true)
+      },
+      setActiveTab(tab) {
+        if (tab === "logs" && !service) return
+        setActiveTab(tab)
       },
       setHeight(value) {
         updateSize({ type: "resize", height: value })
@@ -102,12 +135,15 @@ export function TerminalPanelProvider({ children }: { children: ReactNode }) {
       setListVisible(value) {
         setPreference("terminalSessionListVisible", value)
       },
+      setServiceListWidth(value) {
+        setPreference("serviceLogListWidth", value)
+      },
       setMaximized(value) {
         updateSize({ type: "maximize", value })
       },
       setSelected: setSelectedState,
     }),
-    [open, preferences, project, selected, size]
+    [activeTab, open, preferences, project, selected, service, size]
   )
 
   return (

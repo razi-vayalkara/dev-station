@@ -11,6 +11,7 @@ import {
 import { ResizeSeparator } from "./resize-separator"
 import { useTerminalPanel } from "./terminal-panel-provider"
 import { TerminalWorkspace } from "./terminal-workspace"
+import { ServiceLogsWorkspace } from "@/components/services/service-logs-workspace"
 
 export function IntegratedTerminalPanel() {
   const pathname = usePathname()
@@ -46,32 +47,41 @@ export function IntegratedTerminalPanel() {
     if (!panel.maximized && height !== panel.height) panel.setHeight(height)
   }, [height, panel])
 
-  if (!panel.open || pathname === "/terminal") return null
+  if (
+    !panel.open ||
+    (pathname === "/terminal" && panel.activeTab === "terminal")
+  )
+    return null
 
   return (
     <div
       ref={root}
       data-terminal-panel
+      data-bottom-workspace
       className="flex min-h-0 shrink-0 flex-col bg-background"
       style={{ height: panel.maximized ? "100%" : height }}
     >
       {!panel.maximized && (
         <ResizeSeparator
           orientation="horizontal"
-          label="Resize terminal panel"
+          label="Resize bottom workspace"
           value={height}
           minimum={PANEL_MIN_HEIGHT}
           maximum={maximum}
           onChange={resize}
           onReset={reset}
-          resetDescription="Double-click or press Enter to reset terminal panel height"
+          resetDescription="Double-click or press Enter to reset workspace height"
         />
       )}
-      <TerminalWorkspace
-        mode="panel"
-        projectId={panel.project?.id}
-        projectName={panel.project?.name}
-      />
+      {panel.activeTab === "terminal" ? (
+        <TerminalWorkspace
+          mode="panel"
+          projectId={panel.project?.id}
+          projectName={panel.project?.name}
+        />
+      ) : (
+        <ServiceLogsWorkspace />
+      )}
     </div>
   )
 }

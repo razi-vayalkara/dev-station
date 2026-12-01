@@ -4,10 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronDown,
-  EyeOff,
   List,
-  Maximize2,
-  Minimize2,
   Pencil,
   Plus,
   RefreshCw,
@@ -46,6 +43,7 @@ import { cn } from "@/lib/utils"
 import { ResizeSeparator } from "./resize-separator"
 import { TerminalSurface } from "./terminal-surface"
 import { useTerminalPanel } from "./terminal-panel-provider"
+import { WorkspaceControls, WorkspaceTabs } from "./workspace-header"
 
 function IconButton({
   label,
@@ -272,17 +270,21 @@ export function TerminalWorkspace({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
-          <div className="mr-1 flex min-w-0 items-center gap-1.5 text-xs font-medium">
-            <SquareTerminal className="size-3.5" />
-            <span className="truncate">
-              {projectName ? `${projectName} Terminal` : "Terminal"}
-            </span>
-            {active && (
-              <span className="hidden truncate text-muted-foreground md:inline">
-                · {active.name}
+          {mode === "panel" ? (
+            <WorkspaceTabs />
+          ) : (
+            <div className="mr-1 flex min-w-0 items-center gap-1.5 text-xs font-medium">
+              <SquareTerminal className="size-3.5" />
+              <span className="truncate">
+                {projectName ? `${projectName} Terminal` : "Terminal"}
               </span>
-            )}
-          </div>
+              {active && (
+                <span className="hidden truncate text-muted-foreground md:inline">
+                  · {active.name}
+                </span>
+              )}
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-0.5">
             <Button
               size="sm"
@@ -353,23 +355,7 @@ export function TerminalWorkspace({
             >
               <List />
             </IconButton>
-            {mode === "panel" && (
-              <IconButton
-                label={
-                  panel.maximized
-                    ? "Restore terminal panel"
-                    : "Maximize terminal panel"
-                }
-                onClick={() => panel.setMaximized(!panel.maximized)}
-              >
-                {panel.maximized ? <Minimize2 /> : <Maximize2 />}
-              </IconButton>
-            )}
-            {mode === "panel" && (
-              <IconButton label="Hide terminal panel" onClick={panel.hidePanel}>
-                <EyeOff />
-              </IconButton>
-            )}
+            {mode === "panel" && <WorkspaceControls />}
           </div>
         </div>
         <div className="flex min-h-0 min-w-0 flex-1">
