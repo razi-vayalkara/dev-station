@@ -8,6 +8,12 @@ PR-10 adds a fixed authenticated `/system/diagnostics` daemon contract and exten
 
 Presentation preferences are browser-local and schema bounded. Terminal font size, cursor behavior, and client scrollback are applied when xterm is created; log timestamps and wrapping are shared across viewers. Client scrollback cannot exceed 5,000 lines and does not change daemon retention. Runtime endpoint configuration remains environment-managed and restart-required.
 
+## Integrated terminal presentation
+
+The terminal is an in-flow sibling of route content inside the viewport-constrained application workspace. A client presentation controller owns panel visibility, bounded normal height, maximize/restore state, bounded session-list width and visibility, selected session, and explicit project context. Visibility and session-list preferences are browser-local and schema validated; panel height is an open-lifecycle value that begins at 320 px and resets after explicit hide/reopen. Legacy stored heights are ignored. None of this state competes with the daemon's authoritative terminal registry.
+
+Opening the panel never creates a process. Project context affects only subsequent explicit creation through the existing terminal API. Hiding unmounts and detaches the controlling xterm surface without terminating the daemon session. The `/terminal` route suppresses the integrated panel and uses the same workspace components, preserving exclusive attachment semantics. Resize separators change container geometry; the existing debounced xterm fit observer converts that geometry into bounded native PTY dimensions.
+
 ## Current baseline
 
 The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores configuration. Fixed Next.js gateways cover status, project and service controls, directory browsing, and local port management. The daemon owns service runtime state, listener inspection, and confirmed termination.
@@ -34,15 +40,15 @@ Keeping the daemon independent prevents process lifecycles from being coupled to
 
 ## Responsibility map
 
-| Concern | Web application | PostgreSQL/Prisma | Process daemon |
-| --- | --- | --- | --- |
-| Navigation and presentation | Owns | None | None |
-| Project/service configuration | Validates and orchestrates | Durable source of truth | Receives resolved run specifications |
-| Child process handles | Displays reported state | Never stores live handles | Owns |
-| Port discovery/termination | Requests and confirms | Optional configuration only | Owns OS interaction |
-| Terminal rendering | Owns browser emulator | Optional session metadata only | Owns PowerShell/PTY process |
-| Logs | Renders bounded stream | Optional future retention | Captures and streams |
-| Directory selection | Initiates and displays | Stores confirmed canonical path | Opens trusted native picker/validates path |
+| Concern                       | Web application            | PostgreSQL/Prisma               | Process daemon                             |
+| ----------------------------- | -------------------------- | ------------------------------- | ------------------------------------------ |
+| Navigation and presentation   | Owns                       | None                            | None                                       |
+| Project/service configuration | Validates and orchestrates | Durable source of truth         | Receives resolved run specifications       |
+| Child process handles         | Displays reported state    | Never stores live handles       | Owns                                       |
+| Port discovery/termination    | Requests and confirms      | Optional configuration only     | Owns OS interaction                        |
+| Terminal rendering            | Owns browser emulator      | Optional session metadata only  | Owns PowerShell/PTY process                |
+| Logs                          | Renders bounded stream     | Optional future retention       | Captures and streams                       |
+| Directory selection           | Initiates and displays     | Stores confirmed canonical path | Opens trusted native picker/validates path |
 
 ## Web application structure
 

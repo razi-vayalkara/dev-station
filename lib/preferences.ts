@@ -13,6 +13,9 @@ const preferencesSchema = z.object({
   logTimestamps: z.boolean(),
   logWordWrap: z.boolean(),
   filePickerMode: z.enum(["custom", "native"]).catch("custom"),
+  terminalPanelOpen: z.boolean().catch(false),
+  terminalSessionListWidth: z.number().int().min(160).max(420).catch(220),
+  terminalSessionListVisible: z.boolean().catch(true),
 })
 
 export type Preferences = z.infer<typeof preferencesSchema>
@@ -25,6 +28,9 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   logTimestamps: true,
   logWordWrap: false,
   filePickerMode: "custom",
+  terminalPanelOpen: false,
+  terminalSessionListWidth: 220,
+  terminalSessionListVisible: true,
 })
 
 export function parsePreferences(value: unknown): Preferences {

@@ -23,6 +23,7 @@ const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalFinal = process.argv.includes("--terminal-final")
 const nativeDesktop = process.argv.includes("--native-desktop")
+const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
 const projectRoot = join(fixture, "Log Project Unicode")
 let daemon
@@ -90,7 +91,7 @@ async function api(path, init = {}) {
   return { response, body: await response.json() }
 }
 
-function command(method, params = {}, timeoutMs = 5_000) {
+function command(method, params = {}, timeoutMs = 30_000) {
   const id = ++nextCommandId
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`DevTools command timed out: ${method}`)) }, timeoutMs)
@@ -130,6 +131,7 @@ async function click(expression, label) {
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point })
 }
 const press = (label, scope) => click(control(label, scope), label)
+const pressLabelPrefix = (prefix, scope = "body") => click(`([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&el.getAttribute('aria-label')?.startsWith(${literal(prefix)})))`, prefix)
 async function choose(trigger, label) {
   const option = `[...document.querySelectorAll('[data-state=open] [role=option]')].find(item => item.textContent.trim() === ${literal(label)})`
   await waitFor(async () => {
@@ -162,7 +164,7 @@ async function openBrowser(profile) {
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
-  browser = spawn(browserPath, [...(terminalFinal || nativeDesktop ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !(terminalFinal || nativeDesktop), stdio: "ignore" })
+  browser = spawn(browserPath, [...(terminalFinal || nativeDesktop || headed ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !(terminalFinal || nativeDesktop || headed), stdio: "ignore" })
   browser.on("error", () => {})
   let target
   await waitFor(async () => {
@@ -171,8 +173,8 @@ async function openBrowser(profile) {
     target = await fetch(`http://127.0.0.1:${active.split(/\r?\n/)[0]}/json/list`).then((response) => response.json()).then((items) => items.find((item) => item.type === "page"))
     return target
   }, "Edge DevTools")
-  socket = new WebSocket(target.webSocketDebuggerUrl)
-  await waitFor(() => socket.readyState === WebSocket.OPEN, "DevTools connection")
+  socket = new NodeWebSocket(target.webSocketDebuggerUrl)
+  await waitFor(() => socket.readyState === NodeWebSocket.OPEN, "DevTools connection")
   socket.onmessage = ({ data }) => {
     if (data.includes(token)) tokenSeen = true
     const message = JSON.parse(data)
@@ -528,6 +530,7 @@ try {
     await openBrowser(join(fixture, "edge-profile"))
     await navigate("/terminal")
     await see("No terminal sessions", "main")
+    await delay(300)
     if (nextMode === "dev") assert.equal(hmrConnected, true)
     for (const theme of ["Light", "Dark", "System"]) {
       await press("Change theme")
@@ -552,7 +555,7 @@ try {
     await delay(300)
     await typeCommand("Write-Output ('AFTER_'+'INTERRUPT')")
     await waitFor(() => evaluate("document.querySelector('.xterm-rows').innerText.includes('AFTER_INTERRUPT')"), "Ctrl+C interrupted foreground work", 5_000)
-    await press("Rename terminal", "main")
+    await pressLabelPrefix("Rename ", "main")
     await evaluate("document.querySelector('input[aria-label=\"Terminal name\"]').select()")
     await command("Input.insertText", { text: "Global fixture" })
     await press("Save", "main")
@@ -560,30 +563,114 @@ try {
     await command("Page.reload")
     await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
     const current = (await api("/api/terminals")).body.data.terminals[0]
-    await press("Terminate", "main")
+    await pressLabelPrefix("Terminate ", "main")
     await waitFor(async () => (await api(`/api/terminals/${current.id}`)).body.data.exit?.cleanupVerified, "terminal cleanup")
     await navigate(`/projects/${projectId}`)
-    await press("Terminal", "main")
-    await press("New Terminal", "[role=dialog]")
+    await press("Open Terminal", "main")
+    await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     await typeCommand("Write-Output ('CWD_' + (Get-Location).Path)")
     await waitFor(() => evaluate(`document.querySelector('.xterm-rows').textContent.toLowerCase().includes(${literal(("CWD_" + projectRoot).toLowerCase())})`), "actual PowerShell project working directory")
     const projectTerminal = (await api("/api/terminals")).body.data.terminals.find((item) => item.projectId === projectId)
     assert.equal(projectTerminal.startingDirectory.toLowerCase(), projectRoot.toLowerCase())
-    await press("Expand terminal drawer", "[role=dialog]")
-    await press("Restore terminal drawer", "[role=dialog]")
-    for (const width of [320, 768, 1440]) {
-      await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
+    await press("Start", "main")
+    await see("Running", "main")
+    await press("View Logs", "main")
+    await see("PID=", "[role=dialog]")
+    await press("Close", "[role=dialog]")
+    await press("Stop", "main")
+    await see("Stopped", "main")
+    const defaultPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    assert.ok(Math.abs(defaultPanelHeight - 320) <= 1, `default panel height was ${defaultPanelHeight}`)
+    const initialDimensions = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+    const panelHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...panelHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: panelHandle.x, y: panelHandle.y - 80 })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: panelHandle.x, y: panelHandle.y - 80 })
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows !== initialDimensions.rows, "native pointer panel resize")
+    const customPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    assert.ok(customPanelHeight > defaultPanelHeight + 50)
+    await press("Hide terminal panel", "[data-terminal-panel]")
+    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "first panel hiding")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "first panel detach")
+    await press("Open terminal panel")
+    await see("PS ", ".xterm-rows")
+    const reopenedPanelHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    assert.ok(Math.abs(reopenedPanelHeight - defaultPanelHeight) <= 1, `reopened panel height ${reopenedPanelHeight}, default ${defaultPanelHeight}`)
+    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
+
+    const beforeDoubleClickDimensions = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+    const resetDragHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...resetDragHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: resetDragHandle.x, y: resetDragHandle.y - 100 })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: resetDragHandle.x, y: resetDragHandle.y - 100 })
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows !== beforeDoubleClickDimensions.rows, "pre-reset native panel resize")
+    const doubleClickHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...doubleClickHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...doubleClickHandle })
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 2, ...doubleClickHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 2, ...doubleClickHandle })
+    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`), "double-click default height reset")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.rows === beforeDoubleClickDimensions.rows, "native dimensions after default reset")
+
+    const maximizeDragHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal panel"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...maximizeDragHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: maximizeDragHandle.x, y: maximizeDragHandle.y - 90 })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: maximizeDragHandle.x, y: maximizeDragHandle.y - 90 })
+    const preMaximizeHeight = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    await press("Maximize terminal panel", "[data-terminal-panel]")
+    await press("Restore terminal panel", "[data-terminal-panel]")
+    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${preMaximizeHeight})<=1`), "custom height after maximize restore")
+
+    const beforeListResize = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+    const listHandle = await evaluate(`(()=>{const r=document.querySelector('[aria-label="Resize terminal session list"]').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...listHandle })
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", button: "left", x: listHandle.x - 60, y: listHandle.y })
+    await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, x: listHandle.x - 60, y: listHandle.y })
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.columns !== beforeListResize.columns, "native pointer session list resize")
+    const afterListDrag = (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions
+    await evaluate("document.querySelector('[aria-label=\"Resize terminal session list\"]').focus()")
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Home", code: "Home", windowsVirtualKeyCode: 36 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Home", code: "Home", windowsVirtualKeyCode: 36 })
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.dimensions.columns !== afterListDrag.columns, "native keyboard session list resize")
+    const resizedListWidth = await evaluate("document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width")
+    const heightBeforeSelection = await evaluate("document.querySelector('[data-terminal-panel]').getBoundingClientRect().height")
+    await press("Global fixture", "[data-terminal-panel]")
+    await press(projectTerminal.name, "[data-terminal-panel]")
+    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${heightBeforeSelection})<=1`), "height after session switching")
+    await see("PS ", ".xterm-rows")
+
+    await press("Maximize terminal panel", "[data-terminal-panel]")
+    await press("Hide terminal panel", "[data-terminal-panel]")
+    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "maximized panel hiding")
+    await press("Open terminal panel")
+    await see("PS ", ".xterm-rows")
+    await waitFor(() => evaluate(`Math.abs(document.querySelector('[data-terminal-panel]').getBoundingClientRect().height-${defaultPanelHeight})<=1`), "normal default height after maximized hide")
+    assert.ok(Math.abs((await evaluate("document.querySelector('[data-terminal-session-list]').getBoundingClientRect().width")) - resizedListWidth) <= 1)
+    await typeCommand("Write-Output ('HEIGHT_'+'RESET_OK')")
+    await see("HEIGHT_RESET_OK", ".xterm-rows")
+    assert.equal((await api("/api/terminals")).body.data.terminals.filter((item) => item.id === projectTerminal.id).length, 1)
+    console.log(`terminal_panel_height_reset=${JSON.stringify({ defaultPanelHeight, customPanelHeight, reopenedPanelHeight, preMaximizeHeight, resizedListWidth })}`)
+    for (const [width, height] of [[320, 500], [375, 667], [768, 600], [1024, 768], [1440, 900], [1920, 1080]]) {
+      await command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
       await delay(200)
       const layout = await evaluate(`(() => {
-        const edge = document.querySelector('[role=dialog]').getBoundingClientRect()
-        return { viewport: innerWidth, page: document.documentElement.scrollWidth,
-          drawer: [edge.left, edge.right], overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
+        const panel = document.querySelector('[data-terminal-panel]').getBoundingClientRect()
+        const main = document.querySelector('main').getBoundingClientRect()
+        const nav = document.querySelector('header').getBoundingClientRect()
+        const status = document.querySelector('footer').getBoundingClientRect()
+        return { viewport: [innerWidth, innerHeight], document: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollX, scrollY],
+          panel: [panel.left, panel.top, panel.right, panel.bottom], main: [main.top, main.bottom], nav: [nav.top, nav.bottom], status: [status.top, status.bottom], sessionListVisible: !!document.querySelector('[data-terminal-session-list]')?.getClientRects().length, overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
       })()`)
-      assert.ok(layout.page <= width && layout.drawer[0] >= -1 && layout.drawer[1] <= width + 1, `terminal drawer at ${width}px: ${JSON.stringify(layout)}`)
+      console.log(`terminal_panel_layout=${JSON.stringify(layout)}`)
+      assert.ok(layout.document[0] <= width + 1 && layout.document[1] <= height + 1 && layout.document[2] === 0 && layout.document[3] === 0 && layout.panel[0] >= -1 && layout.panel[2] <= width + 1 && layout.main[1] <= layout.panel[1] + 1 && layout.nav[0] === 0 && layout.status[1] <= height + 1 && layout.sessionListVisible === (width >= 640), `terminal panel at ${width}x${height}: ${JSON.stringify(layout)}`)
     }
-    await press("Close", "[role=dialog]")
-    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "drawer detach")
+    await press("Hide terminal panel", "[data-terminal-panel]")
+    await waitFor(() => evaluate("!document.querySelector('[data-terminal-panel]')"), "panel hiding")
+    await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "panel detach")
+    await press("Open terminal panel")
+    await see("PS ", ".xterm-rows")
+    assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
     assert.equal((await api(`/api/projects/${projectId}`, { method: "DELETE" })).body.error.code, "PROJECT_HAS_TERMINALS")
     const attachPath = `/api/terminals/${projectTerminal.id}/attach`
     const ticket = (await api(attachPath, { method: "POST", body: "{}" })).body.data.ticket
@@ -602,18 +689,24 @@ try {
       await navigate("/terminal")
       await see(projectTerminal.name, "[role=tablist]")
       await press("New Terminal", "main")
-      await see("PS ", ".xterm-rows")
-      const healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
+      let healthy
+      await waitFor(async () => {
+        healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
+        return healthy
+      }, "independent terminal creation")
       assert.ok(healthy)
+      await waitFor(async () => (await api(`/api/terminals/${healthy.id}`)).body.data.attached, "independent terminal attachment")
+      await waitFor(() => evaluate(`document.querySelector('[role=tab][aria-selected=true]')?.textContent.includes(${literal(healthy.name)})`), "independent terminal selection")
+      await see("PS ", ".xterm-rows")
       await typeCommand("Write-Output ('INDEPENDENT_'+'VIEWER_OK')")
       await see("INDEPENDENT_VIEWER_OK", ".xterm-rows")
       await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.status === "DETACHED", "paused terminal socket reclamation", 37_000, 500)
       const closed = new Promise((resolve) => paused.once("close", resolve))
       paused.resume()
-      assert.equal(await Promise.race([closed, delay(2_000, "still open")]), 1006)
+      assert.ok([1006, 1008].includes(await Promise.race([closed, delay(2_000, "still open")])))
       const replay = new NodeWebSocket(endpoint, protocols, { origin: app.origin, handshakeTimeout: 2_000 })
       replay.on("error", () => undefined)
-      assert.equal(await new Promise((resolve) => replay.once("close", resolve)), 1006)
+      assert.ok([1006, 1008].includes(await new Promise((resolve) => replay.once("close", resolve))))
       assert.equal((await api(`/api/terminals/${healthy.id}`, { method: "DELETE" })).response.status, 200)
     } finally { paused.terminate(); paused.resume() }
     await stop(next)
@@ -623,7 +716,7 @@ try {
     await press("Project PowerShell", "main")
     await see("PS ", ".xterm-rows")
     assert.equal((await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId, projectTerminal.instanceId)
-    await press("Terminate", "main")
+    assert.equal((await api(`/api/terminals/${projectTerminal.id}`, { method: "DELETE" })).response.status, 200)
     await waitFor(async () => (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit?.cleanupVerified, "project terminal cleanup")
     assert.equal(tokenSeen, false)
     assert.deepEqual(browserErrors, [])

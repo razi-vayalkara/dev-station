@@ -43,7 +43,9 @@ The application uses a horizontal global navbar. It contains the product identit
 
 Below the navbar, a compact status bar communicates daemon connectivity and aggregate runtime information. Main content uses a bounded readable width for forms and can expand for tables, logs, and terminal surfaces. Project-specific navigation is contextual and horizontal or section-based.
 
-The global terminal is a bottom drawer with a keyboard- and pointer-resizable boundary. It needs sensible minimum/maximum dimensions, an explicit collapse/close control, and a usable mobile/narrow-window fallback.
+The global terminal is a non-modal bottom panel inside the fixed application workspace. Its thin top separator supports pointer and keyboard resizing, plus double-click or focused Enter reset to the 320 px default; maximize is limited to the space between navigation and status. Explicit hide/reopen also returns to the clamped default without changing sessions or session-list preferences. A compact toolbar provides real creation, session-list, maximize/restore, and hide actions without a decorative drawer header.
+
+Desktop terminal sessions use a compact, independently resizable list on the right. The active row has a clear semantic selection state, long names truncate with their full value available to assistive technology, and rename/terminate controls remain distinct from panel hiding. Narrow layouts replace the list with an accessible toolbar selector so terminal output retains usable width. Terminal output and session rows own their own scrolling; neither may create document scrolling.
 
 ## Typography and density
 
