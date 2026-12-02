@@ -73,7 +73,11 @@ function statusFor(error: ServicePersistenceError | FilesystemError) {
     error.code === "DIRECTORY_NOT_FOUND"
   )
     return 404 as const
-  if (error.code === "SERVICE_ALREADY_EXISTS") return 409 as const
+  if (
+    error.code === "SERVICE_ALREADY_EXISTS" ||
+    error.code === "PROJECT_ROOT_CHANGED"
+  )
+    return 409 as const
   if (error.code === "DIRECTORY_NOT_ACCESSIBLE") return 403 as const
   return 400 as const
 }

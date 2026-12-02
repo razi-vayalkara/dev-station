@@ -1,5 +1,9 @@
 import type { z } from "zod"
 import {
+  DISCOVERY_RESPONSE_BYTES,
+  discoveryResponseSchema,
+} from "../contracts/discovery.ts"
+import {
   environmentProfileResponseSchema,
   environmentRevealResponseSchema,
   type ServiceEnvironment,
@@ -74,8 +78,10 @@ export class DaemonClientError extends Error {
   }
 }
 
-async function readEnvironmentResponse(response: Response): Promise<unknown> {
-  const limit = 256 * 1024
+async function readBoundedResponse(
+  response: Response,
+  limit: number
+): Promise<unknown> {
   const reader = response.body?.getReader()
   if (!reader) throw new Error("Missing response body")
   const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -144,9 +150,10 @@ export class DaemonClient {
 
     let body: unknown
     try {
-      body = path.includes("/environments/")
-        ? await readEnvironmentResponse(response)
-        : await response.json()
+      body =
+        path.includes("/environments/") || path.endsWith("/discovery")
+          ? await readBoundedResponse(response, DISCOVERY_RESPONSE_BYTES)
+          : await response.json()
     } catch {
       if (signal.aborted)
         throw new DaemonClientError(
@@ -226,6 +233,20 @@ export class DaemonClient {
 
   getLiveness() {
     return this.request("/health/live", livenessResponseSchema)
+  }
+
+  getServiceDiscovery(
+    projectId: string,
+    serviceId: string,
+    signal: AbortSignal
+  ) {
+    return this.request(
+      `/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/discovery`,
+      discoveryResponseSchema,
+      "GET",
+      undefined,
+      signal
+    )
   }
 
   getReadiness() {

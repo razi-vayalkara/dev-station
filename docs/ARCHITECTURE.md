@@ -1,5 +1,13 @@
 # DevStation Architecture
 
+## Service stack discovery (PR-21)
+
+The daemon resolves service ownership and canonical paths before reading allowlisted manifests through a bounded reader. An ecosystem detector registry emits provenance and command descriptors into a validated, service-scoped response. The loopback gateway forwards a fixed authenticated request. TanStack Query keys include both record revisions. Scans are on demand and share only in-flight work. See [PR-21 discovery architecture](prs/PR-21-service-stack-discovery.md).
+
+The stored canonical project root defines the boundary for discovery and project-scoped working directories. A live filesystem resolution must match that saved path under Windows path comparison. This guard applies before discovery, configured service directory inspection, project-scoped folder selection and project-scoped PowerShell startup.
+
+The discovery coordinator uses a monotonic deadline. Python requirements use linear token scanning with cooperative yields. Because the installed TOML parser can block on some bounded inputs, the coordinator isolates TOML parsing from the daemon event loop and holds the scan slot through worker termination.
+
 ## Service environment profiles (PR-20)
 
 `ServiceEnvironmentVariable` rows store Development and Testing variables encrypted with a dedicated AES-256-GCM key. The authenticated fixed gateway and daemon expose profile listing, transactional revision-checked saves, explicit reveal, and lock/unlock operations. On launch, the daemon reads one committed profile snapshot, overlays it on a filtered inherited environment, and passes the result through the existing Windows Job Supervisor. Runtime snapshots record the actual launch profile. Changing the browser's project-scoped selection does not restart an execution; Restart reuses the recorded profile. Legacy expected-port columns remain internally for conflict preflight until a separate reviewed removal can preserve that intent. System port inspection is independent of service environment variables.

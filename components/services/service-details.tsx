@@ -26,6 +26,7 @@ import {
   runtimeKeys,
 } from "@/lib/services/runtime-browser-client"
 import { useExecutionEnvironment } from "@/lib/services/execution-environment-preference"
+import { ServiceDiscovery } from "./service-discovery"
 import {
   ServiceControls,
   ServiceStatus,
@@ -235,6 +236,24 @@ export function ServiceDetailsView({
           </p>
         )}
       </section>
+      <ServiceDiscovery
+        key={
+          projectId +
+          "/" +
+          serviceId +
+          "/" +
+          project.data.updatedAt +
+          "/" +
+          item.updatedAt
+        }
+        projectId={projectId}
+        serviceId={serviceId}
+        projectRevision={project.data.updatedAt}
+        serviceRevision={item.updatedAt}
+        refreshConfiguration={() =>
+          Promise.all([project.refetch(), service.refetch()])
+        }
+      />
       <section
         className="grid min-w-0 gap-4 border-t pt-5"
         aria-labelledby="service-configuration-heading"
