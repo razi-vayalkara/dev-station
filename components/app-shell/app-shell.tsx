@@ -10,6 +10,10 @@ import { PrimaryNavigationRail } from "@/components/app-shell/primary-navigation
 import { StatusBar } from "@/components/app-shell/status-bar"
 import { ProjectsContextualSidebar } from "@/components/projects/projects-contextual-sidebar"
 import {
+  ProjectManagementDialogProvider,
+  useProjectManagementDialogs,
+} from "@/components/projects/project-management-dialogs"
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -25,6 +29,7 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
   const activeModule = moduleFromPathname(pathname)
   const { preferences } = usePreferences()
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const { openCreateProject } = useProjectManagementDialogs()
 
   const openProjectsNavigation = useCallback(() => {
     if (window.matchMedia("(min-width: 1024px)").matches) {
@@ -33,6 +38,15 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
     }
     setDrawerOpen(true)
   }, [])
+
+  const createProject = useCallback(() => {
+    if (drawerOpen) {
+      setDrawerOpen(false)
+      requestAnimationFrame(openCreateProject)
+      return
+    }
+    openCreateProject()
+  }, [drawerOpen, openCreateProject])
 
   return (
     <div className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden">
@@ -56,6 +70,7 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
               <div className="min-h-0 w-64 shrink-0 border-r">
                 <ProjectsContextualSidebar
                   mode="desktop"
+                  onCreateProject={createProject}
                   onCollapse={() =>
                     setPreference("projectSidebarCollapsed", true)
                   }
@@ -95,6 +110,7 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
             </DialogDescription>
             <ProjectsContextualSidebar
               mode="drawer"
+              onCreateProject={createProject}
               onCollapse={() => setDrawerOpen(false)}
               onNavigate={() => setDrawerOpen(false)}
             />
@@ -108,7 +124,9 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
 export function AppShell({ children }: { children: ReactNode }) {
   return (
     <TerminalPanelProvider>
-      <ApplicationShellLayout>{children}</ApplicationShellLayout>
+      <ProjectManagementDialogProvider>
+        <ApplicationShellLayout>{children}</ApplicationShellLayout>
+      </ProjectManagementDialogProvider>
     </TerminalPanelProvider>
   )
 }

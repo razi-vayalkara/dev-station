@@ -1562,10 +1562,79 @@ try {
       projectTerminal.startingDirectory.toLowerCase(),
       projectRoot.toLowerCase()
     )
+    const verifyProjectModalContinuity = async (kind) => {
+      const before = await api(`/api/terminals/${projectTerminal.id}`)
+      const height = await evaluate(
+        "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+      )
+      const route = await evaluate("location.pathname")
+      const logsActive = await evaluate(
+        "document.querySelector('[data-service-logs-workspace]') !== null"
+      )
+      if (kind === "create")
+        await press("Add Project", "[data-projects-contextual-sidebar]")
+      else await press("Edit Project", "main")
+      await see(
+        kind === "create" ? "Create project" : "Edit project",
+        "[data-project-management-dialog]"
+      )
+      assert.equal(await evaluate("location.pathname"), route)
+      assert.equal(
+        await evaluate(
+          "document.querySelector('[data-project-management-dialog]').contains(document.activeElement)"
+        ),
+        true
+      )
+      assert.equal(
+        await evaluate(
+          "document.activeElement?.classList.contains('xterm-helper-textarea')"
+        ),
+        false
+      )
+      await press("Cancel", "[data-project-management-dialog]")
+      await waitFor(
+        () =>
+          evaluate(
+            "!document.querySelector('[data-project-management-dialog]')"
+          ),
+        "project management closed"
+      )
+      const after = await api(`/api/terminals/${projectTerminal.id}`)
+      assert.equal(after.body.data.instanceId, before.body.data.instanceId)
+      assert.ok(["RUNNING", "DETACHED"].includes(after.body.data.status))
+      assert.ok(
+        Math.abs(
+          (await evaluate(
+            "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+          )) - height
+        ) <= 1
+      )
+      assert.equal(await evaluate("location.pathname"), route)
+      if (logsActive) await press("Terminal", "[data-bottom-workspace]")
+      await see("PS ", ".xterm-rows")
+      await waitFor(
+        async () =>
+          (await api(`/api/terminals/${projectTerminal.id}`)).body.data
+            .attached === true,
+        "terminal viewer reattached after modal"
+      )
+      await typeCommand(`Write-Output 'MODAL_${kind.toUpperCase()}_CONTINUITY'`)
+      await see(`MODAL_${kind.toUpperCase()}_CONTINUITY`, ".xterm-rows")
+      if (logsActive) await press("Service Logs", "[data-bottom-workspace]")
+    }
+    await verifyProjectModalContinuity("create")
     await press("Start", primaryServiceScope)
     await see("Running", primaryServiceScope)
     await press("View Logs", primaryServiceScope)
     await see("PID=", "[data-service-logs-workspace]")
+    await verifyProjectModalContinuity("edit")
+    await see("PID=", "[data-service-logs-workspace]")
+    assert.equal(
+      (
+        await api(`/api/projects/${projectId}/services/runtime`)
+      ).body.data.services.find((item) => item.serviceId === serviceId).status,
+      "RUNNING"
+    )
     assert.equal(
       await evaluate("!!document.querySelector('[role=dialog]')"),
       false

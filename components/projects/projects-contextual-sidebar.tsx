@@ -20,6 +20,7 @@ import { usePathname } from "next/navigation"
 import { useMemo, useRef, useState } from "react"
 
 import { RemoveProjectDialog } from "@/components/projects/remove-project-dialog"
+import { useProjectManagementDialogs } from "@/components/projects/project-management-dialogs"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -86,11 +87,13 @@ function ProjectRow({
   selected,
   daemonState,
   onNavigate,
+  onEdit,
 }: {
   project: ProjectSummary
   selected: boolean
   daemonState?: DaemonConnectionState
   onNavigate?(): void
+  onEdit(projectId: string): void
 }) {
   const client = useQueryClient()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -174,10 +177,8 @@ function ProjectRow({
               <FolderOpen /> Open Project
             </Link>
           </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <Link href={`/projects/${project.id}?edit=1`} onClick={onNavigate}>
-              <Pencil /> Edit Project
-            </Link>
+          <DropdownMenuItem onSelect={() => onEdit(project.id)}>
+            <Pencil /> Edit Project
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -237,11 +238,14 @@ export function ProjectsContextualSidebar({
   mode,
   onCollapse,
   onNavigate,
+  onCreateProject,
 }: {
   mode: "desktop" | "drawer"
   onCollapse(): void
   onNavigate?(): void
+  onCreateProject(): void
 }) {
+  const { openEditProject } = useProjectManagementDialogs()
   const pathname = usePathname()
   const selectedId = projectIdFromPathname(pathname)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -360,14 +364,13 @@ export function ProjectsContextualSidebar({
           </div>
         )}
         <Button
-          asChild
+          type="button"
           variant="ghost"
           size="sm"
           className="w-full justify-start"
+          onClick={onCreateProject}
         >
-          <Link href="/projects/new" onClick={onNavigate}>
-            <Plus /> Add Project
-          </Link>
+          <Plus /> Add Project
         </Button>
       </div>
 
@@ -420,6 +423,7 @@ export function ProjectsContextualSidebar({
                   selected={project.id === selectedId}
                   daemonState={daemon.data?.state}
                   onNavigate={onNavigate}
+                  onEdit={openEditProject}
                 />
               ))}
             </ul>

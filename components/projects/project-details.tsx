@@ -3,22 +3,15 @@
 import { useQuery } from "@tanstack/react-query"
 import { Copy, FolderOpen, Pencil, Trash2 } from "lucide-react"
 import Link from "next/link"
-import { useState } from "react"
+import { useEffect } from "react"
 import { EmptyState } from "@/components/shared/empty-state"
 import { Button } from "@/components/ui/button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import {
   fetchProject,
   projectKeys,
   ProjectApiError,
 } from "@/lib/projects/browser-client"
-import { ProjectForm } from "./project-form"
+import { useProjectManagementDialogs } from "./project-management-dialogs"
 import { RemoveProjectDialog } from "./remove-project-dialog"
 import { ServicesSection } from "@/components/services/services-section"
 import { ProjectTerminalDrawer } from "@/components/terminals/project-terminal-drawer"
@@ -30,7 +23,10 @@ export function ProjectDetailsView({
   projectId: string
   initiallyEditing?: boolean
 }) {
-  const [editing, setEditing] = useState(initiallyEditing)
+  const { openEditProject } = useProjectManagementDialogs()
+  useEffect(() => {
+    if (initiallyEditing) openEditProject(projectId)
+  }, [initiallyEditing, openEditProject, projectId])
   const query = useQuery({
     queryKey: projectKeys.detail(projectId),
     queryFn: ({ signal }) => fetchProject(projectId, signal),
@@ -86,7 +82,7 @@ export function ProjectDetailsView({
             <Copy />
             Copy Path
           </Button>
-          <Button variant="outline" onClick={() => setEditing(true)}>
+          <Button variant="outline" onClick={() => openEditProject(project.id)}>
             <Pencil />
             Edit Project
           </Button>
@@ -133,21 +129,6 @@ export function ProjectDetailsView({
         projectId={project.id}
         projectRoot={project.rootPath}
       />
-      <Dialog open={editing} onOpenChange={setEditing}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>Edit project</DialogTitle>
-            <DialogDescription>
-              Update project metadata or select another existing directory.
-            </DialogDescription>
-          </DialogHeader>
-          <ProjectForm
-            project={project}
-            onCancel={() => setEditing(false)}
-            onComplete={() => setEditing(false)}
-          />
-        </DialogContent>
-      </Dialog>
     </div>
   )
 }

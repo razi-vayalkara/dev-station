@@ -3,7 +3,14 @@ import "dotenv/config"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,7 +25,9 @@ const database = new pg.Client({
   connectionTimeoutMillis: 5_000,
   query_timeout: 5_000,
 })
-const browserPath = process.env.DEVSTATION_BROWSER ?? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+const browserPath =
+  process.env.DEVSTATION_BROWSER ??
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
 const children = new Set()
 const fixture = await mkdtemp(join(tmpdir(), "devstation-project-ui-"))
@@ -49,26 +58,39 @@ async function port() {
     server.listen(0, "127.0.0.1", resolve)
   })
   const { port } = server.address()
-  await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  await new Promise((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve()))
+  )
   return port
 }
 
 function start(executable, args, env) {
-  const child = spawn(executable, args, { env, windowsHide: true, stdio: "ignore" })
+  const child = spawn(executable, args, {
+    env,
+    windowsHide: true,
+    stdio: "ignore",
+  })
   child.on("error", () => {})
   children.add(child)
   return child
 }
 
 async function stop(child) {
-  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null)
+    return
   child.kill()
-  await waitFor(() => child.exitCode !== null || child.signalCode !== null, "child shutdown", 5_000)
+  await waitFor(
+    () => child.exitCode !== null || child.signalCode !== null,
+    "child shutdown",
+    5_000
+  )
 }
 
 async function json(url) {
   try {
-    return await fetch(url, { signal: AbortSignal.timeout(1000) }).then((response) => response.json())
+    return await fetch(url, { signal: AbortSignal.timeout(1000) }).then(
+      (response) => response.json()
+    )
   } catch {
     return undefined
   }
@@ -102,7 +124,11 @@ function command(method, params = {}) {
 }
 
 async function evaluate(expression) {
-  const result = await command("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })
+  const result = await command("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  })
   assert.ok(!result.exceptionDetails, "Browser evaluation failed")
   return result.result.value
 }
@@ -110,32 +136,63 @@ async function evaluate(expression) {
 const literal = JSON.stringify
 const selector = (value) => "document.querySelector(" + literal(value) + ")"
 const control = (label, scope = "body") =>
-  "[...document.querySelectorAll(" + literal(scope + " :is(button,a,[role=menuitem],[role=menuitemradio])") +
-  ")].find(el=>el.getClientRects().length&&(el.textContent.trim()===" + literal(label) +
-  "||el.getAttribute('aria-label')===" + literal(label) + "))"
+  "[...document.querySelectorAll(" +
+  literal(scope + " :is(button,a,[role=menuitem],[role=menuitemradio])") +
+  ")].find(el=>el.getClientRects().length&&(el.textContent.trim()===" +
+  literal(label) +
+  "||el.getAttribute('aria-label')===" +
+  literal(label) +
+  "))"
 
 async function click(expression, label) {
   let point
   let previous
   await waitFor(async () => {
-    point = await evaluate("(()=>{const el=" + expression + ";if(!el||el.disabled)return;el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(!el.contains(document.elementFromPoint(x,y)))return;return {x,y}})()")
-    const stable = point && previous && Math.abs(point.x - previous.x) < 0.5 && Math.abs(point.y - previous.y) < 0.5
+    point = await evaluate(
+      "(()=>{const el=" +
+        expression +
+        ";if(!el||el.disabled)return;el.scrollIntoView({block:'nearest'});const r=el.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(!el.contains(document.elementFromPoint(x,y)))return;return {x,y}})()"
+    )
+    const stable =
+      point &&
+      previous &&
+      Math.abs(point.x - previous.x) < 0.5 &&
+      Math.abs(point.y - previous.y) < 0.5
     previous = point
     return stable
   }, label)
   await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...point })
-  await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point })
-  await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point })
+  await command("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
 }
 
 const press = (label, scope) => click(control(label, scope), label)
 async function openMenu(label) {
-  await waitFor(() => evaluate("!document.querySelector('[role=menu]')"), "previous menu closes")
-  const trigger = control(label)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=menu]')"),
+    "previous menu closes"
+  )
+  const trigger = control(
+    label,
+    label.startsWith("Actions for ") ? "main" : "body"
+  )
   await waitFor(() => evaluate("!!(" + trigger + ")"), label)
   await evaluate("(" + trigger + ").focus()")
   await key("ArrowDown", 40)
-  await waitFor(() => evaluate("!!document.querySelector('[role=menu][data-state=open]')"), label + " opens")
+  await waitFor(
+    () => evaluate("!!document.querySelector('[role=menu][data-state=open]')"),
+    label + " opens"
+  )
 }
 async function chooseMenuItem(label) {
   const item = control(label, '[role="menu"]')
@@ -144,7 +201,13 @@ async function chooseMenuItem(label) {
   await key("Enter", 13)
 }
 async function key(key, code, modifiers = 0) {
-  const params = { key, code: key, windowsVirtualKeyCode: code, modifiers, ...(key === "Enter" ? { text: "\r" } : {}) }
+  const params = {
+    key,
+    code: key,
+    windowsVirtualKeyCode: code,
+    modifiers,
+    ...(key === "Enter" ? { text: "\r" } : {}),
+  }
   await command("Input.dispatchKeyEvent", { ...params, type: "keyDown" })
   await command("Input.dispatchKeyEvent", { ...params, type: "keyUp" })
 }
@@ -156,14 +219,22 @@ async function fill(css, value) {
   else await key("Backspace", 8)
 }
 
-const hasText = (value, scope = "main") => "(" + selector(scope) + "?.innerText ?? '').includes(" + literal(value) + ")"
+const hasText = (value, scope = "main") =>
+  "(" + selector(scope) + "?.innerText ?? '').includes(" + literal(value) + ")"
 async function see(value, scope) {
   try {
     await waitFor(() => evaluate(hasText(value, scope)), value)
   } catch (error) {
-    const alert = await evaluate("document.querySelector('[role=alert]')?.innerText")
-    if (alert) console.error("Rendered alert:", alert.replaceAll(token, "[redacted]"))
-    console.error("Recent browser HTTP statuses:", responses.slice(-8).map(([status, path]) => [status, path]))
+    console.error("Rendered text assertion failed:", value, scope ?? "main")
+    const alert = await evaluate(
+      "document.querySelector('[role=alert]')?.innerText"
+    )
+    if (alert)
+      console.error("Rendered alert:", alert.replaceAll(token, "[redacted]"))
+    console.error(
+      "Recent browser HTTP statuses:",
+      responses.slice(-8).map(([status, path]) => [status, path])
+    )
     throw error
   }
 }
@@ -177,32 +248,73 @@ function measureContrast(foreground, background) {
     context.clearRect(0, 0, 1, 1)
     context.fillStyle = color
     context.fillRect(0, 0, 1, 1)
-    const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data).map((channel) => {
-      const value = channel / 255
-      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
-    })
+    const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data).map(
+      (channel) => {
+        const value = channel / 255
+        return value <= 0.04045
+          ? value / 12.92
+          : ((value + 0.055) / 1.055) ** 2.4
+      }
+    )
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
   }
   const pair = [
     luminance(getComputedStyle(document.querySelector(foreground)).color),
-    luminance(getComputedStyle(document.querySelector(background)).backgroundColor),
+    luminance(
+      getComputedStyle(document.querySelector(background)).backgroundColor
+    ),
   ].sort((a, b) => b - a)
   return (pair[0] + 0.05) / (pair[1] + 0.05)
 }
 
 const contrast = (foreground, background) =>
-  evaluate("(" + measureContrast + ")(" + literal(foreground) + "," + literal(background) + ")")
+  evaluate(
+    "(" +
+      measureContrast +
+      ")(" +
+      literal(foreground) +
+      "," +
+      literal(background) +
+      ")"
+  )
 
 async function navigate(path) {
   await command("Page.navigate", { url: new URL(path, app).href })
-  await waitFor(() => evaluate("location.pathname===" + literal(path) + " && !!document.querySelector('main')").catch(() => false), path)
+  await waitFor(
+    () =>
+      evaluate(
+        "location.pathname===" +
+          literal(path) +
+          " && !!document.querySelector('main')"
+      ).catch(() => false),
+    path
+  )
 }
 
 async function inspectLayout(label) {
-  for (const width of [320, 768, 1440]) {
-    await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
-    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, label + " overflow at " + width)
-    for (const box of await evaluate("[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(el=>{const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1})")) {
+  for (const [width, height] of [
+    [320, 500],
+    [375, 667],
+    [768, 600],
+    [1023, 768],
+    [1024, 768],
+    [1440, 900],
+    [1920, 1080],
+  ]) {
+    await command("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
+    assert.equal(
+      await evaluate("document.documentElement.scrollWidth <= innerWidth"),
+      true,
+      label + " overflow at " + width
+    )
+    for (const box of await evaluate(
+      "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(el=>{const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1})"
+    )) {
       assert.equal(box, true, label + " dialog outside viewport at " + width)
     }
   }
@@ -211,23 +323,63 @@ async function inspectLayout(label) {
 try {
   await database.connect()
   connected = true
-  assert.equal((await database.query("SELECT current_database() AS name")).rows[0].name, "devstation_test")
-  assert.equal((await database.query('SELECT COUNT(*)::int AS count FROM "Project"')).rows[0].count, 0, "Empty test database required for empty-state assertion")
+  assert.equal(
+    (await database.query("SELECT current_database() AS name")).rows[0].name,
+    "devstation_test"
+  )
+  assert.equal(
+    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
+      .rows[0].count,
+    0,
+    "Empty test database required for empty-state assertion"
+  )
   await Promise.all([first, second, moved, large].map((dir) => mkdir(dir)))
   await mkdir(serviceChild)
-  await Promise.all(Array.from({ length: 201 }, (_, index) => mkdir(join(large, "Folder " + String(index).padStart(3, "0")))))
+  await Promise.all(
+    Array.from({ length: 201 }, (_, index) =>
+      mkdir(join(large, "Folder " + String(index).padStart(3, "0")))
+    )
+  )
   await writeFile(join(first, "fixture.txt"), "keep this file")
 
   app.port = String(await port())
   upstream.port = String(await port())
-  const env = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token }
-  const startDaemon = () => start(process.execPath, ["dist/daemon/src/index.js"], { ...env, NODE_ENV: "test" })
+  const env = {
+    ...process.env,
+    DATABASE_URL: databaseUrl.href,
+    DAEMON_HOST: "127.0.0.1",
+    DAEMON_PORT: upstream.port,
+    DAEMON_URL: upstream.origin,
+    DAEMON_AUTH_TOKEN: token,
+  }
+  const startDaemon = () =>
+    start(process.execPath, ["dist/daemon/src/index.js"], {
+      ...env,
+      NODE_ENV: "test",
+    })
   daemon = startDaemon()
-  start(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", app.port], { ...env, NODE_ENV: "production" })
+  start(
+    process.execPath,
+    [
+      "node_modules/next/dist/bin/next",
+      "start",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      app.port,
+    ],
+    { ...env, NODE_ENV: "production" }
+  )
   const status = () => json(new URL("/api/daemon/status", app))
-  await waitFor(async () => (await status())?.data?.state === "connected", "healthy production runtimes", 20_000)
+  await waitFor(
+    async () => (await status())?.data?.state === "connected",
+    "healthy production runtimes",
+    20_000
+  )
   const liveUrl = new URL("/health/live", upstream)
-  const unauthorized = await fetch(liveUrl, { signal: AbortSignal.timeout(5_000) })
+  const unauthorized = await fetch(liveUrl, {
+    signal: AbortSignal.timeout(5_000),
+  })
   assert.equal(unauthorized.status, 401)
   await unauthorized.body.cancel()
   const authorized = await fetch(liveUrl, {
@@ -240,193 +392,392 @@ try {
 
   const profile = join(fixture, "browser-profile")
   const browserEnv = { ...process.env }
-  for (const key of ["DATABASE_URL", "TEST_DATABASE_URL", "DAEMON_AUTH_TOKEN"]) delete browserEnv[key]
-  start(browserPath, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], browserEnv)
+  for (const key of ["DATABASE_URL", "TEST_DATABASE_URL", "DAEMON_AUTH_TOKEN"])
+    delete browserEnv[key]
+  start(
+    browserPath,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--remote-debugging-port=0",
+      "--user-data-dir=" + profile,
+      "about:blank",
+    ],
+    browserEnv
+  )
   let target
   await waitFor(async () => {
-    const file = await readFile(join(profile, "DevToolsActivePort"), "utf8").catch(() => "")
+    const file = await readFile(
+      join(profile, "DevToolsActivePort"),
+      "utf8"
+    ).catch(() => "")
     if (!file) return false
-    target = (await json("http://127.0.0.1:" + file.split(/\r?\n/)[0] + "/json/list"))?.find((entry) => entry.type === "page")
+    target = (
+      await json("http://127.0.0.1:" + file.split(/\r?\n/)[0] + "/json/list")
+    )?.find((entry) => entry.type === "page")
     return target
   }, "Edge DevTools")
   socket = new WebSocket(target.webSocketDebuggerUrl)
-  await waitFor(() => socket.readyState === WebSocket.OPEN, "DevTools connection")
+  await waitFor(
+    () => socket.readyState === WebSocket.OPEN,
+    "DevTools connection"
+  )
   socket.onmessage = ({ data }) => {
     if (data.includes(token)) tokenSeen = true
     const { id, method, params } = JSON.parse(data)
     if (id) pending.get(id)?.(JSON.parse(data))
-    if (method === "Runtime.exceptionThrown") errors.push("Uncaught browser exception")
-    if (method === "Runtime.consoleAPICalled" && params.type === "error") errors.push(params.args.map((arg) => arg.value ?? arg.description).join(" ").replaceAll(token, "[redacted]"))
-    if (method === "Network.requestWillBeSent") requests.set(params.requestId, params.request)
-    if (method === "Network.responseReceived" && params.response.url.startsWith(app.origin)) responses.push([params.response.status, new URL(params.response.url).pathname, params.requestId])
-    if (method === "Network.loadingFailed" && !params.canceled && requests.get(params.requestId)?.url.startsWith(app.origin)) failures.push(params.errorText)
+    if (method === "Runtime.exceptionThrown")
+      errors.push("Uncaught browser exception")
+    if (method === "Runtime.consoleAPICalled" && params.type === "error")
+      errors.push(
+        params.args
+          .map((arg) => arg.value ?? arg.description)
+          .join(" ")
+          .replaceAll(token, "[redacted]")
+      )
+    if (method === "Network.requestWillBeSent")
+      requests.set(params.requestId, params.request)
+    if (
+      method === "Network.responseReceived" &&
+      params.response.url.startsWith(app.origin)
+    )
+      responses.push([
+        params.response.status,
+        new URL(params.response.url).pathname,
+        params.requestId,
+      ])
+    if (
+      method === "Network.loadingFailed" &&
+      !params.canceled &&
+      requests.get(params.requestId)?.url.startsWith(app.origin)
+    )
+      failures.push(params.errorText)
   }
-  for (const domain of ["Page", "Runtime", "Network"]) await command(domain + ".enable")
+  for (const domain of ["Page", "Runtime", "Network"])
+    await command(domain + ".enable")
   console.log("Browser:", (await command("Browser.getVersion")).product)
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 280, downloadThroughput: -1, uploadThroughput: -1 })
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 280,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
   await navigate("/projects")
-  await waitFor(() => evaluate("!!document.querySelector('[aria-label=\"Loading projects\"]')"), "initial loading state")
+  await waitFor(
+    () =>
+      evaluate("!!document.querySelector('[aria-label=\"Loading projects\"]')"),
+    "initial loading state"
+  )
   await see("No projects yet")
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
-  await click(selector("main a[href='/projects/new']"), "Add Project")
-  await see("Register Project")
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
+  await press("Add Project", "main")
+  await see("Create project", "[data-project-management-dialog]")
+  assert.equal(await evaluate("location.pathname"), "/projects")
   assert.ok(await evaluate(selector("form button[type=submit]") + ".disabled"))
-  await press("Cancel", "main")
+  await press("Cancel", "[data-project-management-dialog]")
   await see("No projects yet")
-  await click(selector("main a[href='/projects/new']"), "Add Project")
+  await press("Add Project", "main")
   await press("Browse")
   const dialog = '[role="dialog"]'
+  const pickerDialog =
+    '[role="dialog"]:has([aria-label="Absolute directory path"])'
   const manual = '[aria-label="Absolute directory path"]'
-  await see("Select project folder", dialog)
+  await see("Select project folder", pickerDialog)
   const roots = await json(new URL("/api/filesystem/roots", app))
   assert.ok(roots.data.roots.length >= 1)
   for (const root of roots.data.roots.slice(0, 2)) {
-    await press(root.path, dialog)
-    await waitFor(async () => await valueOf(manual) === root.path, "drive selection " + root.path)
+    await press(root.path, pickerDialog)
+    await waitFor(
+      async () => (await valueOf(manual)) === root.path,
+      "drive selection " + root.path
+    )
   }
-  console.log("Drive buttons exercised: " + Math.min(roots.data.roots.length, 2))
+  console.log(
+    "Drive buttons exercised: " + Math.min(roots.data.roots.length, 2)
+  )
   const go = async (path) => {
-    await fill(manual, path)
+    await waitFor(
+      () => evaluate("Boolean(" + selector(manual) + ")"),
+      "manual directory input"
+    )
+    await evaluate(
+      selector(manual) + ".focus();" + selector(manual) + ".select()"
+    )
+    await command("Input.insertText", { text: path })
     await key("Enter", 13)
   }
   await go(join(fixture, "missing"))
-  await see("This directory is unavailable", dialog)
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 600, downloadThroughput: -1, uploadThroughput: -1 })
+  await see("This directory is unavailable", pickerDialog)
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 600,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
   await go(large)
-  await see("Loading directories", dialog)
-  await see("Only the first 200 directories", dialog)
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
-  assert.equal(await evaluate("document.querySelectorAll('[aria-label=Directories] button').length"), 200)
-  await press("Folder 199", dialog)
-  await see("No child directories", dialog)
+  await see("Loading directories", pickerDialog)
+  await see("Only the first 200 directories", pickerDialog)
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
+  assert.equal(
+    await evaluate(
+      "document.querySelectorAll('[aria-label=Directories] button').length"
+    ),
+    200
+  )
+  await press("Folder 199", pickerDialog)
+  await see("No child directories", pickerDialog)
   await go(moved)
-  await see("No child directories", dialog)
+  await see("No child directories", pickerDialog)
   await inspectLayout("long-path folder dialog")
   await go(fixture)
-  await see("First Project 日本語", dialog)
-  await press("First Project 日本語", dialog)
-  await see("web app", dialog)
-  await press("Go to parent directory", dialog)
-  await see("First Project 日本語", dialog)
+  await see("First Project 日本語", pickerDialog)
+  await press("First Project 日本語", pickerDialog)
+  await see("web app", pickerDialog)
+  await press("Go to parent directory", pickerDialog)
+  await see("First Project 日本語", pickerDialog)
   for (const modifiers of [0, 1]) {
     for (let index = 0; index < 15; index++) {
       await key("Tab", 9, modifiers)
-      assert.ok(await evaluate(selector(dialog) + ".contains(document.activeElement)"), "Focus escaped folder dialog")
+      assert.ok(
+        await evaluate(
+          selector(pickerDialog) + ".contains(document.activeElement)"
+        ),
+        "Focus escaped folder dialog"
+      )
     }
   }
   await key("Escape", 27)
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "Escape dismissal")
-  await waitFor(() => evaluate("document.activeElement.textContent.trim()==='Browse'"), "focus restored to Browse")
+  await waitFor(
+    () => evaluate("!document.querySelector(" + literal(pickerDialog) + ")"),
+    "Escape dismissal"
+  )
+  await waitFor(
+    () => evaluate("document.activeElement.textContent.trim()==='Browse'"),
+    "focus restored to Browse"
+  )
   assert.equal(await valueOf("#project-path"), "")
   await press("Browse")
   await go(second)
-  await see("No child directories", dialog)
-  await press("Cancel", dialog)
-  await waitFor(() => evaluate("document.activeElement.textContent.trim()==='Browse'"), "Cancel restores focus")
+  await see("No child directories", pickerDialog)
+  await press("Cancel", pickerDialog)
+  await waitFor(
+    () => evaluate("document.activeElement.textContent.trim()==='Browse'"),
+    "Cancel restores focus"
+  )
   assert.equal(await valueOf("#project-path"), "")
   await press("Browse")
   await go(first)
-  await see("web app", dialog)
-  await press("Select Folder", dialog)
-  await waitFor(async () => await valueOf("#project-name") === "First Project 日本語", "suggested project name")
+  await see("web app", pickerDialog)
+  await press("Select Folder", pickerDialog)
+  await waitFor(
+    async () => (await valueOf("#project-name")) === "First Project 日本語",
+    "suggested project name"
+  )
   assert.equal(await valueOf("#project-path"), first)
   await fill("#project-name", name)
   await press("Browse")
   await go(first)
-  await see("web app", dialog)
-  await press("Select Folder", dialog)
+  await see("web app", pickerDialog)
+  await press("Select Folder", pickerDialog)
   assert.equal(await valueOf("#project-name"), name)
   await fill("#project-description", "Persisted browser description")
   await fill("#project-path", join(fixture, "missing"))
-  await press("Register Project")
+  await press("Create Project")
   await see("The directory does not exist.", "[role=alert]")
-  assert.equal(await valueOf("#project-description"), "Persisted browser description")
+  assert.equal(
+    await valueOf("#project-description"),
+    "Persisted browser description"
+  )
   await fill("#project-path", first)
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 280, downloadThroughput: -1, uploadThroughput: -1 })
-  await press("Register Project")
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 280,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
+  await press("Create Project")
   assert.ok(await evaluate(selector("form button[type=submit]") + ".disabled"))
   await key("Enter", 13)
   await see("Persisted browser description")
-  await waitFor(() => evaluate("location.pathname!='/projects/new'"), "registration redirect")
+  await waitFor(
+    () =>
+      evaluate(
+        "/^\\/projects\\/[^/]+$/.test(location.pathname) && location.pathname !== '/projects/new'"
+      ),
+    "registration redirect"
+  )
   const projectPath = await evaluate("location.pathname")
   const id = projectPath.split("/").at(-1)
-  assert.equal([...requests.values()].filter(({ method, url }) => method === "POST" && url === app.origin + "/api/projects").length, 1)
-  assert.equal([...requests.values()].filter(({ method, url }) => method === "POST" && url === app.origin + "/api/filesystem/validate").length, 2)
-  await command("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
+  assert.equal(
+    [...requests.values()].filter(
+      ({ method, url }) =>
+        method === "POST" && url === app.origin + "/api/projects"
+    ).length,
+    1
+  )
+  assert.equal(
+    [...requests.values()].filter(
+      ({ method, url }) =>
+        method === "POST" && url === app.origin + "/api/filesystem/validate"
+    ).length,
+    2
+  )
+  await command("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: 0,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
+  })
   await see("Available")
   await see("No services configured")
   await press("Add Service", "main")
   await see("Add service", dialog)
   assert.equal(await valueOf("#service-directory"), first)
   assert.equal(await valueOf("#service-executable"), "npm")
-  assert.deepEqual([await valueOf("#base-argument-0"), await valueOf("#base-argument-1")], ["run", "dev"])
+  assert.deepEqual(
+    [await valueOf("#base-argument-0"), await valueOf("#base-argument-1")],
+    ["run", "dev"]
+  )
   await press("Browse", dialog)
   await see("Select project folder", "body")
   await fill(manual, serviceChild)
   await key("Enter", 13)
   await see("No child directories", "body")
-  assert.equal(await evaluate("document.querySelectorAll('[role=dialog]').length"), 2)
+  assert.equal(
+    await evaluate("document.querySelectorAll('[role=dialog]').length"),
+    2
+  )
   await press("Select Folder", "body")
-  await waitFor(() => evaluate("document.activeElement.textContent.trim()==='Browse'"), "service folder focus restoration")
+  await waitFor(
+    () => evaluate("document.activeElement.textContent.trim()==='Browse'"),
+    "service folder focus restoration"
+  )
   assert.equal(await valueOf("#service-directory"), serviceChild)
   await fill("#service-name", "Browser UI service")
   await press("Create service", dialog)
   await see("Browser UI service")
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "service creation dismissal")
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "service creation dismissal"
+  )
   await press("Edit Browser UI service", "main")
   await see("Edit service", dialog)
   await fill("#service-port", "4100")
   await press("Save changes", dialog)
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "service edit dismissal")
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "service edit dismissal"
+  )
   await see("Expected port only")
-  assert.equal(await valueOf('[aria-label="Port for Browser UI service"]'), "4100")
+  assert.equal(
+    await valueOf('[aria-label="Port for Browser UI service"]'),
+    "4100"
+  )
   await fill('[aria-label="Port for Browser UI service"]', "4200")
   await press("Save port for Browser UI service", "main")
-  await waitFor(async () => (await json(new URL(`/api/projects/${id}/services`, app)))?.data?.services?.[0]?.configuredPort === 4200, "quick port persistence")
+  await waitFor(
+    async () =>
+      (await json(new URL(`/api/projects/${id}/services`, app)))?.data
+        ?.services?.[0]?.configuredPort === 4200,
+    "quick port persistence"
+  )
   await press("Remove Browser UI service", "main")
   await see("does not delete source files", '[role="alertdialog"]')
   await press("Remove service", '[role="alertdialog"]')
   await see("No services configured")
-  assert.equal(await readFile(join(first, "fixture.txt"), "utf8"), "keep this file")
+  assert.equal(
+    await readFile(join(first, "fixture.txt"), "utf8"),
+    "keep this file"
+  )
   await command("Page.reload", { ignoreCache: true })
   await see("Persisted browser description")
-  await command("Browser.grantPermissions", { origin: app.origin, permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"] })
+  await command("Browser.grantPermissions", {
+    origin: app.origin,
+    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+  })
   await press("Copy Path")
-  await waitFor(() => evaluate("navigator.clipboard.readText().then(v=>v===" + literal(first) + ")"), "detail copy")
+  await waitFor(
+    () =>
+      evaluate(
+        "navigator.clipboard.readText().then(v=>v===" + literal(first) + ")"
+      ),
+    "detail copy"
+  )
 
   await navigate("/projects/new")
   await fill("#project-name", "Duplicate")
   await fill("#project-path", first)
-  await press("Register Project")
+  await press("Create Project")
   await see("That directory is already registered.", "[role=alert]")
   assert.equal(await valueOf("#project-name"), "Duplicate")
   await fill("#project-name", "Second browser project")
   await fill("#project-path", second)
-  await press("Register Project")
+  await press("Create Project")
   await see("Second browser project")
-  await waitFor(() => evaluate("location.pathname!='/projects/new'"), "second registration redirect")
+  await waitFor(
+    () =>
+      evaluate(
+        "/^\\/projects\\/[^/]+$/.test(location.pathname) && location.pathname !== '/projects/new'"
+      ),
+    "second registration redirect"
+  )
   const secondPath = await evaluate("location.pathname")
-  await click(selector("main a[href='/projects']"), "Projects breadcrumb")
+  await click(
+    selector("[data-primary-navigation-rail] a[aria-label='Projects']"),
+    "Projects navigation"
+  )
   await see(name)
   await see("0 configured services")
-  assert.match(await evaluate("getComputedStyle(document.querySelector('article [title]')).fontFamily"), /geist.*mono/i)
+  assert.match(
+    await evaluate(
+      "getComputedStyle(document.querySelector('article [title]')).fontFamily"
+    ),
+    /geist.*mono/i
+  )
   await inspectLayout("project cards")
   await fill('input[placeholder="Search projects"]', "no matching fixture")
   await see("No matching projects")
-  await fill('input[placeholder="Search projects"]', "Persisted browser description")
+  await fill(
+    'input[placeholder="Search projects"]',
+    "Persisted browser description"
+  )
   assert.equal(await evaluate("document.querySelectorAll('article').length"), 1)
   await openMenu("Actions for " + name)
   await evaluate("navigator.clipboard.writeText('clipboard fixture')")
   await chooseMenuItem("Copy project path")
-  await waitFor(() => evaluate("navigator.clipboard.readText().then(v=>v===" + literal(first) + ")"), "menu copy")
+  await waitFor(
+    () =>
+      evaluate(
+        "navigator.clipboard.readText().then(v=>v===" + literal(first) + ")"
+      ),
+    "menu copy"
+  )
   await openMenu("Actions for " + name)
   await chooseMenuItem("View project")
-  await waitFor(() => evaluate("location.pathname===" + literal(projectPath)), "View project context action")
+  await waitFor(
+    () => evaluate("location.pathname===" + literal(projectPath)),
+    "View project context action"
+  )
   await see("Persisted browser description")
   await press("Edit Project")
   await see("Save changes", dialog)
   assert.equal(await valueOf("#project-name"), name)
-  assert.equal(await valueOf("#project-description"), "Persisted browser description")
+  assert.equal(
+    await valueOf("#project-description"),
+    "Persisted browser description"
+  )
   assert.equal(await valueOf("#project-path"), first)
   await fill("#project-name", name + " edited")
   await fill("#project-description", "Edited description")
@@ -438,14 +789,20 @@ try {
   await fill("#project-path", moved)
   await press("Save changes", dialog)
   await see("Edited description")
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "saved edit dismissal")
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "saved edit dismissal"
+  )
   await see(moved)
   await inspectLayout("long-path project details")
   await rename(moved, moved + "-missing")
   await command("Page.reload", { ignoreCache: true })
   await see("Directory missing")
 
-  await database.query('INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())', [randomUUID(), id, "Browser fixture service", "CUSTOM", fixture, "unused"])
+  await database.query(
+    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
+    [randomUUID(), id, "Browser fixture service", "CUSTOM", fixture, "unused"]
+  )
   await command("Page.reload", { ignoreCache: true })
   await see("1 configured ·")
   await press("Edit Project")
@@ -453,21 +810,32 @@ try {
   await press("Save changes", dialog)
   await see("Remove configured services", "[role=alert]")
   await press("Cancel", dialog)
+  await see("Discard unsaved changes?", '[role="alertdialog"]')
+  await press("Discard changes", '[role="alertdialog"]')
   await press("Remove Project")
   await see("does not delete its source files", '[role="alertdialog"]')
   await press("Remove registration", '[role="alertdialog"]')
   await see("Remove configured services", "[role=alert]")
   await press("Cancel", '[role="alertdialog"]')
-  await database.query('DELETE FROM "Service" WHERE "projectId"=$1 AND "name"=$2', [id, "Browser fixture service"])
+  await database.query(
+    'DELETE FROM "Service" WHERE "projectId"=$1 AND "name"=$2',
+    [id, "Browser fixture service"]
+  )
   await press("Remove Project")
   await press("Cancel", '[role="alertdialog"]')
   assert.equal((await json(new URL("/api" + projectPath, app))).data.id, id)
   await press("Remove Project")
   await press("Remove registration", '[role="alertdialog"]')
-  await waitFor(() => evaluate("location.pathname==='/projects'"), "removal redirect")
+  await waitFor(
+    () => evaluate("location.pathname==='/projects'"),
+    "removal redirect"
+  )
   await see("Second browser project")
   assert.equal(await evaluate(hasText(name)), false)
-  assert.equal(await readFile(join(first, "fixture.txt"), "utf8"), "keep this file")
+  assert.equal(
+    await readFile(join(first, "fixture.txt"), "utf8"),
+    "keep this file"
+  )
   await navigate(projectPath)
   await see("Project not found")
 
@@ -484,24 +852,66 @@ try {
   await see("Remove Second browser project?", '[role="alertdialog"]')
   await press("Remove registration", '[role="alertdialog"]')
   await see("No projects yet")
-  assert.equal((await json(new URL("/api" + secondPath, app))).error.code, "PROJECT_NOT_FOUND")
-  console.log("Rendered listing, registration, selector keyboard, editing, and removal passed")
+  assert.equal(
+    (await json(new URL("/api" + secondPath, app))).error.code,
+    "PROJECT_NOT_FOUND"
+  )
+  console.log(
+    "Rendered listing, registration, selector keyboard, editing, and removal passed"
+  )
 
   await navigate("/projects/new")
-  for (const [label, expected] of [["Light", "light"], ["Dark", "dark"], ["System", "light"]]) {
-    await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] })
+  await waitFor(
+    () => evaluate("!!document.querySelector('#project-name')"),
+    "legacy route create dialog"
+  )
+  for (const [label, expected] of [
+    ["Light", "light"],
+    ["Dark", "dark"],
+    ["System", "light"],
+  ]) {
+    await command("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "light" }],
+    })
     await openMenu("Change theme")
     await press(label, '[role="menu"]')
-    await waitFor(() => evaluate("localStorage.getItem('theme')===" + literal(label.toLowerCase()) + " && document.documentElement.classList.contains(" + literal(expected) + ")"), label + " theme")
-    assert.ok(await contrast("#project-name", "body") >= 4.5, label + " input text contrast")
+    await waitFor(
+      () =>
+        evaluate(
+          "localStorage.getItem('theme')===" +
+            literal(label.toLowerCase()) +
+            " && document.documentElement.classList.contains(" +
+            literal(expected) +
+            ")"
+        ),
+      label + " theme"
+    )
+    assert.ok(
+      (await contrast("#project-name", "body")) >= 4.5,
+      label + " input text contrast"
+    )
     await press("Browse")
-    await see("Select project folder", dialog)
-    assert.ok(await contrast(dialog + " [data-slot=dialog-description]", dialog) >= 4.5, label + " dialog description contrast")
+    await see("Select project folder", pickerDialog)
+    assert.ok(
+      (await contrast(
+        pickerDialog + " [data-slot=dialog-description]",
+        pickerDialog
+      )) >= 4.5,
+      label + " dialog description contrast"
+    )
     await key("Escape", 27)
-    await waitFor(() => evaluate("!document.querySelector('[role=dialog]')"), "theme dialog closes")
+    await waitFor(
+      () => evaluate("!document.querySelector(" + literal(pickerDialog) + ")"),
+      "theme dialog closes"
+    )
   }
-  await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] })
-  await waitFor(() => evaluate("document.documentElement.classList.contains('dark')"), "System follows dark preference")
+  await command("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  })
+  await waitFor(
+    () => evaluate("document.documentElement.classList.contains('dark')"),
+    "System follows dark preference"
+  )
   await navigate("/projects")
   await see("No projects yet")
   await stop(daemon)
@@ -510,20 +920,31 @@ try {
   assert.equal(await evaluate(hasText("No projects yet")), false)
   await see("Daemon disconnected", "footer")
   daemon = startDaemon()
-  await waitFor(async () => (await status())?.data?.state === "connected", "daemon recovery")
+  await waitFor(
+    async () => (await status())?.data?.state === "connected",
+    "daemon recovery"
+  )
   await press("Try again")
   await see("No projects yet")
   for (const [status, path, requestId] of responses) {
     if (path.startsWith("/api/")) {
-      const response = await command("Network.getResponseBody", { requestId }).catch(() => undefined)
+      const response = await command("Network.getResponseBody", {
+        requestId,
+      }).catch(() => undefined)
       if (response?.body.includes(token)) tokenSeen = true
     }
-    assert.ok(status < 400 || ([403, 404, 409, 503].includes(status) && path.startsWith("/api/")), "Unexpected HTTP response " + status + " " + path)
+    assert.ok(
+      status < 400 ||
+        ([403, 404, 409, 503].includes(status) && path.startsWith("/api/")),
+      "Unexpected HTTP response " + status + " " + path
+    )
   }
   assert.equal(tokenSeen, false, "Daemon credential reached the browser")
   assert.deepEqual(failures, [])
   assert.deepEqual(errors, [])
-  console.log("Rendered registration, selector, keyboard, listing, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed")
+  console.log(
+    "Rendered registration, selector, keyboard, listing, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
+  )
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
     await command("Browser.close").catch(() => {})
@@ -533,10 +954,19 @@ try {
     await Promise.all([...children].map(stop))
   } finally {
     try {
-      if (connected) await database.query('DELETE FROM "Project" WHERE starts_with("normalizedRootPath", $1)', [prefix])
+      if (connected)
+        await database.query(
+          'DELETE FROM "Project" WHERE starts_with("normalizedRootPath", $1)',
+          [prefix]
+        )
     } finally {
       await database.end()
-      await rm(fixture, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 })
+      await rm(fixture, {
+        recursive: true,
+        force: true,
+        maxRetries: 15,
+        retryDelay: 200,
+      })
     }
   }
 }

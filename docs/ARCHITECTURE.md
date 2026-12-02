@@ -22,6 +22,16 @@ Project View Logs actions select their service and open the shared workspace rat
 
 Opening the panel never creates a process. Project context affects only subsequent explicit creation through the existing terminal API. Hiding unmounts and detaches the controlling xterm surface without terminating the daemon session. Removing the standalone page eliminates competing frontend mounts without changing the daemon's exclusive controlling-attachment authorization and ownership checks. Resize separators change container geometry; the existing debounced xterm fit observer converts that geometry into bounded native PTY dimensions.
 
+## Management dialog presentation
+
+Project create and edit presentation is owned once by a shell-scoped `ProjectManagementDialogProvider`. It exposes feature-specific create and edit commands rather than a universal modal registry. The provider renders one dialog tree and reuses `ProjectForm`, project browser operations, and TanStack Query keys. Sidebar and overview edit commands pass an explicit project identifier, so editing a nonselected project does not mutate route-derived selection. Project creation navigates only after success, using the identifier returned by the authoritative mutation.
+
+The provider recognizes `/projects/new` as a compatibility presentation: that route renders the Projects overview and opens the same shared create dialog. Dismissal replaces the legacy URL with `/projects`; successful creation navigates to the new detail route. The application retains no standalone registration form.
+
+Project forms report dirty and pending state to the dialog. Outside pointer dismissal is suppressed, pending submission blocks dismissal and duplicates, and dirty Escape/Cancel/close requests require discard confirmation. Nested directory selection retains its independent Radix focus scope and Browse focus restoration. Existing service configuration dialogs, destructive confirmations, inline quick-port editing, Settings controls, and lifecycle controls keep their established ownership.
+
+This provider is presentation-only. It adds no durable frontend registry and does not own project, service, terminal, or process state. Cache invalidation continues through `projectKeys`; PostgreSQL, daemon, native folder selection, runtime locks, WebSocket, and SSE responsibilities are unchanged.
+
 ## Current baseline
 
 The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores configuration. Fixed Next.js gateways cover status, project and service controls, directory browsing, and local port management. The daemon owns service runtime state, listener inspection, and confirmed termination.
