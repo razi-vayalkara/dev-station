@@ -6,23 +6,17 @@ import {
   Code2,
   Cog,
   Database,
-  ExternalLink,
-  LoaderCircle,
-  Network,
-  Pencil,
   Play,
   Plus,
-  RotateCw,
   Server,
   Square,
-  Trash2,
 } from "lucide-react"
 import Link from "next/link"
 import { useState } from "react"
+
 import { Button } from "@/components/ui/button"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
 import type { ServiceCategory, ServiceSummary } from "@/lib/contracts/services"
-import { createCommandPreview } from "@/lib/services/configuration"
 import {
   fetchServices,
   ServiceApiError,
@@ -31,14 +25,15 @@ import {
 import {
   fetchProjectRuntime,
   operateProject,
-  operateService,
   RuntimeApiError,
   runtimeKeys,
 } from "@/lib/services/runtime-browser-client"
-import { QuickPortEditor } from "./quick-port-editor"
-import { RemoveServiceDialog } from "./remove-service-dialog"
+import {
+  ServiceControls,
+  ServiceStatus,
+  activeStatuses,
+} from "./service-controls"
 import { ServiceFormDialog } from "./service-form"
-import { ServiceLogViewer } from "./service-log-viewer"
 
 const category: Record<ServiceCategory, { label: string; icon: typeof Code2 }> =
   {
@@ -48,225 +43,64 @@ const category: Record<ServiceCategory, { label: string; icon: typeof Code2 }> =
     WORKER: { label: "Worker", icon: Cog },
     CUSTOM: { label: "Custom", icon: Boxes },
   }
-const strategy = {
-  ENVIRONMENT_VARIABLE: "Environment variable",
-  COMMAND_ARGUMENT: "Command arguments",
-  MONITOR_ONLY: "Monitoring only",
-} as const
-const activeStatuses = new Set(["STARTING", "RUNNING", "STOPPING", "UNKNOWN"])
-const statusStyle = {
-  STOPPED: "text-muted-foreground",
-  STARTING: "text-amber-600 dark:text-amber-400",
-  RUNNING: "text-green-600 dark:text-green-400",
-  STOPPING: "text-amber-600 dark:text-amber-400",
-  FAILED: "text-destructive",
-  UNKNOWN: "text-destructive",
-} as const
 
-function uptime(value: number | null): string {
-  if (value === null) return "—"
-  const seconds = Math.floor(value / 1000)
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  return minutes < 60
-    ? `${minutes}m ${seconds % 60}s`
-    : `${Math.floor(minutes / 60)}h ${minutes % 60}m`
-}
-
-function ServiceCard({
+function ServiceRow({
   projectName,
-  projectId,
+  projectRoot,
   service,
   runtime,
   disconnected,
-  pending,
-  onEdit,
-  onOperation,
 }: {
   projectName: string
-  projectId: string
+  projectRoot: string
   service: ServiceSummary
   runtime?: ServiceRuntime
   disconnected: boolean
-  pending: boolean
-  onEdit: () => void
-  onOperation: (operation: "start" | "stop" | "restart") => void
 }) {
   const presentation = category[service.category]
   const Icon = presentation.icon
-  const status = runtime?.status ?? "STOPPED"
-  const active = runtime ? activeStatuses.has(runtime.status) : false
-  const busy =
-    !runtime || pending || status === "STARTING" || status === "STOPPING"
   return (
     <article
       data-service-id={service.id}
-      className="grid gap-4 rounded-lg border p-4"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-x-5 gap-y-2 py-3 first:pt-0 last:pb-0"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-3">
-          <span className="rounded-lg bg-muted p-2">
-            <Icon className="size-4" />
-          </span>
-          <div className="min-w-0">
-            <h3 className="font-medium">{service.name}</h3>
-            <p className="text-xs text-muted-foreground">
-              {presentation.label}
-            </p>
-          </div>
-        </div>
-        <div className="flex gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={`Edit ${service.name}`}
-            disabled={active}
-            title={active ? "Stop the service before editing" : undefined}
-            onClick={onEdit}
-          >
-            <Pencil />
-          </Button>
-          <RemoveServiceDialog service={service}>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={`Remove ${service.name}`}
-              disabled={active}
-            >
-              <Trash2 />
-            </Button>
-          </RemoveServiceDialog>
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span
-          className={disconnected ? "text-destructive" : statusStyle[status]}
-        >
-          {disconnected
-            ? "Daemon unavailable"
-            : status.charAt(0) + status.slice(1).toLowerCase()}
-        </span>
-        {runtime?.pid && (
-          <span className="font-mono text-xs text-muted-foreground">
-            PID {runtime.pid}
-          </span>
-        )}
-        {runtime?.uptimeMs !== null && runtime?.uptimeMs !== undefined && (
-          <span className="font-mono text-xs text-muted-foreground">
-            Uptime {uptime(runtime.uptimeMs)}
-          </span>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="sm"
-          disabled={
-            disconnected || busy || status === "RUNNING" || status === "UNKNOWN"
-          }
-          onClick={() => onOperation("start")}
-        >
-          {pending && status !== "RUNNING" ? (
-            <LoaderCircle className="animate-spin" />
-          ) : (
-            <Play />
-          )}
-          Start
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={disconnected || busy || !active || status === "UNKNOWN"}
-          onClick={() => onOperation("stop")}
-        >
-          <Square />
-          Stop
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={disconnected || busy || status !== "RUNNING"}
-          onClick={() => onOperation("restart")}
-        >
-          <RotateCw />
-          Restart
-        </Button>
-        <ServiceLogViewer
-          projectName={projectName}
-          projectId={projectId}
-          service={service}
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <Icon
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden="true"
         />
-        {service.configuredPort && (
-          <Button asChild type="button" size="sm" variant="outline">
+        <div className="min-w-0 flex-1">
+          <h3 className="font-medium break-words">
             <Link
-              href={`/ports?port=${service.configuredPort}`}
-              title="Inspect actual listeners for this configured port"
+              className="hover:underline focus-visible:rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+              href={`/projects/${service.projectId}/services/${service.id}`}
             >
-              <Network />
-              Inspect Port
+              {service.name}
             </Link>
-          </Button>
-        )}
-        {service.category === "FRONTEND" &&
-          service.configuredPort &&
-          status === "RUNNING" && (
-            <Button asChild type="button" size="sm" variant="outline">
-              <a
-                href={`http://127.0.0.1:${service.configuredPort}`}
-                target="_blank"
-                rel="noreferrer"
-                title="Expected local URL; listening readiness is not verified"
-              >
-                <ExternalLink />
-                Open Application
-              </a>
-            </Button>
-          )}
+          </h3>
+          <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+            <span>{presentation.label}</span>
+            {service.configuredPort !== null && (
+              <span className="font-mono">Port {service.configuredPort}</span>
+            )}
+          </p>
+        </div>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+        <ServiceStatus runtime={runtime} disconnected={disconnected} />
+        <ServiceControls
+          projectName={projectName}
+          projectRoot={projectRoot}
+          service={service}
+          runtime={runtime}
+          disconnected={disconnected}
+        />
       </div>
       {runtime?.lastError && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="w-full text-sm text-destructive">
           {runtime.lastError}
         </p>
       )}
-      <dl className="grid gap-3 text-sm sm:grid-cols-2">
-        <div className="min-w-0">
-          <dt className="text-xs text-muted-foreground">Working directory</dt>
-          <dd className="truncate font-mono" title={service.workingDirectory}>
-            {service.workingDirectory}
-          </dd>
-          {service.directoryAvailability !== "available" && (
-            <dd className="text-xs text-destructive">
-              Directory {service.directoryAvailability}
-            </dd>
-          )}
-        </div>
-        <div className="min-w-0">
-          <dt className="text-xs text-muted-foreground">Port strategy</dt>
-          <dd>
-            {service.configuredPort === null
-              ? "No configured port"
-              : strategy[service.portStrategy]}
-          </dd>
-        </div>
-        <div className="min-w-0 sm:col-span-2">
-          <dt className="text-xs text-muted-foreground">Command preview</dt>
-          <dd className="overflow-x-auto rounded-md bg-muted px-2 py-1.5 font-mono text-xs">
-            {createCommandPreview(service)}
-          </dd>
-        </div>
-      </dl>
-      <div>
-        <span className="text-xs text-muted-foreground">Configured port</span>
-        <QuickPortEditor
-          key={`${service.id}:${service.configuredPort}:${service.portStrategy}`}
-          service={service}
-          disabled={active}
-        />
-      </div>
     </article>
   )
 }
@@ -281,7 +115,6 @@ export function ServicesSection({
   projectRoot: string
 }) {
   const [creating, setCreating] = useState(false)
-  const [editing, setEditing] = useState<ServiceSummary | null>(null)
   const [operationError, setOperationError] = useState("")
   const client = useQueryClient()
   const query = useQuery({
@@ -303,32 +136,12 @@ export function ServicesSection({
         ? 2_000
         : false,
   })
-  const reconcileRuntime = () =>
-    client.invalidateQueries({ queryKey: runtimeKeys.project(projectId) })
-  const mutation = useMutation({
-    mutationFn: ({
-      serviceId,
-      operation,
-    }: {
-      serviceId: string
-      operation: "start" | "stop" | "restart"
-    }) => operateService(projectId, serviceId, operation),
-    retry: false,
-    onSuccess: () => setOperationError(""),
-    onError: (error) =>
-      setOperationError(
-        error instanceof RuntimeApiError
-          ? error.message
-          : "The process operation failed."
-      ),
-    onSettled: reconcileRuntime,
-  })
   const projectMutation = useMutation({
     mutationFn: (operation: "start" | "stop") =>
       operateProject(projectId, operation),
     retry: false,
     onSuccess: (result) => {
-      const services = new Map(
+      const names = new Map(
         query.data?.map((service) => [service.id, service.name])
       )
       setOperationError(
@@ -336,7 +149,7 @@ export function ServicesSection({
           .flatMap((item) =>
             item.error
               ? [
-                  `${services.get(item.serviceId) ?? item.serviceId} — ${item.error.message}`,
+                  `${names.get(item.serviceId) ?? item.serviceId} — ${item.error.message}`,
                 ]
               : []
           )
@@ -349,14 +162,15 @@ export function ServicesSection({
           ? error.message
           : "The project operation failed."
       ),
-    onSettled: reconcileRuntime,
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: runtimeKeys.project(projectId) }),
   })
   const runtimes = new Map(
     runtimeQuery.data?.services.map((runtime) => [runtime.serviceId, runtime])
   )
   const summary = runtimeQuery.data?.summary
   return (
-    <section className="grid gap-4 rounded-xl border p-5">
+    <section className="grid min-w-0 gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-medium">Services</h2>
@@ -444,23 +258,15 @@ export function ServicesSection({
         </div>
       )}
       {query.data && query.data.length > 0 && (
-        <div className="grid gap-3">
+        <div className="min-w-0 divide-y divide-border">
           {query.data.map((service) => (
-            <ServiceCard
+            <ServiceRow
               key={service.id}
               projectName={projectName}
-              projectId={projectId}
+              projectRoot={projectRoot}
               service={service}
               runtime={runtimes.get(service.id)}
               disconnected={runtimeQuery.isError}
-              pending={
-                mutation.isPending &&
-                mutation.variables?.serviceId === service.id
-              }
-              onOperation={(operation) =>
-                mutation.mutate({ serviceId: service.id, operation })
-              }
-              onEdit={() => setEditing(service)}
             />
           ))}
         </div>
@@ -471,18 +277,6 @@ export function ServicesSection({
           projectId={projectId}
           projectRoot={projectRoot}
           onOpenChange={setCreating}
-        />
-      )}
-      {editing && (
-        <ServiceFormDialog
-          key={editing.id}
-          open
-          projectId={projectId}
-          projectRoot={projectRoot}
-          service={editing}
-          onOpenChange={(open) => {
-            if (!open) setEditing(null)
-          }}
         />
       )}
     </section>

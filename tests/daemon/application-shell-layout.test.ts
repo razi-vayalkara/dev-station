@@ -78,3 +78,63 @@ test("the contextual sidebar is fixed, responsive, and avoids all-project runtim
   assert.match(sidebar, /enabled: selected/)
   assert.doesNotMatch(sidebar, /refetchInterval:\s*[0-9]/)
 })
+
+test("management routes fill the padded workspace while Home and dialogs keep deliberate widths", async () => {
+  const routes = await Promise.all([
+    source("app/projects/[projectId]/page.tsx"),
+    source("app/projects/[projectId]/loading.tsx"),
+    source("app/ports/page.tsx"),
+    source("app/settings/page.tsx"),
+    source("app/error.tsx"),
+  ])
+  for (const route of routes) {
+    assert.match(route, /grid w-full min-w-0 gap-6/)
+    assert.doesNotMatch(route, /max-w-|mx-auto/)
+  }
+  const [scrollArea, home, managementDialog, serviceDialog] = await Promise.all(
+    [
+      source("components/app-shell/main-scroll-area.tsx"),
+      source("components/projects/home-workspace.tsx"),
+      source("components/projects/project-management-dialogs.tsx"),
+      source("components/services/service-form.tsx"),
+    ]
+  )
+  assert.match(scrollArea, /px-4 py-6 sm:px-6 sm:py-8/)
+  assert.match(home, /mx-auto w-full max-w-2xl/)
+  assert.match(managementDialog, /sm:max-w-xl/)
+  assert.match(serviceDialog, /sm:max-w-2xl/)
+})
+
+test("compact services retain flat dividers and shared accessible actions", async () => {
+  const [services, controls, details, route] = await Promise.all([
+    source("components/services/services-section.tsx"),
+    source("components/services/service-controls.tsx"),
+    source("components/services/service-details.tsx"),
+    source("app/projects/[projectId]/services/[serviceId]/page.tsx"),
+  ])
+  assert.match(services, /<section className="grid min-w-0 gap-4">/)
+  assert.match(services, /className="min-w-0 divide-y divide-border"/)
+  assert.match(services, /<ServiceRow/)
+  assert.match(services, /py-3 first:pt-0 last:pb-0/)
+  assert.doesNotMatch(services, /className="grid gap-4 rounded-lg border p-4"/)
+  for (const label of ["Start All", "Stop All", "Add Service"])
+    assert.ok(services.includes(label), label)
+  for (const label of [
+    "Start",
+    "Stop",
+    "Restart",
+    "View details",
+    "Edit",
+    "Remove",
+    "Inspect port",
+    "Open application",
+  ])
+    assert.ok(controls.includes(label), label)
+  assert.match(controls, /<ServiceLogViewer/)
+  assert.match(controls, /aria-label=\{label\}/)
+  assert.match(controls, /<Tooltip>/)
+  assert.match(details, /createCommandPreview\(item\)/)
+  assert.match(details, /service.data.projectId !== projectId/)
+  assert.match(details, /onRemoved=\{\(\) => router.replace/)
+  assert.match(route, /ServiceDetailsView/)
+})

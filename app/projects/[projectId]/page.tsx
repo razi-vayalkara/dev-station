@@ -12,7 +12,7 @@ export default async function ProjectPage({
   const { projectId } = await params
   const { edit } = await searchParams
   return (
-    <div className="mx-auto grid max-w-5xl gap-6">
+    <div className="grid w-full min-w-0 gap-6">
       <ProjectDetailsView
         key={edit === "1" ? "editing" : "viewing"}
         projectId={projectId}

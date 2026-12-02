@@ -399,6 +399,9 @@ try {
     browserPath,
     [
       "--headless=new",
+      ...(process.env.DEVSTATION_BROWSER_NO_SANDBOX === "1"
+        ? ["--no-sandbox"]
+        : []),
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
@@ -672,6 +675,16 @@ try {
     () => evaluate("!document.querySelector('[role=dialog]')"),
     "service creation dismissal"
   )
+  await press("View details for Browser UI service", "main")
+  await waitFor(
+    () =>
+      evaluate(
+        `location.pathname === ${literal(`/projects/${id}/services/`)} + document.querySelector('[data-service-details]')?.dataset.serviceDetails`
+      ),
+    "service details route"
+  )
+  await see("Working directory")
+  await see("Command preview")
   await press("Edit Browser UI service", "main")
   await see("Edit service", dialog)
   await fill("#service-port", "4100")
@@ -693,6 +706,143 @@ try {
         ?.services?.[0]?.configuredPort === 4200,
     "quick port persistence"
   )
+  await press("Back to project services", "main")
+  await see("Browser UI service")
+  const firstServiceId = (
+    await json(new URL(`/api/projects/${id}/services`, app))
+  ).data.services[0].id
+  const secondServiceId = randomUUID()
+  const longServiceName = "Second browser service " + "x".repeat(88)
+  await database.query(
+    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
+    [secondServiceId, id, longServiceName, "CUSTOM", serviceChild, "unused"]
+  )
+  await command("Page.reload", { ignoreCache: true })
+  await see("2 configured")
+  const flatRows = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('[data-service-id]')]
+    const section = [...document.querySelectorAll('main section')].find(section => section.querySelector('h2')?.textContent === 'Services')
+    const border = element => { const style = getComputedStyle(element); return { top: parseFloat(style.borderTopWidth), right: parseFloat(style.borderRightWidth), bottom: parseFloat(style.borderBottomWidth), left: parseFloat(style.borderLeftWidth) } }
+    return { count: rows.length, section: border(section), rows: rows.map(border), names: rows.map(row => row.querySelector('h3')?.textContent), actions: rows.map(row => [...row.querySelectorAll('button')].map(button => button.getAttribute('aria-label')).filter(Boolean)), detailsLinks: rows.map(row => row.querySelector('a[href*="/services/"]')?.getAttribute('href')) }
+  })()`)
+  assert.equal(flatRows.count, 2)
+  assert.deepEqual(flatRows.names, ["Browser UI service", longServiceName])
+  assert.deepEqual(flatRows.section, { top: 0, right: 0, bottom: 0, left: 0 })
+  assert.equal(flatRows.rows[0].top, 0)
+  assert.equal(flatRows.rows[0].right, 0)
+  assert.ok(flatRows.rows[0].bottom > 0)
+  assert.equal(flatRows.rows[0].left, 0)
+  assert.equal(flatRows.rows[1].top, 0)
+  assert.equal(flatRows.rows[1].right, 0)
+  assert.equal(flatRows.rows[1].bottom, 0)
+  assert.equal(flatRows.rows[1].left, 0)
+  for (const actions of flatRows.actions) {
+    for (const label of [
+      "Start",
+      "Stop",
+      "Restart",
+      "View logs",
+      "Edit",
+      "Remove",
+    ])
+      assert.ok(
+        actions.some((action) =>
+          action.toLowerCase().startsWith(label.toLowerCase())
+        ),
+        label
+      )
+  }
+  assert.ok(flatRows.detailsLinks.every((link) => link?.includes("/services/")))
+  console.log(
+    "Flat two-service listing bounds and actions:",
+    JSON.stringify(flatRows)
+  )
+  const detailPath = `/projects/${id}/services/${firstServiceId}`
+  const populatedBounds = []
+  for (const theme of ["Light", "Dark", "System"]) {
+    await openMenu("Change theme")
+    await press(theme, '[role="menu"]')
+    for (const [width, height] of [
+      [320, 500],
+      [375, 667],
+      [768, 600],
+      [1023, 768],
+      [1024, 768],
+      [1440, 900],
+      [1920, 1080],
+    ]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      for (const [path, selectorName] of [
+        [projectPath, "[data-service-id]"],
+        [detailPath, "[data-service-details]"],
+      ]) {
+        await navigate(path)
+        await waitFor(
+          () => evaluate(`!!document.querySelector(${literal(selectorName)})`),
+          `${theme} ${path} content`
+        )
+        const bounds = await evaluate(`(() => {
+          const main = document.querySelector('[data-app-scroll-container]')
+          const content = main.firstElementChild
+          const a = main.getBoundingClientRect(), b = content.getBoundingClientRect()
+          return { documentWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth, mainLeft: a.left, mainWidth: a.width, contentLeft: b.left, contentWidth: b.width, paddingLeft: parseFloat(getComputedStyle(main).paddingLeft), paddingRight: parseFloat(getComputedStyle(main).paddingRight), scrollWidth: main.scrollWidth, clientWidth: main.clientWidth, sidebarWidth: document.querySelector('[data-inline-projects-sidebar]')?.getBoundingClientRect().width ?? 0 }
+        })()`)
+        assert.ok(
+          bounds.documentWidth <= width,
+          `${theme} ${path} document overflow at ${width}`
+        )
+        assert.ok(
+          bounds.scrollWidth <= bounds.clientWidth,
+          `${theme} ${path} main overflow at ${width}`
+        )
+        assert.ok(
+          Math.abs(bounds.contentLeft - bounds.mainLeft - bounds.paddingLeft) <
+            1,
+          `${theme} ${path} left padding at ${width}`
+        )
+        assert.ok(
+          Math.abs(
+            bounds.contentWidth -
+              (bounds.clientWidth - bounds.paddingLeft - bounds.paddingRight)
+          ) < 1,
+          `${theme} ${path} full width at ${width}`
+        )
+        assert.equal(bounds.sidebarWidth, width >= 1024 ? 256 : 0)
+        populatedBounds.push({
+          theme,
+          path: path === projectPath ? "project" : "service",
+          width,
+          ...bounds,
+        })
+      }
+    }
+  }
+  console.log(
+    "Populated project and service responsive bounds:",
+    JSON.stringify(
+      populatedBounds.filter(
+        (item) => item.width === 320 || item.width === 1920
+      )
+    )
+  )
+  await navigate(`/projects/${id}/services/${randomUUID()}`)
+  await see("Service unavailable", "main")
+  await navigate(`/projects/${id}/services/${secondServiceId}`)
+  await see(longServiceName, "main")
+  await press(`Remove ${longServiceName}`, "main")
+  await see("does not delete source files", '[role="alertdialog"]')
+  await press("Remove service", '[role="alertdialog"]')
+  await waitFor(
+    () => evaluate(`location.pathname === ${literal(projectPath)}`),
+    "service removal returns to project"
+  )
+  await navigate(projectPath)
+  await see("1 configured")
   await press("Remove Browser UI service", "main")
   await see("does not delete source files", '[role="alertdialog"]')
   await press("Remove service", '[role="alertdialog"]')

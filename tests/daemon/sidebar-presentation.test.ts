@@ -5,6 +5,7 @@ import {
   aggregateProjectRuntime,
   moduleFromPathname,
   projectIdFromPathname,
+  serviceIdFromPathname,
 } from "../../lib/app-shell/sidebar-presentation.js"
 
 const summary = {
@@ -25,6 +26,14 @@ test("derives application module and project selection from the pathname", () =>
   assert.equal(moduleFromPathname("/settings"), "settings")
   assert.equal(moduleFromPathname("/terminal"), "other")
   assert.equal(projectIdFromPathname("/projects/project-id"), "project-id")
+  assert.equal(
+    projectIdFromPathname("/projects/project-id/services/service-id"),
+    "project-id"
+  )
+  assert.equal(
+    serviceIdFromPathname("/projects/project-id/services/service-id"),
+    "service-id"
+  )
   assert.equal(projectIdFromPathname("/projects/new"), undefined)
   assert.equal(
     projectIdFromPathname("/projects/project-id/services"),
