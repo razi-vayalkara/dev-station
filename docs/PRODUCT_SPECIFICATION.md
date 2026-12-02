@@ -1,5 +1,11 @@
 # DevStation Product Specification
 
+## Workspace UI refinements (PR-22)
+
+The project details page groups Edit Project and Remove Project in Root Directory, with an ellipsis menu at narrow container widths. Open Terminal and Copy Path sit below the registered path's status and timestamps. Copy Path copies the complete registered path. Services uses a matching container with a header divider and flat, individually separated rows.
+
+The Environment Variables dialog presents Development and Testing in a compact table with directly editable Variable and Value cells. New variables are protected when saved. Existing variables keep their saved sensitivity, and the eye control changes only temporary visibility. A protected saved value requires an explicit authorized reveal or copy request. Locking preserves the existing editing and deletion restrictions. Add variable appears in the final table row, and pending edits follow the existing Save and Cancel flow.
+
 ## Service stack discovery (PR-21)
 
 The service details page scans the registered working directory for technology evidence, declared versions, supported manifests and configured, declared or suggested commands. Users can rescan, search and filter commands, and copy available invocation previews. The scan is read-only and service-scoped. See [PR-21 discovery coverage and limits](prs/PR-21-service-stack-discovery.md).
@@ -67,7 +73,7 @@ The user opens the shared Create Project dialog from Home or contextual navigati
 
 ### Project management
 
-Project detail, Ports, and Settings pages use the full padded main workspace width. Service configurations appear as flat, multi-line rows with a subtle separator between adjacent services, retaining their information and controls. Home retains its centered welcome composition, and dialogs and form controls retain sensible width limits.
+Project detail, Ports, and Settings pages use the full padded main workspace width. The Services container encloses the header, actions, and flat service rows, with a separator below the header and between adjacent services. Home retains its centered welcome composition, and dialogs and form controls retain sensible width limits.
 
 The default Services list is a compact control center with name, category, runtime status, running profile, and accessible icon actions. The section header contains the project-scoped execution-environment selector, Start All, and Stop All. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where configuration, runtime diagnostics, environment management, lifecycle actions, logs, and removal remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
 

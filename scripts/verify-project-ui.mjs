@@ -43,6 +43,9 @@ let socket
 let daemon
 let connected = false
 let isolatedNextDir
+let originalClipboard
+let discardEnvironment = false
+const screenshots = process.env.DEVSTATION_WORKSPACE_SCREENSHOTS
 
 async function waitFor(
   check,
@@ -301,6 +304,29 @@ async function navigate(path) {
   )
 }
 
+async function setViewport(width, height) {
+  await command("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+}
+
+async function capture(name) {
+  if (!screenshots) return
+  await evaluate(`Promise.allSettled(
+    [...document.querySelectorAll('[data-slot="dialog-content"], [data-slot="dropdown-menu-content"]')]
+      .flatMap(el => el.getAnimations().map(animation => animation.finished))
+  ).then(() => true)`)
+  await mkdir(screenshots, { recursive: true })
+  const { data } = await command("Page.captureScreenshot", { format: "png" })
+  await writeFile(
+    join(screenshots, nextMode + "-" + name + ".png"),
+    Buffer.from(data, "base64")
+  )
+}
+
 async function inspectLayout(label) {
   for (const [width, height] of [
     [320, 500],
@@ -416,7 +442,12 @@ try {
 
   const profile = join(fixture, "browser-profile")
   const browserEnv = { ...process.env }
-  for (const key of ["DATABASE_URL", "TEST_DATABASE_URL", "DAEMON_AUTH_TOKEN"])
+  for (const key of [
+    "DATABASE_URL",
+    "TEST_DATABASE_URL",
+    "DAEMON_AUTH_TOKEN",
+    "DEVSTATION_ENV_ENCRYPTION_KEY",
+  ])
     delete browserEnv[key]
   start(
     browserPath,
@@ -455,6 +486,13 @@ try {
     if (data.includes(token)) tokenSeen = true
     const { id, method, params } = JSON.parse(data)
     if (id) pending.get(id)?.(JSON.parse(data))
+    if (method === "Page.javascriptDialogOpening")
+      void command("Page.handleJavaScriptDialog", {
+        accept:
+          discardEnvironment &&
+          params.type === "confirm" &&
+          params.message === "Discard unsaved environment changes?",
+      }).catch((error) => errors.push(error.message))
     if (method === "Runtime.exceptionThrown")
       errors.push("Uncaught browser exception")
     if (method === "Runtime.consoleAPICalled" && params.type === "error")
@@ -715,79 +753,236 @@ try {
     () => evaluate("!document.querySelector('[role=dialog]')"),
     "service edit dismissal"
   )
-  await press("Environment Variables for Browser UI service", "main")
-  await see("Environment Variables", dialog)
-  await press("Add variable", dialog)
-  await fill('[aria-label="Variable key 1"]', "BROWSER_MARKER")
-  await fill('[aria-label="Variable value 1"]', "development")
-  await press("Save Changes", dialog)
-  await waitFor(
-    async () =>
-      (
-        await json(
-          new URL(
-            `/api/projects/${id}/services/${(await json(new URL(`/api/projects/${id}/services`, app))).data.services[0].id}/environments/DEVELOPMENT`,
-            app
-          )
-        )
-      )?.data?.rows?.[0]?.key === "BROWSER_MARKER",
-    "environment persistence"
+  const environmentLabel = "Environment Variables for Browser UI service"
+  const browserServiceId = await evaluate(
+    "document.querySelector('[data-service-details]').dataset.serviceDetails"
   )
-  await press("Environment Variables for Browser UI service", "main")
+  const environmentUrl = (profile) =>
+    new URL(
+      `/api/projects/${id}/services/${browserServiceId}/environments/${profile}`,
+      app
+    )
+  const fetchProfile = async (name) => {
+    let result
+    await waitFor(async () => {
+      result = (await json(environmentUrl(name)))?.data
+      return result
+    }, name + " environment API response")
+    return result
+  }
+  const variableKey = (index) => `[aria-label="Variable key ${index}"]`
+  const variableValue = (index) => `[aria-label="Variable value ${index}"]`
+  const waitForValue = (index, value) =>
+    waitFor(
+      async () => (await valueOf(variableValue(index))) === value,
+      `variable ${index} value state`
+    )
+  const chooseProfile = (label) =>
+    click(
+      `[...document.querySelectorAll('[role=tab]')].find(tab => tab.textContent.startsWith(${literal(label)}))`,
+      label
+    )
+  const closeEnvironment = async () => {
+    await press("Cancel", dialog)
+    await waitFor(
+      () => evaluate("!document.querySelector('[role=dialog]')"),
+      "environment dismissal"
+    )
+  }
+  const environmentControl = control(environmentLabel, "main")
+  await waitFor(
+    () =>
+      evaluate(`(() => {
+      const trigger = ${environmentControl}
+      if (!trigger || trigger.disabled || document.body.style.pointerEvents === 'none') return false
+      trigger.focus()
+      return document.activeElement === trigger
+    })()`),
+    "environment trigger keyboard focus after editing"
+  )
+  await key("Enter", 13)
   await see("Environment Variables", dialog)
   await waitFor(
     () =>
-      valueOf('[aria-label="Variable key 1"]').then(
-        (value) => value === "BROWSER_MARKER"
+      evaluate(
+        "document.querySelector('[role=dialog] table')?.rows.length === 2"
       ),
-    "saved environment reload"
+    "empty environment table with Add variable"
   )
-  await press("Testing", dialog)
   await press("Add variable", dialog)
-  await fill('[aria-label="Variable key 1"]', "BROWSER_MARKER")
-  await fill('[aria-label="Variable value 1"]', "testing")
+  assert.equal(
+    await evaluate("document.activeElement.getAttribute('aria-label')"),
+    "Variable key 1"
+  )
+  await fill(variableKey(1), "BROWSER_MARKER")
+  await fill(variableValue(1), "development")
+  await press("Hide BROWSER_MARKER", dialog)
+  await press("Reveal BROWSER_MARKER", dialog)
+  await waitForValue(1, "development")
+  await press("Add variable", dialog)
+  await fill(variableKey(2), "browser_marker")
+  await see("Variable names must be unique", "[role=alert]")
+  assert.equal(
+    await evaluate(control("Save Changes", dialog) + ".disabled"),
+    true
+  )
+  await press("Remove browser_marker", dialog)
+  await chooseProfile("Testing")
+  await press("Add variable", dialog)
+  await fill(variableKey(1), "PATH")
+  await fill(variableValue(1), "testing")
+  await press("Save Changes", dialog)
+  await see("This variable name is reserved.", "[role=alert]")
+  assert.equal(
+    await evaluate(
+      selector(variableKey(1)) + ".getAttribute('aria-describedby')"
+    ),
+    "environment-editor-error"
+  )
+  await chooseProfile("Development")
+  await waitForValue(1, "development")
+  assert.equal(
+    await evaluate("!!document.querySelector('#environment-editor-error')"),
+    false
+  )
+  await chooseProfile("Testing")
+  await waitForValue(1, "testing")
+  await see("This variable name is reserved.", "[role=alert]")
+  await fill(variableKey(1), "BROWSER_MARKER")
   await press("Save Changes", dialog)
   await waitFor(
     () => evaluate("!document.querySelector('[role=dialog]')"),
-    "testing profile save"
+    "both profiles saved"
   )
-  const browserServiceId = (
-    await json(new URL(`/api/projects/${id}/services`, app))
-  ).data.services[0].id
-  const testProfile = await json(
-    new URL(
-      `/api/projects/${id}/services/${browserServiceId}/environments/TESTING`,
-      app
+  for (const name of ["DEVELOPMENT", "TESTING"]) {
+    const { rows } = await fetchProfile(name)
+    assert.equal(rows[0].key, "BROWSER_MARKER")
+    assert.equal(rows[0].sensitive, true)
+    assert.equal(Object.hasOwn(rows[0], "value"), false)
+  }
+
+  // Seed a legacy non-sensitive row through the real API.
+  const development = await fetchProfile("DEVELOPMENT")
+  const legacySave = await fetch(environmentUrl("DEVELOPMENT"), {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+    body: JSON.stringify({
+      revision: development.revision,
+      rows: [
+        {
+          id: development.rows[0].id,
+          key: "BROWSER_MARKER",
+          sensitive: true,
+          locked: false,
+        },
+        {
+          key: "LEGACY_MARKER",
+          value: "legacy",
+          sensitive: false,
+          locked: false,
+        },
+      ],
+    }),
+  })
+  assert.equal(legacySave.status, 200)
+  await legacySave.body.cancel()
+  const revealResponses = () =>
+    responses.filter(
+      ([status, path]) => status === 200 && path.endsWith("/reveal")
     )
+  const beforeReveal = revealResponses().length
+  await press(environmentLabel, "main")
+  await see("Environment Variables", dialog)
+  await waitForValue(2, "legacy")
+  await waitForValue(1, "")
+  assert.equal(revealResponses().length, beforeReveal)
+  assert.equal(
+    await evaluate(
+      "!!document.querySelector('[role=dialog] input[type=checkbox]')"
+    ),
+    false
   )
-  assert.equal(testProfile.data.rows[0].value, "testing")
-  await press("Environment Variables for Browser UI service", "main")
-  await press("Testing", dialog)
-  await waitFor(
-    () =>
-      valueOf('[aria-label="Variable value 1"]').then(
-        (value) => value === "testing"
-      ),
-    "testing profile reload"
+  assert.deepEqual(
+    await evaluate(
+      "[...document.querySelectorAll('[role=dialog] th')].map(th=>th.textContent)"
+    ),
+    ["Variable", "Value", "Actions"]
   )
+  assert.equal(
+    await evaluate(
+      "getComputedStyle(document.querySelector('[role=dialog] td input')).borderTopWidth"
+    ),
+    "0px"
+  )
+  await press("Reveal BROWSER_MARKER", dialog)
+  await waitForValue(1, "development")
+  assert.ok(
+    revealResponses()
+      .at(-1)[1]
+      .endsWith("/DEVELOPMENT/" + development.rows[0].id + "/reveal")
+  )
+  await press("Hide BROWSER_MARKER", dialog)
+  await waitForValue(1, "")
+  await chooseProfile("Testing")
+  await waitForValue(1, "")
+  assert.equal(await valueOf(variableKey(2)), undefined)
   await press("Lock BROWSER_MARKER", dialog)
   await waitFor(
-    () =>
-      evaluate(
-        "document.querySelector('[aria-label=\"Variable key 1\"]')?.disabled === true"
-      ),
-    "persisted row lock"
+    async () => (await fetchProfile("TESTING")).rows[0].locked,
+    "stored Testing lock"
   )
+  assert.equal(await evaluate(selector(variableKey(1)) + ".disabled"), true)
+  assert.equal(await evaluate(selector(variableValue(1)) + ".disabled"), true)
+  assert.equal(
+    await evaluate(control("Remove BROWSER_MARKER", dialog) + ".disabled"),
+    true
+  )
+  await press("Reveal BROWSER_MARKER", dialog)
+  await waitForValue(1, "testing")
+  await chooseProfile("Development")
+  await waitForValue(1, "")
+  assert.equal(await evaluate(selector(variableKey(1)) + ".disabled"), false)
+  await fill(variableValue(2), "legacy-edited")
+  await press("Save Changes", dialog)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "legacy edit saved"
+  )
+  assert.deepEqual(
+    (await fetchProfile("DEVELOPMENT")).rows.map(({ sensitive, value }) => [
+      sensitive,
+      value,
+    ]),
+    [
+      [true, undefined],
+      [false, "legacy-edited"],
+    ]
+  )
+
+  await press(environmentLabel, "main")
+  await chooseProfile("Testing")
+  await waitForValue(1, "")
   await press("Unlock BROWSER_MARKER", dialog)
   await waitFor(
-    () =>
-      evaluate(
-        "document.querySelector('[aria-label=\"Variable key 1\"]')?.disabled === false"
-      ),
-    "persisted row unlock"
+    async () => !(await fetchProfile("TESTING")).rows[0].locked,
+    "stored Testing unlock"
   )
-  await inspectLayout("environment dialog")
+  await fill(variableValue(1), "cancelled")
+  discardEnvironment = true
   await press("Cancel", dialog)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "dirty environment discard"
+  )
+  discardEnvironment = false
+  await press(environmentLabel, "main")
+  await chooseProfile("Testing")
+  await waitForValue(1, "")
+  await press("Reveal BROWSER_MARKER", dialog)
+  await waitForValue(1, "testing")
+  await press("Hide BROWSER_MARKER", dialog)
+  await waitForValue(1, "")
+  await closeEnvironment()
   await press("Back to project services", "main")
   await see("Browser UI service")
   const firstServiceId = (
@@ -910,13 +1105,20 @@ try {
   await see("2 configured")
   const flatRows = await evaluate(`(() => {
     const rows = [...document.querySelectorAll('[data-service-id]')]
-    const section = [...document.querySelectorAll('main section')].find(section => section.querySelector('h2')?.textContent === 'Services')
+    const section = document.querySelector('[aria-labelledby=project-services]')
+    const root = document.querySelector('[aria-labelledby=project-root-directory]')
     const border = element => { const style = getComputedStyle(element); return { top: parseFloat(style.borderTopWidth), right: parseFloat(style.borderRightWidth), bottom: parseFloat(style.borderBottomWidth), left: parseFloat(style.borderLeftWidth) } }
-    return { count: rows.length, section: border(section), rows: rows.map(border), names: rows.map(row => row.querySelector('h3')?.textContent), actions: rows.map(row => [...row.querySelectorAll('button')].map(button => button.getAttribute('aria-label')).filter(Boolean)), detailsLinks: rows.map(row => row.querySelector('a[href*="/services/"]')?.getAttribute('href')) }
+    const appearance = el => { const style = getComputedStyle(el); return [style.borderColor, style.borderRadius, style.backgroundColor] }
+    const header = section.firstElementChild
+    return { count: rows.length, section: border(section), root: border(root), surfaces: [appearance(section), appearance(root)], header: border(header), headerTouchesFirstRow: header.getBoundingClientRect().bottom === rows[0].getBoundingClientRect().top, rows: rows.map(border), names: rows.map(row => row.querySelector('h3')?.textContent), actions: rows.map(row => [...row.querySelectorAll('button')].map(button => button.getAttribute('aria-label')).filter(Boolean)), detailsLinks: rows.map(row => row.querySelector('a[href*="/services/"]')?.getAttribute('href')) }
   })()`)
   assert.equal(flatRows.count, 2)
   assert.deepEqual(flatRows.names, ["Browser UI service", longServiceName])
-  assert.deepEqual(flatRows.section, { top: 0, right: 0, bottom: 0, left: 0 })
+  assert.deepEqual(flatRows.section, { top: 1, right: 1, bottom: 1, left: 1 })
+  assert.deepEqual(flatRows.section, flatRows.root)
+  assert.deepEqual(flatRows.surfaces[0], flatRows.surfaces[1])
+  assert.equal(flatRows.header.bottom, 1)
+  assert.equal(flatRows.headerTouchesFirstRow, true)
   assert.equal(flatRows.rows[0].top, 0)
   assert.equal(flatRows.rows[0].right, 0)
   assert.ok(flatRows.rows[0].bottom > 0)
@@ -1012,6 +1214,273 @@ try {
       }
     }
   }
+  const rootSelector = "[aria-labelledby=project-root-directory]"
+  const measureRoot = () =>
+    evaluate(`(() => {
+    const root = document.querySelector('${rootSelector}')
+    const visible = label => [...document.querySelectorAll('main button')].filter(
+      button => button.getAttribute('aria-label') === label && button.getClientRects().length && button.tabIndex >= 0
+    )
+    const metadata = [...root.querySelectorAll('span')].find(el => el.textContent === 'Modified')
+    const terminal = [...root.querySelectorAll('button')].find(el => el.textContent === 'Open Terminal')
+    const copy = [...root.querySelectorAll('button')].find(el => el.textContent === 'Copy Path')
+    return {
+      root: root.clientWidth + 2,
+      content: root.clientWidth - 40,
+      edit: visible('Edit Project').length,
+      remove: visible('Remove Project').length,
+      menu: visible('Project actions').length,
+      inside: [...visible('Edit Project'), ...visible('Remove Project'), ...visible('Project actions')].every(el => root.contains(el)),
+      utilityOrder: metadata.getBoundingClientRect().bottom < terminal.getBoundingClientRect().top && !!(terminal.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING),
+      utilitiesAreGhost: terminal.dataset.variant === 'ghost' && copy.dataset.variant === 'ghost',
+    }
+  })()`)
+  const layout = []
+  await command("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  })
+  await setViewport(1440, 900)
+  await navigate(projectPath)
+  await see("2 configured")
+  for (const theme of ["Light", "Dark", "System"]) {
+    await openMenu("Change theme")
+    await chooseMenuItem(theme)
+    await waitFor(
+      () =>
+        evaluate(
+          `localStorage.getItem('theme') === ${literal(theme.toLowerCase())} && document.documentElement.classList.contains(${literal(theme === "Dark" ? "dark" : "light")})`
+        ),
+      theme + " applied"
+    )
+    for (const [width, height] of [
+      [320, 500],
+      [375, 667],
+      [768, 600],
+      [1023, 768],
+      [1024, 768],
+      [1440, 900],
+      [1920, 1080],
+    ]) {
+      await setViewport(width, height)
+      const root = await measureRoot()
+      assert.equal(root.edit, root.content >= 360 ? 1 : 0)
+      assert.equal(root.remove, root.edit)
+      assert.equal(root.menu, 1 - root.edit)
+      assert.ok(root.inside && root.utilityOrder && root.utilitiesAreGhost)
+      if (
+        (theme === "Light" && width === 1440) ||
+        (theme === "Dark" && width === 320)
+      )
+        await capture("project-" + theme.toLowerCase() + "-" + width)
+      await press(environmentLabel, "main")
+      await waitForValue(1, "")
+      assert.equal(await valueOf(variableKey(1)), "BROWSER_MARKER")
+      const table = await evaluate(`(() => {
+        const table = document.querySelector('[role=dialog] table')
+        const dialog = table.closest('[role=dialog]')
+        const bounds = dialog.getBoundingClientRect()
+        const frame = table.parentElement
+        const button = table.tFoot.querySelector('button').getBoundingClientRect()
+        const tableBounds = table.getBoundingClientRect()
+        const body = dialog.querySelector('[role=tabpanel]')
+        const footer = dialog.querySelector('[data-slot=dialog-footer]')
+        const style = el => getComputedStyle(el)
+        return {
+          dialogWidth: dialog.offsetWidth, contained: bounds.left >= -1 && bounds.right <= innerWidth+1 && bounds.top >= -1 && bounds.bottom <= innerHeight+1,
+          tableWidth: table.clientWidth, frameWidth: frame.clientWidth, tableOverflow: frame.scrollWidth - frame.clientWidth,
+          documentWidth: document.documentElement.scrollWidth, workspace: document.querySelector('[data-main-workspace]').clientWidth,
+          sidebar: document.querySelector('[data-inline-projects-sidebar]')?.clientWidth ?? 0,
+          addCentered: Math.abs((button.left + button.right) - (tableBounds.left + tableBounds.right)) < 2,
+          rowDivider: style(table.tBodies[0].rows[0]).borderBottomWidth,
+          columnDivider: style(table.tBodies[0].rows[0].cells[0]).borderRightWidth,
+          bodyScroll: style(body).overflowY === 'auto',
+          footerContained: footer.getBoundingClientRect().bottom <= bounds.bottom + 1,
+        }
+      })()`)
+      assert.ok(
+        table.contained &&
+          table.bodyScroll &&
+          table.footerContained &&
+          table.addCentered
+      )
+      assert.ok(table.documentWidth <= width)
+      assert.ok(table.dialogWidth <= 820)
+      assert.equal(table.rowDivider, "1px")
+      assert.equal(table.columnDivider, "1px")
+      layout.push({
+        theme,
+        width,
+        height,
+        document: table.documentWidth,
+        workspace: table.workspace,
+        sidebar: table.sidebar,
+        root: root.root,
+        actions: root.menu ? "menu" : "icons",
+        dialog: table.dialogWidth,
+        table: table.tableWidth,
+        tableOverflow: table.tableOverflow,
+      })
+      if (
+        (theme === "Dark" && width === 1440) ||
+        (theme === "Light" && width === 320)
+      )
+        await capture("environment-" + theme.toLowerCase() + "-" + width)
+      await closeEnvironment()
+    }
+  }
+  console.log("Workspace refinement bounds:", JSON.stringify(layout))
+
+  await setViewport(320, 500)
+  await press(environmentLabel, "main")
+  await waitForValue(1, "")
+  await press("Add variable", dialog)
+  const longKey = "LONG_" + "K".repeat(115)
+  const longValue = "Unicode-値-".repeat(70)
+  await fill(variableKey(3), longKey)
+  await fill(variableValue(3), longValue)
+  assert.equal(await valueOf(variableKey(3)), longKey)
+  await waitForValue(3, longValue)
+  for (let index = 0; index < 9; index++) await press("Add variable", dialog)
+  assert.equal(
+    await evaluate(
+      "(() => { const panel = document.querySelector('[role=tabpanel]'); return panel.scrollHeight > panel.clientHeight && panel.scrollTop > 0 })()"
+    ),
+    true
+  )
+  await setViewport(280, 500)
+  const overflow = await evaluate(`(() => {
+    const frame = document.querySelector('[role=dialog] table').parentElement
+    return { table: frame.scrollWidth - frame.clientWidth, document: document.documentElement.scrollWidth - innerWidth }
+  })()`)
+  assert.ok(overflow.table > 0 && overflow.document === 0)
+  console.log("Environment table overflow at 280:", JSON.stringify(overflow))
+  discardEnvironment = true
+  await closeEnvironment()
+  discardEnvironment = false
+
+  await setViewport(1024, 768)
+  await press("Collapse projects sidebar")
+  await waitFor(
+    () => evaluate("!document.querySelector('[data-inline-projects-sidebar]')"),
+    "sidebar collapse"
+  )
+  const collapsed = await measureRoot()
+  assert.equal(collapsed.edit, 1)
+  console.log("Collapsed sidebar at 1024:", JSON.stringify(collapsed))
+  await press("Open projects navigation")
+  await waitFor(
+    () =>
+      evaluate("!!document.querySelector('[data-inline-projects-sidebar]')"),
+    "sidebar expansion"
+  )
+
+  await setViewport(375, 667)
+  const narrowRoot = await measureRoot()
+  const threshold = 375 + 360 - narrowRoot.content
+  await setViewport(threshold - 1, 667)
+  assert.equal((await measureRoot()).menu, 1)
+  await setViewport(threshold, 667)
+  assert.equal((await measureRoot()).edit, 1)
+  console.log("Root directory action transition at viewport width:", threshold)
+  await setViewport(375, 667)
+  await openMenu("Project actions")
+  const entries = await evaluate(
+    "[...document.querySelectorAll('[role=menu]>[role=menuitem], [role=menu]>[role=separator]')].map(el=>[el.getAttribute('role'),el.textContent.trim(),el.dataset.variant])"
+  )
+  assert.deepEqual(entries, [
+    ["menuitem", "Edit Project", "default"],
+    ["separator", "", null],
+    ["menuitem", "Remove Project", "destructive"],
+  ])
+  await key("Escape", 27)
+  const menuFocused =
+    "document.activeElement.getAttribute('aria-label') === 'Project actions'"
+  await waitFor(() => evaluate(menuFocused), "menu trigger focus after Escape")
+  await openMenu("Project actions")
+  await capture("project-actions-375")
+  await setViewport(768, 600)
+  await waitFor(
+    () =>
+      evaluate(
+        "!document.querySelector('[role=menu]') && document.activeElement.getAttribute('aria-label') === 'Edit Project'"
+      ),
+    "resize closes the narrow menu and focuses the visible action"
+  )
+  await setViewport(375, 667)
+  await openMenu("Project actions")
+  await chooseMenuItem("Edit Project")
+  await see("Save changes", dialog)
+  assert.equal(await valueOf("#project-name"), name)
+  await press("Cancel", dialog)
+  await waitFor(() => evaluate(menuFocused), "menu trigger focus after editing")
+  await openMenu("Project actions")
+  await chooseMenuItem("Remove Project")
+  await see("Remove " + name + "?", '[role="alertdialog"]')
+  await press("Cancel", '[role="alertdialog"]')
+  await waitFor(
+    () => evaluate(menuFocused),
+    "menu trigger focus after removal cancellation"
+  )
+
+  await setViewport(1440, 900)
+  const editControl = control("Edit Project", "main")
+  const editPoint = await evaluate(`(() => {
+    const element = ${editControl}
+    element.scrollIntoView({ block: "nearest" })
+    const rect = element.getBoundingClientRect()
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+  })()`)
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    ...editPoint,
+  })
+  await see("Edit Project", '[data-slot="tooltip-content"]')
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 })
+  await waitFor(
+    () => evaluate("!document.querySelector('[data-slot=tooltip-content]')"),
+    "pointer tooltip exit"
+  )
+  await key("Tab", 9)
+  await evaluate(editControl + ".focus()")
+  await see("Edit Project", '[data-slot="tooltip-content"]')
+  await key("Enter", 13)
+  await see("Save changes", dialog)
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[role=dialog]')?.contains(document.activeElement)"
+      ),
+    "edit dialog autofocus"
+  )
+  await waitFor(
+    () => evaluate("!document.querySelector('[data-slot=tooltip-content]')"),
+    "activation dismisses tooltips"
+  )
+  await key("Escape", 27)
+  try {
+    await waitFor(
+      () => evaluate("document.activeElement === " + editControl),
+      "desktop edit focus restored"
+    )
+  } catch (error) {
+    console.error(
+      "Desktop edit focus:",
+      await evaluate(
+        "({ dialogs: document.querySelectorAll('[role=dialog],[role=alertdialog]').length, active: document.activeElement?.getAttribute('aria-label'), tag: document.activeElement?.tagName })"
+      )
+    )
+    throw error
+  }
+  await waitFor(
+    () => evaluate("!document.querySelector('[data-slot=tooltip-content]')"),
+    "tooltip exit"
+  )
+  await delay(600)
+  assert.equal(
+    await evaluate("!!document.querySelector('[data-slot=tooltip-content]')"),
+    false
+  )
+
   console.log(
     "Populated project and service responsive bounds:",
     JSON.stringify(
@@ -1047,6 +1516,7 @@ try {
     origin: app.origin,
     permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
   })
+  originalClipboard = await evaluate("navigator.clipboard.readText()")
   await press("Copy Path")
   await waitFor(
     () =>
@@ -1173,6 +1643,14 @@ try {
     "saved edit dismissal"
   )
   await see(moved)
+  await press("Copy Path", "main")
+  await waitFor(
+    () =>
+      evaluate(
+        "navigator.clipboard.readText().then(v=>v===" + literal(moved) + ")"
+      ),
+    "full long path copied"
+  )
   await click(
     selector("[data-primary-navigation-rail] a[aria-label='Home']"),
     "Home navigation"
@@ -1255,11 +1733,6 @@ try {
     "Rendered Home, registration, selector keyboard, editing, and removal passed"
   )
 
-  await navigate("/projects/new")
-  await waitFor(
-    () => evaluate("!!document.querySelector('#project-name')"),
-    "legacy route create dialog"
-  )
   for (const [label, expected] of [
     ["Light", "light"],
     ["Dark", "dark"],
@@ -1281,6 +1754,11 @@ try {
         ),
       label + " theme"
     )
+    await navigate("/projects/new")
+    await waitFor(
+      () => evaluate("!!document.querySelector('#project-name')"),
+      "legacy route create dialog in " + label
+    )
     assert.ok(
       (await contrast("#project-name", "body")) >= 4.5,
       label + " input text contrast"
@@ -1298,6 +1776,14 @@ try {
     await waitFor(
       () => evaluate("!document.querySelector(" + literal(pickerDialog) + ")"),
       "theme dialog closes"
+    )
+    await press("Cancel", dialog)
+    await waitFor(
+      () =>
+        evaluate(
+          "location.pathname === '/projects' && !document.querySelector('[role=dialog]')"
+        ),
+      "legacy route closes before changing theme"
     )
   }
   await command("Emulation.setEmulatedMedia", {
@@ -1342,6 +1828,16 @@ try {
   )
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
+    if (originalClipboard !== undefined) {
+      try {
+        await evaluate(
+          `navigator.clipboard.writeText(${literal(originalClipboard)})`
+        )
+      } catch {
+        console.error("The browser could not restore the original clipboard.")
+        process.exitCode = 1
+      }
+    }
     await command("Browser.close").catch(() => {})
     socket.close()
   }

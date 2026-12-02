@@ -42,13 +42,18 @@ import {
 
 type DialogTarget =
   | { kind: "create"; instance: number; focusDirectory?: boolean }
-  | { kind: "edit"; projectId: string; instance: number }
+  | {
+      kind: "edit"
+      projectId: string
+      instance: number
+      restoreFocus?: () => void
+    }
   | null
 
 type ProjectManagementDialogs = {
   openCreateProject(): void
   openAddExistingProject(): void
-  openEditProject(projectId: string): void
+  openEditProject(projectId: string, restoreFocus?: () => void): void
 }
 
 const ProjectManagementDialogsContext =
@@ -102,12 +107,13 @@ export function ProjectManagementDialogProvider({
   }, [resetLifecycle])
 
   const openEditProject = useCallback(
-    (projectId: string) => {
+    (projectId: string, restoreFocus?: () => void) => {
       resetLifecycle()
       nextInstance.current += 1
       setTarget({
         kind: "edit",
         projectId,
+        restoreFocus,
         instance: nextInstance.current,
       })
     },
@@ -244,6 +250,12 @@ function ProjectManagementDialog({
           showCloseButton={false}
           className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
           onPointerDownOutside={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            if (target.kind === "edit" && target.restoreFocus) {
+              event.preventDefault()
+              target.restoreFocus()
+            }
+          }}
           onEscapeKeyDown={(event) => {
             if (pending) event.preventDefault()
           }}

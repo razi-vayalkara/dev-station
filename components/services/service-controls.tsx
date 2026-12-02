@@ -13,7 +13,7 @@ import {
   Trash2,
 } from "lucide-react"
 import Link from "next/link"
-import { useState } from "react"
+import { useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -79,17 +79,22 @@ function IconAction({
   disabled,
   title,
   onClick,
+  buttonRef,
+  onFocus,
 }: {
   label: string
   children: React.ReactNode
   disabled?: boolean
   title?: string
   onClick?: () => void
+  buttonRef?: React.Ref<HTMLButtonElement>
+  onFocus?: React.FocusEventHandler<HTMLButtonElement>
 }) {
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
+      <TooltipTrigger asChild onFocus={onFocus}>
         <Button
+          ref={buttonRef}
           type="button"
           size="icon"
           variant="ghost"
@@ -127,6 +132,8 @@ export function ServiceControls({
 }) {
   const [editing, setEditing] = useState(false)
   const [editingEnvironment, setEditingEnvironment] = useState(false)
+  const environmentButton = useRef<HTMLButtonElement>(null)
+  const restoringEnvironmentFocus = useRef(false)
   const [error, setError] = useState("")
   const client = useQueryClient()
   const status = runtime?.status
@@ -219,6 +226,10 @@ export function ServiceControls({
         />
         <IconAction
           label={`Environment Variables for ${service.name}`}
+          buttonRef={environmentButton}
+          onFocus={(event) => {
+            if (restoringEnvironmentFocus.current) event.preventDefault()
+          }}
           disabled={disconnected}
           onClick={() => setEditingEnvironment(true)}
         >
@@ -257,6 +268,11 @@ export function ServiceControls({
           projectId={service.projectId}
           serviceId={service.id}
           serviceName={service.name}
+          restoreFocus={() => {
+            restoringEnvironmentFocus.current = true
+            environmentButton.current?.focus()
+            restoringEnvironmentFocus.current = false
+          }}
         />
       )}
       {editing && (

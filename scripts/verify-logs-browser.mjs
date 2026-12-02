@@ -286,6 +286,7 @@ async function openBrowser(profile) {
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
+  delete browserEnvironment.DEVSTATION_ENV_ENCRYPTION_KEY
   browser = spawn(
     browserPath,
     [

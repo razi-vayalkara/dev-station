@@ -112,11 +112,8 @@ test("compact services retain flat dividers and shared accessible actions", asyn
     source("components/services/service-details.tsx"),
     source("app/projects/[projectId]/services/[serviceId]/page.tsx"),
   ])
-  assert.match(services, /<section className="grid min-w-0 gap-4">/)
   assert.match(services, /className="min-w-0 divide-y divide-border"/)
   assert.match(services, /<ServiceRow/)
-  assert.match(services, /py-3 first:pt-0 last:pb-0/)
-  assert.doesNotMatch(services, /className="grid gap-4 rounded-lg border p-4"/)
   for (const label of ["Start All", "Stop All", "Add Service"])
     assert.ok(services.includes(label), label)
   for (const label of [

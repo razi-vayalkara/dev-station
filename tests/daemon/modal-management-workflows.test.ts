@@ -13,7 +13,7 @@ test("the shell owns one shared project management dialog provider", async () =>
   assert.match(shell, /<ProjectManagementDialogProvider>/)
   assert.equal(shell.match(/<ProjectManagementDialogProvider>/g)?.length, 1)
   assert.match(dialogs, /openCreateProject/)
-  assert.match(dialogs, /openEditProject\(projectId: string\)/)
+  assert.match(dialogs, /openEditProject\(projectId: string[,)]/)
   assert.match(dialogs, /fetchProject\(editingId!/)
   assert.match(dialogs, /data-project-management-dialog/)
 })
@@ -39,7 +39,7 @@ test("edit actions pass their associated project identity without navigation", a
   ])
 
   assert.match(sidebar, /onEdit\(project\.id\)/)
-  assert.match(details, /openEditProject\(project\.id\)/)
+  assert.match(details, /openEditProject\(project\.id[,)]/)
   assert.doesNotMatch(sidebar, /href={`\/projects\/\$\{project\.id\}\?edit=1`}/)
 })
 
