@@ -13,7 +13,7 @@ import {
 } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import pg from "pg"
 
@@ -28,6 +28,7 @@ const database = new pg.Client({
 const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const token = randomBytes(32).toString("base64url")
 const children = new Set()
 const fixture = await mkdtemp(join(tmpdir(), "devstation-project-ui-"))
@@ -41,8 +42,13 @@ const name = "Browser project " + randomUUID().slice(0, 8)
 let socket
 let daemon
 let connected = false
+let isolatedNextDir
 
-async function waitFor(check, label, timeout = 12_000) {
+async function waitFor(
+  check,
+  label,
+  timeout = nextMode === "dev" ? 45_000 : 12_000
+) {
   const end = Date.now() + timeout
   while (Date.now() < end) {
     if (await check()) return
@@ -109,10 +115,13 @@ let tokenSeen = false
 function command(method, params = {}) {
   const id = ++nextId
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id)
-      reject(new Error("DevTools command timed out: " + method))
-    }, 5_000)
+    const timer = setTimeout(
+      () => {
+        pending.delete(id)
+        reject(new Error("DevTools command timed out: " + method))
+      },
+      nextMode === "dev" ? 60_000 : 15_000
+    )
     pending.set(id, (message) => {
       clearTimeout(timer)
       pending.delete(id)
@@ -345,6 +354,8 @@ try {
 
   app.port = String(await port())
   upstream.port = String(await port())
+  isolatedNextDir =
+    nextMode === "dev" ? `.next/verification-${app.port}` : undefined
   const env = {
     ...process.env,
     DATABASE_URL: databaseUrl.href,
@@ -352,6 +363,8 @@ try {
     DAEMON_PORT: upstream.port,
     DAEMON_URL: upstream.origin,
     DAEMON_AUTH_TOKEN: token,
+    DEVSTATION_WEB_PORT: app.port,
+    ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
   }
   const startDaemon = () =>
     start(process.execPath, ["dist/daemon/src/index.js"], {
@@ -361,15 +374,25 @@ try {
   daemon = startDaemon()
   start(
     process.execPath,
-    [
-      "node_modules/next/dist/bin/next",
-      "start",
-      "--hostname",
-      "127.0.0.1",
-      "--port",
-      app.port,
-    ],
-    { ...env, NODE_ENV: "production" }
+    nextMode === "dev"
+      ? [
+          "--experimental-transform-types",
+          "scripts/web-server.mjs",
+          "dev",
+          "--hostname",
+          "127.0.0.1",
+          "--port",
+          app.port,
+        ]
+      : [
+          "node_modules/next/dist/bin/next",
+          "start",
+          "--hostname",
+          "127.0.0.1",
+          "--port",
+          app.port,
+        ],
+    { ...env, NODE_ENV: nextMode === "dev" ? "development" : "production" }
   )
   const status = () => json(new URL("/api/daemon/status", app))
   await waitFor(
@@ -687,30 +710,196 @@ try {
   await see("Command preview")
   await press("Edit Browser UI service", "main")
   await see("Edit service", dialog)
-  await fill("#service-port", "4100")
   await press("Save changes", dialog)
   await waitFor(
     () => evaluate("!document.querySelector('[role=dialog]')"),
     "service edit dismissal"
   )
-  await see("Expected port only")
-  assert.equal(
-    await valueOf('[aria-label="Port for Browser UI service"]'),
-    "4100"
-  )
-  await fill('[aria-label="Port for Browser UI service"]', "4200")
-  await press("Save port for Browser UI service", "main")
+  await press("Environment Variables for Browser UI service", "main")
+  await see("Environment Variables", dialog)
+  await press("Add variable", dialog)
+  await fill('[aria-label="Variable key 1"]', "BROWSER_MARKER")
+  await fill('[aria-label="Variable value 1"]', "development")
+  await press("Save Changes", dialog)
   await waitFor(
     async () =>
-      (await json(new URL(`/api/projects/${id}/services`, app)))?.data
-        ?.services?.[0]?.configuredPort === 4200,
-    "quick port persistence"
+      (
+        await json(
+          new URL(
+            `/api/projects/${id}/services/${(await json(new URL(`/api/projects/${id}/services`, app))).data.services[0].id}/environments/DEVELOPMENT`,
+            app
+          )
+        )
+      )?.data?.rows?.[0]?.key === "BROWSER_MARKER",
+    "environment persistence"
   )
+  await press("Environment Variables for Browser UI service", "main")
+  await see("Environment Variables", dialog)
+  await waitFor(
+    () =>
+      valueOf('[aria-label="Variable key 1"]').then(
+        (value) => value === "BROWSER_MARKER"
+      ),
+    "saved environment reload"
+  )
+  await press("Testing", dialog)
+  await press("Add variable", dialog)
+  await fill('[aria-label="Variable key 1"]', "BROWSER_MARKER")
+  await fill('[aria-label="Variable value 1"]', "testing")
+  await press("Save Changes", dialog)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "testing profile save"
+  )
+  const browserServiceId = (
+    await json(new URL(`/api/projects/${id}/services`, app))
+  ).data.services[0].id
+  const testProfile = await json(
+    new URL(
+      `/api/projects/${id}/services/${browserServiceId}/environments/TESTING`,
+      app
+    )
+  )
+  assert.equal(testProfile.data.rows[0].value, "testing")
+  await press("Environment Variables for Browser UI service", "main")
+  await press("Testing", dialog)
+  await waitFor(
+    () =>
+      valueOf('[aria-label="Variable value 1"]').then(
+        (value) => value === "testing"
+      ),
+    "testing profile reload"
+  )
+  await press("Lock BROWSER_MARKER", dialog)
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[aria-label=\"Variable key 1\"]')?.disabled === true"
+      ),
+    "persisted row lock"
+  )
+  await press("Unlock BROWSER_MARKER", dialog)
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[aria-label=\"Variable key 1\"]')?.disabled === false"
+      ),
+    "persisted row unlock"
+  )
+  await inspectLayout("environment dialog")
+  await press("Cancel", dialog)
   await press("Back to project services", "main")
   await see("Browser UI service")
   const firstServiceId = (
     await json(new URL(`/api/projects/${id}/services`, app))
   ).data.services[0].id
+  const markerFile = join(serviceChild, "environment-marker.txt")
+  const launchScript =
+    "require('node:fs').writeFileSync(process.argv[1], process.env.BROWSER_MARKER); setInterval(() => {}, 1000)"
+  const runnable = await fetch(
+    new URL(`/api/projects/${id}/services/${firstServiceId}`, app),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+      body: JSON.stringify({
+        executable: process.execPath,
+        arguments: ["-e", launchScript, markerFile],
+      }),
+    }
+  )
+  assert.equal(runnable.status, 200)
+  await click(
+    selector('[aria-label="Execution environment"]'),
+    "execution environment selector"
+  )
+  await click(
+    "[...document.querySelectorAll('[role=option]')].find(item => item.textContent.trim() === 'Testing')",
+    "Testing option"
+  )
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[aria-label=\"Execution environment\"]')?.innerText.includes('Testing')"
+      ),
+    "Testing selection"
+  )
+  await press("Start Browser UI service", "main")
+  await waitFor(
+    async () =>
+      (await readFile(markerFile, "utf8").catch(() => "")) === "testing",
+    "Testing process environment"
+  )
+  await waitFor(
+    async () =>
+      (
+        await json(
+          new URL(`/api/projects/${id}/services/${firstServiceId}/runtime`, app)
+        )
+      )?.data?.launchEnvironment === "TESTING",
+    "Testing runtime metadata"
+  )
+  await click(
+    selector('[aria-label="Execution environment"]'),
+    "execution environment selector"
+  )
+  await click(
+    "[...document.querySelectorAll('[role=option]')].find(item => item.textContent.trim() === 'Development')",
+    "Development option"
+  )
+  assert.equal(
+    (
+      await json(
+        new URL(`/api/projects/${id}/services/${firstServiceId}/runtime`, app)
+      )
+    ).data.launchEnvironment,
+    "TESTING"
+  )
+  await press("Stop Browser UI service", "main")
+  try {
+    await waitFor(
+      async () =>
+        (
+          await json(
+            new URL(
+              `/api/projects/${id}/services/${firstServiceId}/runtime`,
+              app
+            )
+          )
+        )?.data?.status === "STOPPED",
+      "Testing process stop",
+      20_000
+    )
+  } catch (error) {
+    console.error(
+      "Testing stop runtime:",
+      JSON.stringify(
+        await json(
+          new URL(`/api/projects/${id}/services/${firstServiceId}/runtime`, app)
+        )
+      )
+    )
+    console.error(
+      "Testing stop UI alert:",
+      await evaluate("document.querySelector('main [role=alert]')?.innerText")
+    )
+    throw error
+  }
+  await press("Start Browser UI service", "main")
+  await waitFor(
+    async () =>
+      (await readFile(markerFile, "utf8").catch(() => "")) === "development",
+    "Development process environment"
+  )
+  await press("Stop Browser UI service", "main")
+  await waitFor(
+    async () =>
+      (
+        await json(
+          new URL(`/api/projects/${id}/services/${firstServiceId}/runtime`, app)
+        )
+      )?.data?.status === "STOPPED",
+    "Development process stop"
+  )
   const secondServiceId = randomUUID()
   const longServiceName = "Second browser service " + "x".repeat(88)
   await database.query(
@@ -742,6 +931,7 @@ try {
       "Stop",
       "Restart",
       "View logs",
+      "Environment Variables",
       "Edit",
       "Remove",
     ])
@@ -1172,6 +1362,20 @@ try {
         maxRetries: 15,
         retryDelay: 200,
       })
+      if (
+        isolatedNextDir &&
+        /^\.next\/verification-\d{1,5}$/.test(isolatedNextDir)
+      ) {
+        const buildPath = resolve(process.cwd(), isolatedNextDir)
+        if (!buildPath.startsWith(resolve(process.cwd(), ".next") + sep))
+          throw new Error("Verification build path escaped the workspace.")
+        await rm(buildPath, {
+          recursive: true,
+          force: true,
+          maxRetries: 15,
+          retryDelay: 200,
+        })
+      }
     }
   }
 }

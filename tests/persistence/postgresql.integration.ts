@@ -28,6 +28,13 @@ import {
   removeService,
   updateService,
 } from "@/lib/persistence/services"
+import {
+  listServiceEnvironment,
+  loadServiceEnvironment,
+  revealServiceEnvironmentValue,
+  saveServiceEnvironment,
+  setServiceEnvironmentLock,
+} from "@/lib/persistence/service-environments"
 
 const testDatabaseName = "devstation_test"
 const database = createDatabaseClient(
@@ -92,6 +99,196 @@ test("creates, retrieves, updates, and deletes a project with a normalized Windo
   })
 })
 
+test("environment profiles persist independently with encrypted secrets, revisions, locking, and cascade", async () => {
+  await withProject(async (project) => {
+    const service = await database.service.create({
+      data: serviceInput(project.id),
+    })
+    const development = await saveServiceEnvironment(
+      project.id,
+      service.id,
+      "DEVELOPMENT",
+      {
+        revision: 0,
+        rows: [
+          {
+            key: "PROFILE",
+            value: "development",
+            locked: false,
+            sensitive: false,
+          },
+          {
+            key: "SECRET",
+            value: "credential marker",
+            locked: false,
+            sensitive: true,
+          },
+        ],
+      },
+      database
+    )
+    const testing = await saveServiceEnvironment(
+      project.id,
+      service.id,
+      "TESTING",
+      {
+        revision: 0,
+        rows: [
+          { key: "PROFILE", value: "testing", locked: false, sensitive: false },
+        ],
+      },
+      database
+    )
+    assert.equal(development.revision, 1)
+    assert.equal(testing.revision, 1)
+    assert.equal(development.rows[1].value, undefined)
+    const secret = development.rows[1]
+    assert.equal(
+      (
+        await revealServiceEnvironmentValue(
+          project.id,
+          service.id,
+          "DEVELOPMENT",
+          secret.id,
+          database
+        )
+      ).value,
+      "credential marker"
+    )
+    assert.deepEqual(
+      await loadServiceEnvironment(project.id, service.id, "TESTING", database),
+      { PROFILE: "testing" }
+    )
+    const stored = await database.serviceEnvironmentVariable.findUniqueOrThrow({
+      where: { id: secret.id },
+    })
+    assert.equal(stored.encryptedValue.includes("credential marker"), false)
+    await assert.rejects(
+      database.serviceEnvironmentVariable.create({
+        data: {
+          serviceId: service.id,
+          environment: "DEVELOPMENT",
+          key: "profile",
+          normalizedKey: "PROFILE",
+          encryptedValue: stored.encryptedValue,
+          position: 9,
+        },
+      }),
+      { code: "P2002" }
+    )
+    const other = await database.service.create({
+      data: { ...serviceInput(project.id), name: "Other service" },
+    })
+    await assert.rejects(
+      revealServiceEnvironmentValue(
+        project.id,
+        other.id,
+        "DEVELOPMENT",
+        secret.id,
+        database
+      ),
+      { code: "INVALID_ROW" }
+    )
+    await assert.rejects(
+      saveServiceEnvironment(
+        project.id,
+        service.id,
+        "DEVELOPMENT",
+        { revision: 0, rows: [] },
+        database
+      ),
+      { code: "ENVIRONMENT_CONFLICT" }
+    )
+    const locked = await setServiceEnvironmentLock(
+      project.id,
+      service.id,
+      "DEVELOPMENT",
+      secret.id,
+      true,
+      development.revision,
+      database
+    )
+    await assert.rejects(
+      setServiceEnvironmentLock(
+        project.id,
+        service.id,
+        "DEVELOPMENT",
+        secret.id,
+        false,
+        development.revision,
+        database
+      ),
+      { code: "ENVIRONMENT_CONFLICT" }
+    )
+    await assert.rejects(
+      saveServiceEnvironment(
+        project.id,
+        service.id,
+        "DEVELOPMENT",
+        {
+          revision: locked.revision,
+          rows: [
+            {
+              id: development.rows[0].id,
+              key: "PROFILE",
+              locked: false,
+              sensitive: false,
+            },
+          ],
+        },
+        database
+      ),
+      { code: "LOCKED_ROW" }
+    )
+    const unlocked = await setServiceEnvironmentLock(
+      project.id,
+      service.id,
+      "DEVELOPMENT",
+      secret.id,
+      false,
+      locked.revision,
+      database
+    )
+    const saved = await saveServiceEnvironment(
+      project.id,
+      service.id,
+      "DEVELOPMENT",
+      {
+        revision: unlocked.revision,
+        rows: [
+          {
+            id: development.rows[0].id,
+            key: "PROFILE",
+            locked: false,
+            sensitive: false,
+          },
+          { id: secret.id, key: "SECRET", locked: false, sensitive: true },
+        ],
+      },
+      database
+    )
+    assert.equal(saved.rows[0].id, development.rows[0].id)
+    assert.equal(
+      (
+        await listServiceEnvironment(
+          project.id,
+          service.id,
+          "DEVELOPMENT",
+          database
+        )
+      ).rows.length,
+      2
+    )
+    await database.service.delete({ where: { id: service.id } })
+    assert.equal(
+      await database.serviceEnvironmentVariable.count({
+        where: { serviceId: service.id },
+      }),
+      0
+    )
+  })
+})
+
 test("rejects duplicate normalized paths and invalid or blank project fields", async () => {
   await withProject(async (project) => {
     const alternate = project.rootPath.toLowerCase().replaceAll("\\", "/") + "/"
@@ -128,22 +325,39 @@ test("rejects duplicate normalized paths and invalid or blank project fields", a
 
 test("lists, retrieves, updates, and removes registrations through application persistence", async () => {
   await withProject(async (project) => {
-    assert.ok((await listProjects(database)).some(({ id }) => id === project.id))
+    assert.ok(
+      (await listProjects(database)).some(({ id }) => id === project.id)
+    )
     assert.equal((await getProject(project.id, database))?.id, project.id)
-    const updated = await updateProject(project.id, { name: "Application update", description: null }, database)
+    const updated = await updateProject(
+      project.id,
+      { name: "Application update", description: null },
+      database
+    )
     assert.equal(updated.name, "Application update")
     assert.equal(updated._count.services, 0)
     await removeProject(project.id, database)
     assert.equal(await getProject(project.id, database), null)
-    await assert.rejects(removeProject(project.id, database), { code: "PROJECT_NOT_FOUND" })
+    await assert.rejects(removeProject(project.id, database), {
+      code: "PROJECT_NOT_FOUND",
+    })
   })
 })
 
 test("protects root relocation and removal when services are configured", async () => {
   await withProject(async (project) => {
     await database.service.create({ data: serviceInput(project.id) })
-    await assert.rejects(updateProject(project.id, { rootPath: `C:\\Other\\${randomUUID()}` }, database), { code: "PROJECT_HAS_SERVICES" })
-    await assert.rejects(removeProject(project.id, database), { code: "PROJECT_HAS_SERVICES" })
+    await assert.rejects(
+      updateProject(
+        project.id,
+        { rootPath: `C:\\Other\\${randomUUID()}` },
+        database
+      ),
+      { code: "PROJECT_HAS_SERVICES" }
+    )
+    await assert.rejects(removeProject(project.id, database), {
+      code: "PROJECT_HAS_SERVICES",
+    })
   })
 })
 
@@ -151,16 +365,27 @@ test("protects concurrent registration with the database uniqueness constraint",
   const input = projectInput()
   const results = await Promise.allSettled([
     createProject(input, database),
-    createProject({ ...input, rootPath: input.rootPath.toUpperCase().replaceAll("\\", "/") }, database),
+    createProject(
+      {
+        ...input,
+        rootPath: input.rootPath.toUpperCase().replaceAll("\\", "/"),
+      },
+      database
+    ),
   ])
-  const created = results.filter((result): result is PromiseFulfilledResult<Project> => result.status === "fulfilled")
+  const created = results.filter(
+    (result): result is PromiseFulfilledResult<Project> =>
+      result.status === "fulfilled"
+  )
   try {
     assert.equal(created.length, 1)
     const rejected = results.find((result) => result.status === "rejected")
     assert.ok(rejected && rejected.status === "rejected")
     assert.equal(rejected.reason.code, "PROJECT_ALREADY_EXISTS")
   } finally {
-    await database.project.deleteMany({ where: { id: { in: created.map((result) => result.value.id) } } })
+    await database.project.deleteMany({
+      where: { id: { in: created.map((result) => result.value.id) } },
+    })
   }
 })
 
@@ -352,25 +577,52 @@ test("reuses the process-scoped Prisma client", async () => {
 test("manages project-scoped services through application persistence", async () => {
   await withProject(async (first) => {
     await withProject(async (second) => {
-      const created = await createService(first.id, {
-        name: "Web",
-        category: ServiceCategory.FRONTEND,
-        workingDirectory: first.rootPath,
-        executable: "npm",
-        arguments: ["run", "dev", "two words"],
-        configuredPort: 4000,
-        portStrategy: PortStrategy.COMMAND_ARGUMENT,
-        portEnvironmentVariable: null,
-        portArguments: ["--", "--port", "{{port}}"],
-      }, database)
-      assert.equal((await getService(first.id, created.id, database)).id, created.id)
-      assert.deepEqual((await listServices(first.id, database))[0]?.arguments, ["run", "dev", "two words"])
-      const updated = await updateService(first.id, created.id, { name: "Web updated", configuredPort: 4100 }, database)
+      const created = await createService(
+        first.id,
+        {
+          name: "Web",
+          category: ServiceCategory.FRONTEND,
+          workingDirectory: first.rootPath,
+          executable: "npm",
+          arguments: ["run", "dev", "two words"],
+          configuredPort: 4000,
+          portStrategy: PortStrategy.COMMAND_ARGUMENT,
+          portEnvironmentVariable: null,
+          portArguments: ["--", "--port", "{{port}}"],
+        },
+        database
+      )
+      assert.equal(
+        (await getService(first.id, created.id, database)).id,
+        created.id
+      )
+      assert.deepEqual((await listServices(first.id, database))[0]?.arguments, [
+        "run",
+        "dev",
+        "two words",
+      ])
+      const updated = await updateService(
+        first.id,
+        created.id,
+        { name: "Web updated", configuredPort: 4100 },
+        database
+      )
       assert.equal(updated.configuredPort, 4100)
-      await assert.rejects(getService(second.id, created.id, database), { code: "SERVICE_NOT_FOUND" })
-      await assert.rejects(createService(first.id, { ...created, id: undefined, name: "Web updated" }, database), { code: "SERVICE_ALREADY_EXISTS" })
+      await assert.rejects(getService(second.id, created.id, database), {
+        code: "SERVICE_NOT_FOUND",
+      })
+      await assert.rejects(
+        createService(
+          first.id,
+          { ...created, id: undefined, name: "Web updated" },
+          database
+        ),
+        { code: "SERVICE_ALREADY_EXISTS" }
+      )
       await removeService(first.id, created.id, database)
-      await assert.rejects(getService(first.id, created.id, database), { code: "SERVICE_NOT_FOUND" })
+      await assert.rejects(getService(first.id, created.id, database), {
+        code: "SERVICE_NOT_FOUND",
+      })
       assert.equal((await getProject(first.id, database))?._count.services, 0)
     })
   })

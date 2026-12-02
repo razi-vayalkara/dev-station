@@ -1,5 +1,9 @@
 # DevStation Architecture
 
+## Service environment profiles (PR-20)
+
+`ServiceEnvironmentVariable` rows store Development and Testing variables encrypted with a dedicated AES-256-GCM key. The authenticated fixed gateway and daemon expose profile listing, transactional revision-checked saves, explicit reveal, and lock/unlock operations. On launch, the daemon reads one committed profile snapshot, overlays it on a filtered inherited environment, and passes the result through the existing Windows Job Supervisor. Runtime snapshots record the actual launch profile. Changing the browser's project-scoped selection does not restart an execution; Restart reuses the recorded profile. Legacy expected-port columns remain internally for conflict preflight until a separate reviewed removal can preserve that intent. System port inspection is independent of service environment variables.
+
 ## Home workspace
 
 The root route redirects to `/projects`, which renders Home. `/projects/new` renders Home behind the shared create dialog; direct-link dismissal returns to `/projects`. The fixed primary rail uses Home for the Projects module and stays active on individual project routes. The contextual sidebar owns full collection navigation, while Home's explicit Open Project selector queries the same `projectKeys.all` cache. Home does not maintain a second registry.
@@ -34,7 +38,7 @@ Project create and edit presentation is owned once by a shell-scoped `ProjectMan
 
 The provider recognizes `/projects/new` as a compatibility presentation: that route renders Home and opens the same shared create dialog. Dismissal replaces the legacy URL with `/projects`; successful creation navigates to the new detail route. The application retains no standalone registration form.
 
-Project forms report dirty and pending state to the dialog. Outside pointer dismissal is suppressed, pending submission blocks dismissal and duplicates, and dirty Escape/Cancel/close requests require discard confirmation. Nested directory selection retains its independent Radix focus scope and Browse focus restoration. Existing service configuration dialogs, destructive confirmations, inline quick-port editing, Settings controls, and lifecycle controls keep their established ownership.
+Project forms report dirty and pending state to the dialog. Outside pointer dismissal is suppressed, pending submission blocks dismissal and duplicates, and dirty Escape/Cancel/close requests require discard confirmation. Nested directory selection retains its independent Radix focus scope and Browse focus restoration. Existing service configuration dialogs, the shared service environment dialog, destructive confirmations, Settings controls, and lifecycle controls keep their established ownership.
 
 This provider is presentation-only. It adds no durable frontend registry and does not own project, service, terminal, or process state. Cache invalidation continues through `projectKeys`; PostgreSQL, daemon, native folder selection, runtime locks, WebSocket, and SSE responsibilities are unchanged.
 

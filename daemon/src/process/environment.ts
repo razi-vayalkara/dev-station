@@ -14,12 +14,18 @@ function environmentKey(value: string, platform: NodeJS.Platform): string {
 export function createChildEnvironment(
   source: NodeJS.ProcessEnv,
   port?: { name: string; value: number },
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  overrides: Record<string, string> = {}
 ): NodeJS.ProcessEnv {
   const result: Record<string, string | undefined> = {}
   for (const [name, value] of Object.entries(source)) {
     const key = environmentKey(name, platform)
-    if (SECRET_NAMES.has(key) || key.startsWith("DEVSTATION_SECRET_") || key.startsWith("DEVSTATION_INTERNAL_")) continue
+    if (
+      SECRET_NAMES.has(key) ||
+      key.startsWith("DEVSTATION_") ||
+      key.startsWith("DAEMON_")
+    )
+      continue
     result[name] = value
   }
   if (port) {
@@ -29,5 +35,15 @@ export function createChildEnvironment(
     }
     result[port.name] = String(port.value)
   }
+  for (const [name, value] of Object.entries(overrides)) {
+    const wanted = environmentKey(name, platform)
+    if (isProtectedEnvironmentKey(name) || SECRET_NAMES.has(wanted)) continue
+    for (const inherited of Object.keys(result)) {
+      if (environmentKey(inherited, platform) === wanted)
+        delete result[inherited]
+    }
+    result[name] = value
+  }
   return result as NodeJS.ProcessEnv
 }
+import { isProtectedEnvironmentKey } from "../../../lib/contracts/service-environments.ts"

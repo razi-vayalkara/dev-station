@@ -34,6 +34,15 @@ import {
   activeStatuses,
 } from "./service-controls"
 import { ServiceFormDialog } from "./service-form"
+import { useExecutionEnvironment } from "@/lib/services/execution-environment-preference"
+import type { ServiceEnvironment } from "@/lib/contracts/service-environments"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 
 const category: Record<ServiceCategory, { label: string; icon: typeof Code2 }> =
   {
@@ -50,12 +59,14 @@ function ServiceRow({
   service,
   runtime,
   disconnected,
+  launchEnvironment,
 }: {
   projectName: string
   projectRoot: string
   service: ServiceSummary
   runtime?: ServiceRuntime
   disconnected: boolean
+  launchEnvironment: ServiceEnvironment
 }) {
   const presentation = category[service.category]
   const Icon = presentation.icon
@@ -80,20 +91,25 @@ function ServiceRow({
           </h3>
           <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
             <span>{presentation.label}</span>
-            {service.configuredPort !== null && (
-              <span className="font-mono">Port {service.configuredPort}</span>
-            )}
           </p>
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <ServiceStatus runtime={runtime} disconnected={disconnected} />
+        {runtime?.status === "RUNNING" && runtime.launchEnvironment && (
+          <span className="text-xs text-muted-foreground">
+            {runtime.launchEnvironment === "TESTING"
+              ? "Testing"
+              : "Development"}
+          </span>
+        )}
         <ServiceControls
           projectName={projectName}
           projectRoot={projectRoot}
           service={service}
           runtime={runtime}
           disconnected={disconnected}
+          launchEnvironment={launchEnvironment}
         />
       </div>
       {runtime?.lastError && (
@@ -116,6 +132,8 @@ export function ServicesSection({
 }) {
   const [creating, setCreating] = useState(false)
   const [operationError, setOperationError] = useState("")
+  const [launchEnvironment, setLaunchEnvironment] =
+    useExecutionEnvironment(projectId)
   const client = useQueryClient()
   const query = useQuery({
     queryKey: serviceKeys.all(projectId),
@@ -138,7 +156,7 @@ export function ServicesSection({
   })
   const projectMutation = useMutation({
     mutationFn: (operation: "start" | "stop") =>
-      operateProject(projectId, operation),
+      operateProject(projectId, operation, launchEnvironment),
     retry: false,
     onSuccess: (result) => {
       const names = new Map(
@@ -184,6 +202,20 @@ export function ServicesSection({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Select
+            value={launchEnvironment}
+            onValueChange={(value) =>
+              setLaunchEnvironment(value as ServiceEnvironment)
+            }
+          >
+            <SelectTrigger aria-label="Execution environment">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="DEVELOPMENT">Development</SelectItem>
+              <SelectItem value="TESTING">Testing</SelectItem>
+            </SelectContent>
+          </Select>
           <Button
             type="button"
             variant="outline"
@@ -253,7 +285,7 @@ export function ServicesSection({
           <p className="text-sm font-medium">No services configured</p>
           <p className="text-sm text-muted-foreground">
             Add a structured executable, arguments, working directory, and
-            optional expected port.
+            service environment variables.
           </p>
         </div>
       )}
@@ -267,6 +299,7 @@ export function ServicesSection({
               service={service}
               runtime={runtimes.get(service.id)}
               disconnected={runtimeQuery.isError}
+              launchEnvironment={launchEnvironment}
             />
           ))}
         </div>

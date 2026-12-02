@@ -24,6 +24,11 @@ enum PortStrategy {
   MONITOR_ONLY
 }
 
+enum ServiceEnvironment {
+  DEVELOPMENT
+  TESTING
+}
+
 model Project {
   id                 String    @id @default(uuid()) @db.Uuid
   name               String    @db.VarChar(120)
@@ -47,10 +52,31 @@ model Service {
   portStrategy            PortStrategy    @default(MONITOR_ONLY)
   portEnvironmentVariable String?         @db.VarChar(120)
   portArguments           String[]        @default([])
+  developmentRevision     Int             @default(0)
+  testingRevision         Int             @default(0)
+  environmentVariables    ServiceEnvironmentVariable[]
   createdAt               DateTime        @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime        @updatedAt @db.Timestamptz(3)
   project                 Project         @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@unique([projectId, name])
   @@index([projectId, category])
+}
+
+model ServiceEnvironmentVariable {
+  id             String             @id @default(uuid()) @db.Uuid
+  serviceId      String             @db.Uuid
+  environment    ServiceEnvironment
+  key            String             @db.VarChar(120)
+  normalizedKey  String             @db.VarChar(120)
+  encryptedValue String             @db.VarChar(12000)
+  locked         Boolean            @default(false)
+  sensitive      Boolean            @default(false)
+  position       Int
+  createdAt      DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime           @updatedAt @db.Timestamptz(3)
+  service        Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([serviceId, environment, normalizedKey])
+  @@index([serviceId, environment, position])
 }

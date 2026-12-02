@@ -1,5 +1,9 @@
 # DevStation Development Workflow
 
+## Service environment setup
+
+After deploying the reviewed Prisma migration to both databases, run `npx.cmd tsx scripts/provision-environment-key.ts` to add a dedicated encryption key to ignored `.env`. The script refuses key generation if encrypted rows already exist. Back up the key securely. Run `npx.cmd tsx scripts/audit-service-port-config.ts development` and `... test` before `npx.cmd tsx scripts/migrate-service-port-config.ts development` and `... test`; these scripts report counts and blockers without printing values. Never reset databases to apply this change.
+
 Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
 
 ## Runtime-hardening verification

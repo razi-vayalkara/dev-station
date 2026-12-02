@@ -1,5 +1,9 @@
 # DevStation Product Specification
 
+## Service environment profiles (PR-20)
+
+Every registered service supports separate Development and Testing variables. The compact service action and details page open one shared Environment Variables dialog with editable key/value rows, persistent locks, secret masking, explicit reveal/copy, validation, and saved PostgreSQL storage. The project header selects the profile for future Start and Start All actions, defaulting to Development. Restart preserves the running execution's profile and reloads its saved values. Changes to saved variables apply on the next start or restart. Dedicated configured-port editing is removed from the service interface; the Ports page still reports observed TCP/UDP sockets and protects Kill Port operations. A variable named `PORT` expresses application configuration, not proof that a socket is listening.
+
 ## Product summary
 
 DevStation is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
@@ -31,9 +35,9 @@ A project is a registered local directory with user-managed metadata and one or 
 
 ### Service
 
-A service is a runnable process configuration belonging to a project. Built-in roles are `frontend` and `backend`; users may add any number of `custom` services. A service has at least a name, role, working directory relative to the project, startup command, optional port, environment configuration references, and lifecycle state.
+A service is a runnable process configuration belonging to a project. Built-in roles are `frontend` and `backend`; users may add any number of `custom` services. A service has a name, role, working directory, executable with ordered arguments, Development and Testing environment profiles, and lifecycle state. Legacy registrations may retain an internal expected port for collision preflight.
 
-Service controls include start, stop, and restart. Commands and ports are editable while stopped. If edits are allowed while running, the UI must clearly state that they take effect on the next restart.
+Service controls include start, stop, and restart. Command edits and environment saves are allowed while running and take effect on the next start or restart.
 
 ### Process
 
@@ -41,7 +45,7 @@ The independent Node.js daemon owns spawned process lifecycles. The web applicat
 
 ### Port
 
-Ports may be configured for services or discovered from the machine. Before a service starts, DevStation checks whether its configured port is occupied and returns actionable conflict details. Port ownership can be incomplete because of permissions, short-lived processes, or operating-system limitations; unknown ownership must be represented honestly.
+Ports are discovered from the machine. Existing registrations with an internal expected port retain a preflight collision check before launch; new service forms do not configure one. A value such as `PORT` in an environment profile is application input, not evidence of an observed listener. Port ownership can be incomplete because of permissions, short-lived processes, or operating-system limitations; unknown ownership must be represented honestly.
 
 ### Terminal session
 
@@ -61,13 +65,13 @@ The user opens the shared Create Project dialog from Home or contextual navigati
 
 Project detail, Ports, and Settings pages use the full padded main workspace width. Service configurations appear as flat, multi-line rows with a subtle separator between adjacent services, retaining their information and controls. Home retains its centered welcome composition, and dialogs and form controls retain sensible width limits.
 
-The default Services list is a compact control center with name, category, configured port, runtime status, and accessible icon actions. Start All and Stop All remain in the section header. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where complete configuration and available runtime diagnostics, quick port editing, lifecycle actions, logs, and removal controls remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
+The default Services list is a compact control center with name, category, runtime status, running profile, and accessible icon actions. The section header contains the project-scoped execution-environment selector, Start All, and Stop All. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where configuration, runtime diagnostics, environment management, lifecycle actions, logs, and removal remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
 
-Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
+Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
 
 ### Service configuration and control
 
-Users can add frontend, backend, and custom services; edit names, commands, working directories, and ports; and start, stop, or restart services. Starting performs validation and a port-conflict preflight. Control feedback is optimistic only where reconciliation with daemon events is reliable; otherwise the UI shows a pending state until the daemon acknowledges a lifecycle transition.
+Users can add frontend, backend, and custom services; edit names, commands, working directories, and environment variables; and start, stop, or restart services. Starting validates the stored configuration and performs port-conflict preflight when an internal expected port exists. Control feedback is optimistic only where reconciliation with daemon events is reliable; otherwise the UI shows a pending state until the daemon acknowledges a lifecycle transition.
 
 ### Port management
 
