@@ -18,7 +18,7 @@ Every registered service supports separate Development and Testing variables. Th
 
 DevStation is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
 
-The default landing page is Home at `/projects`. It provides compact Open Project, Create Project, and Add Existing Project actions and up to five recently opened projects. The contextual Projects sidebar remains the complete registered-project navigation. A first-time user can select an existing local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
+The default landing page is Home at `/projects`. It provides compact Create Project and Add Existing Project actions and up to five recently opened projects. The contextual Projects sidebar remains the complete registered-project navigation. A first-time user can select an existing local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
 
 ## Goals
 
@@ -65,7 +65,7 @@ A terminal session is an interactive PowerShell process with an independent work
 
 ### Home and project navigation
 
-The `/` route redirects to Home at `/projects`. Home presents Open Project, Create Project, Add Existing Project, and up to five recently opened projects. The contextual Projects sidebar provides the complete registered-project list, search, runtime indicators, and project actions. The Open Project selector exposes the same authoritative collection on demand. Loading, empty, error, and daemon-disconnected states remain intentional presentations.
+The `/` route redirects to Home at `/projects`. Home presents Create Project, Add Existing Project, and up to five recently opened projects. The contextual Projects sidebar provides the complete registered-project list, search, runtime indicators, and project actions. Its Create Project and Add Project actions use the shared registration dialog, and Add Project starts at the directory field. Loading, empty, error, and daemon-disconnected states remain intentional presentations.
 
 ### Project registration
 
@@ -73,7 +73,7 @@ The user opens the shared Create Project dialog from Home or contextual navigati
 
 ### Project management
 
-Project detail, Ports, and Settings pages use the full padded main workspace width. The Services container encloses the header, actions, and flat service rows, with a separator below the header and between adjacent services. Home retains its centered welcome composition, and dialogs and form controls retain sensible width limits.
+Project detail, Ports, and Settings pages use the full padded main workspace width. The Services container encloses the header, actions, and flat service rows, with a separator below the header and between adjacent services. Home centers the full welcome group in the space above the bottom workspace, with main-region scrolling when height is limited. Dialogs and form controls retain their width limits.
 
 The default Services list is a compact control center with name, category, runtime status, running profile, and accessible icon actions. The section header contains the project-scoped execution-environment selector, Start All, and Stop All. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where configuration, runtime diagnostics, environment management, lifecycle actions, logs, and removal remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
 
@@ -98,7 +98,7 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 ## Global application structure
 
 - A 56 px primary navigation rail for Projects, Ports, theme, and Settings; a fixed 256 px contextual Projects sidebar on desktop, with a semantic right border, a persisted collapse preference, and no width resize control.
-- The contextual sidebar contains registered projects, Add Project, search, and existing project actions. Below 1024 px it opens as a temporary drawer.
+- The contextual sidebar contains search, Create Project, Add Project, registered projects, and project context actions. Below 1024 px it opens as a temporary drawer.
 - The workspace header exposes Kill Port. The full-width status bar exposes the integrated Terminal workspace toggle.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
 - Project selection follows the route; the contextual project list, Home selector, and recent-history reconciliation share the same project query cache.

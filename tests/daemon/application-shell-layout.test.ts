@@ -100,7 +100,7 @@ test("management routes fill the padded workspace while Home and dialogs keep de
     ]
   )
   assert.match(scrollArea, /px-4 py-6 sm:px-6 sm:py-8/)
-  assert.match(home, /mx-auto w-full max-w-2xl/)
+  assert.match(home, /mx-auto my-auto w-full max-w-2xl/)
   assert.match(managementDialog, /sm:max-w-xl/)
   assert.match(serviceDialog, /sm:max-w-2xl/)
 })

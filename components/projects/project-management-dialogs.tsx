@@ -41,7 +41,12 @@ import {
 } from "@/lib/projects/browser-client"
 
 type DialogTarget =
-  | { kind: "create"; instance: number; focusDirectory?: boolean }
+  | {
+      kind: "create"
+      instance: number
+      focusDirectory?: boolean
+      restoreFocus?: () => void
+    }
   | {
       kind: "edit"
       projectId: string
@@ -51,8 +56,8 @@ type DialogTarget =
   | null
 
 type ProjectManagementDialogs = {
-  openCreateProject(): void
-  openAddExistingProject(): void
+  openCreateProject(restoreFocus?: () => void): void
+  openAddExistingProject(restoreFocus?: () => void): void
   openEditProject(projectId: string, restoreFocus?: () => void): void
 }
 
@@ -90,21 +95,29 @@ export function ProjectManagementDialogProvider({
     setConfirmDiscard(false)
   }, [])
 
-  const openCreateProject = useCallback(() => {
-    resetLifecycle()
-    nextInstance.current += 1
-    setTarget({ kind: "create", instance: nextInstance.current })
-  }, [resetLifecycle])
+  const openRegistration = useCallback(
+    (focusDirectory: boolean, restoreFocus?: () => void) => {
+      resetLifecycle()
+      nextInstance.current += 1
+      setTarget({
+        kind: "create",
+        instance: nextInstance.current,
+        focusDirectory,
+        restoreFocus,
+      })
+    },
+    [resetLifecycle]
+  )
 
-  const openAddExistingProject = useCallback(() => {
-    resetLifecycle()
-    nextInstance.current += 1
-    setTarget({
-      kind: "create",
-      instance: nextInstance.current,
-      focusDirectory: true,
-    })
-  }, [resetLifecycle])
+  const openCreateProject = useCallback(
+    (restoreFocus?: () => void) => openRegistration(false, restoreFocus),
+    [openRegistration]
+  )
+
+  const openAddExistingProject = useCallback(
+    (restoreFocus?: () => void) => openRegistration(true, restoreFocus),
+    [openRegistration]
+  )
 
   const openEditProject = useCallback(
     (projectId: string, restoreFocus?: () => void) => {
@@ -251,7 +264,7 @@ function ProjectManagementDialog({
           className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl"
           onPointerDownOutside={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
-            if (target.kind === "edit" && target.restoreFocus) {
+            if (target.restoreFocus) {
               event.preventDefault()
               target.restoreFocus()
             }

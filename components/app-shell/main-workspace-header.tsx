@@ -4,8 +4,17 @@ import { PanelLeftOpen } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { usePathname } from "next/navigation"
 import Link from "next/link"
+import type { Ref } from "react"
 
 import { KillPortDialog } from "@/components/ports/kill-port-dialog"
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb"
 import { Button } from "@/components/ui/button"
 import {
   Tooltip,
@@ -21,9 +30,11 @@ import { fetchProjects, projectKeys } from "@/lib/projects/browser-client"
 import { fetchService, serviceKeys } from "@/lib/services/browser-client"
 
 export function MainWorkspaceHeader({
+  projectsNavigationButton,
   sidebarCollapsed,
   onOpenProjects,
 }: {
+  projectsNavigationButton: Ref<HTMLButtonElement>
   sidebarCollapsed: boolean
   onOpenProjects(): void
 }) {
@@ -67,6 +78,7 @@ export function MainWorkspaceHeader({
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
+              ref={projectsNavigationButton}
               type="button"
               size="icon-sm"
               variant="ghost"
@@ -80,32 +92,33 @@ export function MainWorkspaceHeader({
           <TooltipContent sideOffset={6}>Projects navigation</TooltipContent>
         </Tooltip>
       )}
-      <div className="min-w-0">
-        {serviceId && projectId ? (
-          <div className="flex min-w-0 items-center gap-1 text-sm">
-            <span className="text-muted-foreground">Projects /</span>
-            <Link
-              className="truncate text-muted-foreground hover:underline"
-              href={`/projects/${projectId}`}
-            >
-              {projectName ?? "Project"}
-            </Link>
-            <span className="text-muted-foreground">/</span>
-            <h1 className="truncate font-semibold">
-              {service.data?.name ?? "Service"}
+      <Breadcrumb className="min-w-0">
+        <BreadcrumbList className="flex-nowrap gap-1 text-sm font-normal">
+          {projectId && (
+            <>
+              <BreadcrumbItem className="shrink-0">Projects</BreadcrumbItem>
+              <BreadcrumbSeparator>/</BreadcrumbSeparator>
+            </>
+          )}
+          {serviceId && projectId && (
+            <>
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbLink asChild className="truncate hover:underline">
+                  <Link href={`/projects/${projectId}`}>{title}</Link>
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+              <BreadcrumbSeparator>/</BreadcrumbSeparator>
+            </>
+          )}
+          <BreadcrumbItem className="min-w-0">
+            <h1 className="min-w-0">
+              <BreadcrumbPage className="block truncate">
+                {serviceId ? (service.data?.name ?? "Service") : title}
+              </BreadcrumbPage>
             </h1>
-          </div>
-        ) : (
-          <>
-            {projectId && (
-              <span className="mr-1 text-xs text-muted-foreground">
-                Projects /
-              </span>
-            )}
-            <h1 className="inline truncate text-sm font-semibold">{title}</h1>
-          </>
-        )}
-      </div>
+          </BreadcrumbItem>
+        </BreadcrumbList>
+      </Breadcrumb>
       <div className="ml-auto shrink-0">
         <KillPortDialog />
       </div>
