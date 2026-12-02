@@ -4,7 +4,7 @@
 
 DevStation is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
 
-The default landing page is the projects listing. A first-time user can select a local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
+The default landing page is Home at `/projects`. It provides compact Open Project, Create Project, and Add Existing Project actions and up to five recently opened projects. The contextual Projects sidebar remains the complete registered-project navigation. A first-time user can select an existing local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
 
 ## Goals
 
@@ -49,17 +49,17 @@ A terminal session is an interactive PowerShell process with an independent work
 
 ## Primary experiences
 
-### Projects listing
+### Home and project navigation
 
-The `/` route is the default projects page. It shows registered projects, directory availability, service summary, active process count, and relevant status. It provides search/filtering when scale requires it and a prominent registration action. Empty, loading, error, and daemon-disconnected states are designed states rather than incidental messages.
+The `/` route redirects to Home at `/projects`. Home presents Open Project, Create Project, Add Existing Project, and up to five recently opened projects. The contextual Projects sidebar provides the complete registered-project list, search, runtime indicators, and project actions. The Open Project selector exposes the same authoritative collection on demand. Loading, empty, error, and daemon-disconnected states remain intentional presentations.
 
 ### Project registration
 
-The user opens the shared Create Project dialog from the Projects overview, empty state, or contextual navigation, invokes a local directory picker, reviews the canonical path and proposed project name, and confirms registration without leaving the current workspace. Browser sandboxing cannot provide an unrestricted native filesystem path by itself, so directory selection is brokered by the trusted local daemon. Registration validates accessibility and duplicate canonical paths. No startup command is executed during registration. Direct `/projects/new` links show the Projects overview with this same dialog open.
+The user opens the shared Create Project dialog from Home or contextual navigation, invokes a local directory picker, reviews the canonical path and proposed project name, and confirms registration without leaving the current workspace. Add Existing Project focuses the same form's directory field because both actions register an existing directory. Browser sandboxing cannot provide an unrestricted native filesystem path by itself, so directory selection is brokered by the trusted local daemon. Registration validates accessibility and duplicate canonical paths. No startup command is executed during registration. Direct `/projects/new` links show Home with this same dialog open.
 
 ### Project management
 
-Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the overview or contextual sidebar without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
+Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
 
 ### Service configuration and control
 
@@ -83,7 +83,7 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 - The contextual sidebar contains registered projects, Add Project, search, and existing project actions. Below 1024 px it opens as a temporary drawer.
 - The workspace header exposes Kill Port. The full-width status bar exposes the integrated Terminal workspace toggle.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
-- Project selection follows the route; the contextual project list shares the Projects overview query cache.
+- Project selection follows the route; the contextual project list, Home selector, and recent-history reconciliation share the same project query cache.
 - Dark mode uses the existing sidebar surface token as the application base background while retaining distinct cards, controls, and state surfaces. Light mode retains its established background.
 - Settings distinguish editable browser presentation preferences from read-only runtime diagnostics and environment-managed endpoint configuration. Presentation values apply without restart; daemon/web/database changes remain deployment configuration and require an appropriate runtime restart.
 

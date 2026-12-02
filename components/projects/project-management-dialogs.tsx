@@ -41,12 +41,13 @@ import {
 } from "@/lib/projects/browser-client"
 
 type DialogTarget =
-  | { kind: "create"; instance: number }
+  | { kind: "create"; instance: number; focusDirectory?: boolean }
   | { kind: "edit"; projectId: string; instance: number }
   | null
 
 type ProjectManagementDialogs = {
   openCreateProject(): void
+  openAddExistingProject(): void
   openEditProject(projectId: string): void
 }
 
@@ -88,6 +89,16 @@ export function ProjectManagementDialogProvider({
     resetLifecycle()
     nextInstance.current += 1
     setTarget({ kind: "create", instance: nextInstance.current })
+  }, [resetLifecycle])
+
+  const openAddExistingProject = useCallback(() => {
+    resetLifecycle()
+    nextInstance.current += 1
+    setTarget({
+      kind: "create",
+      instance: nextInstance.current,
+      focusDirectory: true,
+    })
   }, [resetLifecycle])
 
   const openEditProject = useCallback(
@@ -148,8 +159,8 @@ export function ProjectManagementDialogProvider({
   }, [resetLifecycle])
 
   const contextValue = useMemo(
-    () => ({ openCreateProject, openEditProject }),
-    [openCreateProject, openEditProject]
+    () => ({ openCreateProject, openAddExistingProject, openEditProject }),
+    [openCreateProject, openAddExistingProject, openEditProject]
   )
 
   return (
@@ -262,6 +273,7 @@ function ProjectManagementDialog({
           {creating ? (
             <ProjectForm
               key={`create:${target.instance}`}
+              focusDirectory={target.focusDirectory}
               onCancel={onRequestClose}
               onComplete={onCreateComplete}
               onDirtyChange={onDirtyChange}

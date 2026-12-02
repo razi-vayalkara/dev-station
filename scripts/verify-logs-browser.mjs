@@ -1618,11 +1618,47 @@ try {
             .attached === true,
         "terminal viewer reattached after modal"
       )
+      await delay(250)
       await typeCommand(`Write-Output 'MODAL_${kind.toUpperCase()}_CONTINUITY'`)
       await see(`MODAL_${kind.toUpperCase()}_CONTINUITY`, ".xterm-rows")
       if (logsActive) await press("Service Logs", "[data-bottom-workspace]")
     }
     await verifyProjectModalContinuity("create")
+    const homeContinuityHeight = await evaluate(
+      "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+    )
+    const homeContinuityInstance = (
+      await api(`/api/terminals/${projectTerminal.id}`)
+    ).body.data.instanceId
+    await click(control("Home", "[data-primary-navigation-rail]"), "Home rail")
+    await see("Your local development workspace.", "main")
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-projects-contextual-sidebar] [aria-current=page]') === null"
+      ),
+      true
+    )
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      homeContinuityInstance
+    )
+    assert.ok(
+      Math.abs(
+        (await evaluate(
+          "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+        )) - homeContinuityHeight
+      ) <= 1
+    )
+    await typeCommand("Write-Output 'HOME_ROUTE_CONTINUITY'")
+    await see("HOME_ROUTE_CONTINUITY", ".xterm-rows")
+    await click(
+      `document.querySelector('[data-projects-contextual-sidebar] a[href="/projects/${projectId}"]')`,
+      "project sidebar navigation"
+    )
+    await waitFor(
+      () => evaluate(`location.pathname === "/projects/${projectId}"`),
+      "project route restored"
+    )
     await press("Start", primaryServiceScope)
     await see("Running", primaryServiceScope)
     await press("View Logs", primaryServiceScope)

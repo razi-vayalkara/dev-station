@@ -1,5 +1,9 @@
 # DevStation Design System
 
+## Home welcome presentation
+
+The Home route uses a centered, left-aligned text column within the independently scrolling main workspace. Its DevStation introduction, Start links, and Recent rows use semantic foreground and muted colors, compact Lucide icons, and visible focus rings. The Start controls are real buttons with lightweight text-action styling. Recent links show the current project name and a truncated monospace root path. The rail begins with a House icon labeled Home; DevStation branding remains in the contextual sidebar. Home adds no dashboard cards, decorative illustration, or second project listing.
+
 ## Application shell
 
 Use the shared application shell for every product route. It fills the dynamic viewport without document scrolling: navigation remains above the scrollable main region and the status bar remains below it. Page components should use the height supplied by the shell and must not add viewport-height calculations or fixed offsets. Nested flex layouts that own internal scrolling need `min-h-0`; intentional terminal, log, picker, and long-dialog scroll regions remain local to those components.

@@ -403,17 +403,17 @@ try {
   await waitFor(
     () =>
       evaluate(
-        `(() => { const button=[...document.querySelectorAll('main button')].find(el=>el.textContent.trim()==='Add Project'&&el.getClientRects().length);return !!button&&Object.keys(button).some(key=>key.startsWith('__reactProps$')&&typeof button[key].onClick==='function') })()`
+        `(() => { const button=[...document.querySelectorAll('main button')].find(el=>el.textContent.trim()==='Create Project...'&&el.getClientRects().length);return !!button&&Object.keys(button).some(key=>key.startsWith('__reactProps$')&&typeof button[key].onClick==='function') })()`
       ),
-    "hydrated overview Add Project action"
+    "hydrated Home Create Project action"
   )
-  await activateButton("Add Project")
+  await activateButton("Create Project...")
   overlays.push({
     label: "create project dialog",
     ...(await verifyOverlay("create project dialog", "dialog")),
   })
   assert.equal(await evaluate("location.pathname"), "/projects")
-  await activateButton("Add Project")
+  await activateButton("Create Project...")
   await fillInput("#project-name", "Unsaved modal fixture")
   await waitFor(
     () =>
@@ -447,6 +447,23 @@ try {
     "discard closure"
   )
 
+  await activateButton("Add Existing Project...")
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[data-project-management-dialog]')?.contains(document.activeElement)"
+      ),
+    "existing project dialog focus"
+  )
+  assert.equal(await evaluate("document.activeElement?.id"), "project-path")
+  await activateButton("Cancel")
+  await waitFor(
+    () =>
+      evaluate("!document.querySelector('[data-project-management-dialog]')"),
+    "existing project dialog closure"
+  )
+  assert.equal(await evaluate("location.pathname"), "/projects")
+
   await navigate("/projects/new")
   await waitFor(
     () =>
@@ -455,7 +472,7 @@ try {
   )
   assert.ok(
     await evaluate(
-      "document.querySelector('main')?.innerText.includes('Manage local development projects')"
+      "document.querySelector('main')?.innerText.includes('Your local development workspace.')"
     )
   )
   await activateButton("Browse")

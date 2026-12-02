@@ -45,7 +45,7 @@ export function MainWorkspaceHeader({
         : projectId
           ? (projectName ?? "Project")
           : activeModule === "projects"
-            ? "Projects"
+            ? "Home"
             : "DevStation"
 
   return (
