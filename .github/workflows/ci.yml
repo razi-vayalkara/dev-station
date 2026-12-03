@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main, release]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-push-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Windows verification
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Check Windows toolchain
+        run: |
+          $os = [Environment]::OSVersion.Version
+          if ((node -p 'process.arch') -ne 'x64' -or $os.Build -lt 17763) {
+            throw 'Verification requires x64 Node.js and Windows with ConPTY support.'
+          }
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          foreach ($tool in $compiler, $powershell) {
+            if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Missing tool $tool" }
+            Write-Host "$tool $((Get-Item -LiteralPath $tool).VersionInfo.FileVersion)"
+          }
+          Write-Host "Windows $os, runner image $env:ImageVersion, PowerShell $($PSVersionTable.PSVersion)"
+          node --version
+          npm.cmd --version
+
+      - name: Install locked dependencies
+        timeout-minutes: 15
+        run: npm.cmd ci
+
+      - name: Start isolated PostgreSQL
+        timeout-minutes: 3
+        run: node scripts/ci-postgresql.mjs start
+
+      - name: Validate Prisma and generate the client
+        run: |
+          npm.cmd run db:validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:generate
+
+      - name: Apply and check isolated database migrations
+        run: |
+          npm.cmd run db:migrate:deploy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:migrate:status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:test:migrate:deploy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:test:migrate:status
+
+      - name: Typecheck and lint
+        run: |
+          npm.cmd run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run daemon:typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run lint
+
+      - name: Persistence unit tests
+        run: npm.cmd run test:persistence
+
+      - name: Daemon and native Windows tests
+        timeout-minutes: 10
+        run: npm.cmd run test:daemon
+
+      - name: PostgreSQL integration tests
+        run: npm.cmd run test:persistence:integration
+
+      - name: Build frontend for production
+        timeout-minutes: 15
+        run: npm.cmd run build
+
+      - name: Build daemon and native helpers for production
+        run: |
+          npm.cmd run daemon:build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($helper in 'JobSupervisor', 'PortManager', 'TerminalSupervisor', 'FolderPicker') {
+            if (-not (Test-Path -LiteralPath "dist/daemon/windows/DevStation.$helper.exe" -PathType Leaf)) {
+              throw "Build did not produce the $helper executable."
+            }
+          }
+
+      - name: Verify production TCP and streaming
+        timeout-minutes: 5
+        run: npm.cmd run logs:verify:tcp
+
+      - name: Verify terminal deletion in headless Edge
+        timeout-minutes: 5
+        run: |
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          if (-not (Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
+          Write-Host "Microsoft Edge $((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
+          $env:DEVSTATION_BROWSER = $edge
+          npm.cmd run logs:verify:browser -- --terminal-delete
+
+      - name: Stop isolated PostgreSQL
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: |
+          if ($env:CI_POSTGRES_DIR) {
+            node scripts/ci-postgresql.mjs stop
+          }

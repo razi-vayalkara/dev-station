@@ -3,7 +3,9 @@ import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { once } from "node:events"
 import { spawn } from "node:child_process"
-import { homedir } from "node:os"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { TerminalManager } from "../../daemon/src/terminals/manager.ts"
 import { NativeTerminal } from "../../daemon/src/terminals/native.ts"
@@ -11,57 +13,182 @@ import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
 
 test(
-  "slow native input consumer keeps pending input bounded and termination responsive",
+  "paused native output bounds pending input and recovers on the same terminal",
   { skip: process.platform !== "win32", timeout: 20_000 },
   async () => {
+    const fixture = await mkdtemp(
+      join(tmpdir(), "devstation-terminal-pressure-")
+    )
+    const program = join(fixture, "producer.cjs")
+    const start = join(fixture, "start")
+    const done = join(fixture, "done")
     const manager = new TerminalManager()
+    let native: NativeTerminal | undefined
+    let closed: Promise<unknown[]> | undefined
+
+    async function waitFor(check: () => boolean, message: string) {
+      const deadline = performance.now() + 5_000
+      while (!check() && performance.now() < deadline) await delay(10)
+      assert.ok(check(), message)
+    }
+
     try {
-      const slow = await manager.create({ name: "Slow input fixture" })
+      await writeFile(
+        program,
+        `
+        const fs = require("node:fs")
+        const [start, done] = process.argv.slice(2)
+        process.stdin.setRawMode(true)
+        process.stdin.resume()
+        console.log("PRODUCER_READY")
+        const gate = setInterval(() => {
+          if (!fs.existsSync(start)) return
+          clearInterval(gate)
+          let remaining = 512
+          const chunk = "x".repeat(8190) + "\\r\\n"
+          function write(error) {
+            if (error) throw error
+            if (remaining-- > 0) process.stdout.write(chunk, write)
+            else {
+              fs.writeFileSync(done, "")
+              console.log("PRODUCER_DONE")
+            }
+          }
+          write()
+        }, 10)
+      `
+      )
+      native = new NativeTerminal({
+        executable: process.execPath,
+        arguments: [program, start, done],
+        cwd: fixture,
+        columns: 80,
+        rows: 24,
+        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
+      })
+      closed = once(native, "exit")
+      const output = native.process.stdout!
+      let slowTail = ""
+      let accepted = 0
+      native.on("data", (data: Buffer) => {
+        slowTail = (slowTail + data.toString("utf8")).slice(-256)
+      })
+      native.on("inputAccepted", (bytes: number) => {
+        accepted += bytes
+      })
+      await waitFor(
+        () => slowTail.includes("PRODUCER_READY"),
+        "native producer did not start"
+      )
+
       const healthy = await manager.create({ name: "Healthy input fixture" })
-      const slowAttachment = manager.attach(slow.id).attachmentId
       const healthyAttachment = manager.attach(healthy.id).attachmentId
-      let slowOutput = "", healthyOutput = ""
+      let healthyTail = ""
       manager.on("output", (id: string, _sequence: number, data: Buffer) => {
-        if (id === slow.id) slowOutput = (slowOutput + data.toString()).slice(-4096)
-        if (id === healthy.id) healthyOutput = (healthyOutput + data.toString()).slice(-4096)
+        if (id === healthy.id)
+          healthyTail = (healthyTail + data.toString("utf8")).slice(-256)
       })
-      const executable = process.execPath.replaceAll("'", "''")
-      manager.input(slow.id, slowAttachment, Buffer.from(`& '${executable}' -e "console.log('SLOW_INPUT_READY');setInterval(()=>{},1000)"\r`))
-      for (let index = 0; index < 100 && !slowOutput.includes("SLOW_INPUT_READY"); index++) await delay(50)
-      assert.match(slowOutput, /SLOW_INPUT_READY/)
-      let nativeAccepted = 0, submitted = 0, peakPending = 0, rejected = 0
-      manager.on("inputAccepted", (id: string, bytes: number) => {
-        if (id === slow.id) nativeAccepted += bytes
+
+      // Pause the actual helper pipe, shared by output and the acknowledgements
+      // sent after ConPTY writes. Producer completion is signalled out of band.
+      output.pause()
+      await writeFile(start, "")
+      await waitFor(
+        () => output.readableLength >= output.readableHighWaterMark,
+        "paused helper pipe never filled"
+      )
+      // NUL padding exercises the byte budget without queuing printable input
+      // ahead of the interactive recovery probe inside the console itself.
+      const frame = Buffer.alloc(65_536)
+      assert.equal(native.write(frame), true)
+      assert.equal(native.write(frame), true)
+      const submitted = frame.length * 2
+      assert.equal(
+        native.write(frame),
+        false,
+        "native input exceeded its pending byte limit"
+      )
+      manager.input(
+        healthy.id,
+        healthyAttachment,
+        Buffer.from("Write-Output ('HEALTHY_'+'INPUT_OK')\r")
+      )
+      await waitFor(
+        () => healthyTail.includes("HEALTHY_INPUT_OK"),
+        "independent terminal stalled"
+      )
+      assert.equal(
+        existsSync(done),
+        false,
+        "native producer completed while its pipe was blocked"
+      )
+      assert.equal(
+        accepted,
+        0,
+        "paused transport advanced native input acknowledgements"
+      )
+      assert.equal(
+        native.write(Buffer.from("x")),
+        false,
+        "input admission resumed while the pipe was blocked"
+      )
+
+      output.resume()
+      await waitFor(
+        () => accepted === submitted && slowTail.includes("PRODUCER_DONE"),
+        "native output or input acknowledgement did not recover"
+      )
+      assert.ok(existsSync(done))
+      assert.equal(native.resize(100, 30), true)
+      const resized = once(native, "resized", {
+        signal: AbortSignal.timeout(5_000),
       })
-      const until = Date.now() + 2_000
-      let attempts = 0
-      while (Date.now() < until && attempts++ < 250) {
-        try { manager.input(slow.id, slowAttachment, Buffer.alloc(8_192, 0x78)); submitted += 8_192 }
-        catch (error) { assert.equal((error as { code?: string }).code, "INPUT_REJECTED"); rejected++ }
-        peakPending = Math.max(peakPending, submitted - nativeAccepted)
-        assert.ok(submitted - nativeAccepted <= 128 * 1_024)
-        await delay(10)
-      }
-      assert.ok(attempts >= 100, "sustained interval ended before meaningful input pressure")
-      assert.ok(peakPending > 0)
-      assert.ok(rejected > 0, "slow consumer never exercised native backpressure")
-      const frame = Buffer.alloc(65_536, 0x78)
-      let admitted = 0
-      for (let index = 0; index < 8; index++) {
-        try { manager.input(slow.id, slowAttachment, frame); admitted++ }
-        catch (error) { assert.equal((error as { code?: string }).code, "INPUT_REJECTED"); break }
-      }
-      assert.ok(admitted <= 2, `admitted ${admitted} frames beyond the 128 KiB pending limit`)
-      manager.input(healthy.id, healthyAttachment, Buffer.from("Write-Output ('HEALTHY_'+'INPUT_OK')\r"))
-      for (let index = 0; index < 100 && !healthyOutput.includes("HEALTHY_INPUT_OK"); index++) await delay(50)
-      assert.match(healthyOutput, /HEALTHY_INPUT_OK/)
-      const started = Date.now()
-      const ended = await manager.terminate(slow.id)
-      assert.ok(Date.now() - started < 5_000, "blocked native input delayed termination")
-      assert.equal(ended.exit?.cleanupVerified, true)
-      assert.equal((await manager.terminate(healthy.id)).exit?.cleanupVerified, true)
+      assert.deepEqual(await resized, [100, 30])
+      const recoveryInput = Buffer.from("pressure-ping")
+      assert.equal(native.write(recoveryInput), true)
+      await waitFor(
+        () => accepted === submitted + recoveryInput.length,
+        "recovered terminal did not acknowledge new input"
+      )
+
+      assert.equal(native.write(frame), true)
+      const started = performance.now()
+      assert.equal(native.terminate(), true)
+      const [, cleanupVerified] = await once(native, "exit", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(cleanupVerified, true)
+      assert.ok(
+        performance.now() - started < 5_000,
+        "pending native input delayed termination"
+      )
+      assert.equal(
+        (await manager.terminate(healthy.id)).exit?.cleanupVerified,
+        true
+      )
     } finally {
-      await manager.shutdown()
+      try {
+        // An exited helper can still have buffered output before its close event.
+        native?.process.stdout?.resume()
+        if (
+          native &&
+          native.process.exitCode === null &&
+          native.process.signalCode === null
+        )
+          native.force()
+        await closed
+      } finally {
+        try {
+          await manager.shutdown()
+        } finally {
+          await rm(fixture, {
+            recursive: true,
+            force: true,
+            maxRetries: 10,
+            retryDelay: 100,
+          })
+        }
+      }
     }
   }
 )
