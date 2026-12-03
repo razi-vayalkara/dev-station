@@ -73,7 +73,7 @@ function ServiceRow({
   return (
     <article
       data-service-id={service.id}
-      className="flex min-w-0 flex-wrap items-center justify-between gap-x-5 gap-y-2 py-3 first:pt-0 last:pb-0"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-x-5 gap-y-2 px-5 py-3"
     >
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <Icon
@@ -188,10 +188,15 @@ export function ServicesSection({
   )
   const summary = runtimeQuery.data?.summary
   return (
-    <section className="grid min-w-0 gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <section
+      aria-labelledby="project-services"
+      className="grid min-w-0 rounded-xl border"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b p-5">
         <div>
-          <h2 className="font-medium">Services</h2>
+          <h2 id="project-services" className="font-medium">
+            Services
+          </h2>
           <p className="text-sm text-muted-foreground">
             {query.data?.length ?? 0} configured · {summary?.running ?? 0}{" "}
             running
@@ -250,17 +255,17 @@ export function ServicesSection({
             Add Service
           </Button>
         </div>
+        {operationError && (
+          <p role="alert" className="basis-full text-sm text-destructive">
+            {operationError}
+          </p>
+        )}
       </div>
-      {operationError && (
-        <p role="alert" className="text-sm text-destructive">
-          {operationError}
-        </p>
-      )}
       {query.isLoading && (
-        <div className="h-28 animate-pulse rounded-lg bg-muted" />
+        <div className="m-5 h-28 animate-pulse rounded-lg bg-muted" />
       )}
       {query.isError && (
-        <div className="grid gap-2 rounded-lg bg-destructive/10 p-4 text-sm">
+        <div className="m-5 grid gap-2 rounded-lg bg-destructive/10 p-4 text-sm">
           <p className="text-destructive">
             {query.error instanceof ServiceApiError &&
             ["DAEMON_UNAVAILABLE", "DAEMON_NOT_CONFIGURED"].includes(
@@ -280,7 +285,7 @@ export function ServicesSection({
         </div>
       )}
       {query.data?.length === 0 && (
-        <div className="grid justify-items-start gap-2 rounded-lg bg-muted/50 p-5">
+        <div className="grid justify-items-start gap-2 p-5">
           <Boxes className="size-5 text-muted-foreground" />
           <p className="text-sm font-medium">No services configured</p>
           <p className="text-sm text-muted-foreground">

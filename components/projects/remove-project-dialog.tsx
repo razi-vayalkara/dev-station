@@ -28,13 +28,21 @@ export function RemoveProjectDialog({
   children,
   redirect = false,
   onRemoved,
+  open: controlledOpen,
+  onOpenChange,
+  restoreFocus,
 }: {
   project: ProjectSummary
-  children: React.ReactNode
+  children?: React.ReactNode
   redirect?: boolean
   onRemoved?: () => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  restoreFocus?: () => void
 }) {
-  const [open, setOpen] = useState(false)
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = controlledOpen ?? internalOpen
+  const setOpen = onOpenChange ?? setInternalOpen
   const [error, setError] = useState("")
   const client = useQueryClient()
   const router = useRouter()
@@ -60,8 +68,14 @@ export function RemoveProjectDialog({
         if (!mutation.isPending) setOpen(next)
       }}
     >
-      <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
-      <AlertDialogContent>
+      {children && <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>}
+      <AlertDialogContent
+        onCloseAutoFocus={(event) => {
+          if (!restoreFocus) return
+          event.preventDefault()
+          restoreFocus()
+        }}
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
           <AlertDialogDescription>

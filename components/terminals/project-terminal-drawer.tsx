@@ -1,6 +1,6 @@
 "use client"
 
-import { SquareTerminal } from "lucide-react"
+import { Terminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useTerminalPanel } from "./terminal-panel-provider"
 
@@ -11,12 +11,13 @@ export function ProjectTerminalDrawer(props: {
   const panel = useTerminalPanel()
   return (
     <Button
-      variant="outline"
+      type="button"
+      variant="ghost"
       onClick={() =>
         panel.openPanel({ id: props.projectId, name: props.projectName })
       }
     >
-      <SquareTerminal />
+      <Terminal />
       Open Terminal
     </Button>
   )

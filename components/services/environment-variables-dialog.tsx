@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   Eye,
   EyeOff,
@@ -19,7 +19,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import {
   environmentProfileSaveSchema,
   type ServiceEnvironment,
@@ -44,6 +48,8 @@ type Row = {
 type Draft = { revision: number; rows: Row[]; dirty: boolean }
 const profiles: ServiceEnvironment[] = ["DEVELOPMENT", "TESTING"]
 const empty = (): Draft => ({ revision: 0, rows: [], dirty: false })
+const cellInputClass =
+  "block h-9 w-full min-w-0 bg-transparent px-2 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-invalid:text-destructive disabled:text-muted-foreground"
 function fromResponse(
   response: Awaited<ReturnType<typeof fetchEnvironment>>
 ): Draft {
@@ -69,12 +75,14 @@ export function EnvironmentVariablesDialog({
   projectId,
   serviceId,
   serviceName,
+  restoreFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string
   serviceId: string
   serviceName: string
+  restoreFocus: () => void
 }) {
   const [selected, setSelected] = useState<ServiceEnvironment>("DEVELOPMENT")
   const [drafts, setDrafts] = useState<Record<ServiceEnvironment, Draft>>({
@@ -84,6 +92,12 @@ export function EnvironmentVariablesDialog({
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
+  const [validation, setValidation] = useState<{
+    profile: ServiceEnvironment
+    message: string
+    cell?: { rowId: string; field: "key" | "value" }
+  } | null>(null)
+  const newRow = useRef<string | null>(null)
   useEffect(() => {
     if (!open) return
     let cancelled = false
@@ -110,12 +124,14 @@ export function EnvironmentVariablesDialog({
   }, [open, projectId, serviceId])
   const draft = drafts[selected]
   const dirty = profiles.some((profile) => drafts[profile].dirty)
+  const currentValidation = validation?.profile === selected ? validation : null
   function update(profile: ServiceEnvironment, rows: Row[]) {
     setDrafts((current) => ({
       ...current,
       [profile]: { ...current[profile], rows, dirty: true },
     }))
     setError("")
+    if (validation?.profile === profile) setValidation(null)
   }
   function change(index: number, patch: Partial<Row>) {
     update(
@@ -170,7 +186,7 @@ export function EnvironmentVariablesDialog({
     }
   }
   async function reveal(row: Row, copy = false) {
-    if (!copy && row.visible) {
+    if (!copy && (row.visible || !row.id || row.changedValue)) {
       setDrafts((current) => ({
         ...current,
         [selected]: {
@@ -179,7 +195,7 @@ export function EnvironmentVariablesDialog({
             item.clientId === row.clientId
               ? {
                   ...item,
-                  visible: false,
+                  visible: !row.visible,
                   value: item.sensitive && !item.changedValue ? "" : item.value,
                 }
               : item
@@ -188,20 +204,13 @@ export function EnvironmentVariablesDialog({
       }))
       return
     }
-    if (!row.id || row.changedValue || (!row.sensitive && row.visible)) {
-      if (copy) await navigator.clipboard.writeText(row.value)
-      else change(draft.rows.indexOf(row), { visible: !row.visible })
-      return
-    }
     setPending(true)
     setError("")
     try {
-      const value = await revealEnvironmentValue(
-        projectId,
-        serviceId,
-        selected,
-        row.id
-      )
+      const value =
+        !row.id || row.changedValue || (copy && !row.sensitive && row.visible)
+          ? row.value
+          : await revealEnvironmentValue(projectId, serviceId, selected, row.id)
       if (copy) await navigator.clipboard.writeText(value)
       else
         setDrafts((current) => ({
@@ -222,6 +231,7 @@ export function EnvironmentVariablesDialog({
     }
   }
   async function save() {
+    setValidation(null)
     const changed = profiles.filter((profile) => drafts[profile].dirty)
     for (const profile of changed) {
       const value = {
@@ -237,9 +247,21 @@ export function EnvironmentVariablesDialog({
       const parsed = environmentProfileSaveSchema.safeParse(value)
       if (!parsed.success) {
         setSelected(profile)
-        setError(
-          parsed.error.issues[0]?.message ?? "Environment input is invalid."
-        )
+        const issue = parsed.error.issues[0]
+        const [collection, index, field] = issue?.path ?? []
+        const row =
+          typeof index === "number" ? drafts[profile].rows[index] : undefined
+        setError("")
+        setValidation({
+          profile,
+          message: issue?.message ?? "Environment input is invalid.",
+          cell:
+            collection === "rows" &&
+            row &&
+            (field === "key" || field === "value")
+              ? { rowId: row.clientId, field }
+              : undefined,
+        })
         return
       }
     }
@@ -297,6 +319,10 @@ export function EnvironmentVariablesDialog({
       <DialogContent
         showCloseButton={false}
         className="flex max-h-[min(90dvh,800px)] min-w-0 flex-col sm:max-w-[820px]"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault()
+          restoreFocus()
+        }}
       >
         <DialogHeader>
           <DialogTitle>Environment Variables</DialogTitle>
@@ -329,158 +355,214 @@ export function EnvironmentVariablesDialog({
               Loading variables…
             </p>
           ) : (
-            <div className="grid gap-2 py-1">
-              {draft.rows.map((row, index) => (
-                <div
-                  key={row.clientId}
-                  className="grid min-w-0 gap-2 rounded-md border p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_auto] sm:items-center"
-                >
-                  <Input
-                    aria-label={`Variable key ${index + 1}`}
-                    aria-invalid={duplicates.has(row.clientId)}
-                    placeholder="KEY"
-                    disabled={row.locked || pending}
-                    value={row.key}
-                    onChange={(event) =>
-                      change(index, { key: event.target.value })
-                    }
-                  />
-                  <Input
-                    aria-label={`Variable value ${index + 1}`}
-                    type={
-                      row.visible && !row.sensitive
-                        ? "text"
-                        : row.visible
-                          ? "text"
-                          : "password"
-                    }
-                    placeholder={
+            <div className="min-w-0 overflow-x-auto rounded-lg border">
+              <table
+                aria-label="Environment variables"
+                className="w-full min-w-[248px] table-fixed text-left text-xs"
+              >
+                <colgroup>
+                  <col className="w-[29%]" />
+                  <col />
+                  <col className="w-[122px]" />
+                </colgroup>
+                <thead className="bg-muted/50 text-muted-foreground">
+                  <tr className="divide-x border-b">
+                    <th scope="col" className="px-2 py-1.5 font-medium">
+                      Variable
+                    </th>
+                    <th scope="col" className="px-2 py-1.5 font-medium">
+                      Value
+                    </th>
+                    <th
+                      scope="col"
+                      className="px-2 py-1.5 text-center font-medium"
+                    >
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="[&>tr]:border-b">
+                  {draft.rows.map((row, index) => {
+                    const field =
+                      currentValidation?.cell?.rowId === row.clientId
+                        ? currentValidation.cell.field
+                        : null
+                    const duplicate = duplicates.has(row.clientId)
+                    const name = row.key || "variable"
+                    const masked =
                       row.sensitive &&
                       row.id &&
                       !row.changedValue &&
                       !row.visible
-                        ? "Stored secret"
-                        : "Value"
-                    }
-                    disabled={row.locked || pending}
-                    value={
-                      row.sensitive &&
-                      row.id &&
-                      !row.visible &&
-                      !row.changedValue
-                        ? ""
-                        : row.value
-                    }
-                    onChange={(event) =>
-                      change(index, {
-                        value: event.target.value,
-                        changedValue: true,
-                      })
-                    }
-                  />
-                  <div className="flex items-center gap-1 sm:justify-end">
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      type="button"
-                      aria-label={`${row.locked ? "Unlock" : "Lock"} ${row.key || "variable"}`}
-                      title={
-                        row.id && draft.dirty
-                          ? "Save changes before changing a saved row lock"
-                          : undefined
-                      }
-                      disabled={pending || (!!row.id && draft.dirty)}
-                      onClick={() => void toggleLock(row)}
-                    >
-                      {row.locked ? <Lock /> : <LockOpen />}
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      type="button"
-                      aria-label={`${row.visible ? "Hide" : "Reveal"} ${row.key || "variable"}`}
-                      disabled={pending}
-                      onClick={() => void reveal(row)}
-                    >
-                      {row.visible ? <EyeOff /> : <Eye />}
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      type="button"
-                      aria-label={`Copy ${row.key || "variable"}`}
-                      disabled={pending}
-                      onClick={() => void reveal(row, true)}
-                    >
-                      <Clipboard />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      type="button"
-                      aria-label={`Remove ${row.key || "variable"}`}
-                      disabled={row.locked || pending}
-                      onClick={() =>
-                        update(
-                          selected,
-                          draft.rows.filter(
-                            (item) => item.clientId !== row.clientId
-                          )
-                        )
-                      }
-                    >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground sm:col-span-3">
-                    <input
-                      type="checkbox"
-                      checked={row.sensitive}
-                      disabled={row.locked || pending}
-                      onChange={(event) =>
-                        change(index, {
-                          sensitive: event.target.checked,
-                          visible: !event.target.checked,
-                        })
-                      }
-                    />{" "}
-                    Sensitive value
-                  </label>
-                </div>
-              ))}
-              {duplicates.size > 0 && (
-                <p role="alert" className="text-xs text-destructive">
-                  Variable names must be unique in this environment.
-                </p>
-              )}
-              <Button
-                className="w-fit"
-                variant="outline"
-                type="button"
-                disabled={pending || draft.rows.length >= 64}
-                onClick={() =>
-                  update(selected, [
-                    ...draft.rows,
-                    {
-                      clientId: crypto.randomUUID(),
-                      key: "",
-                      value: "",
-                      changedValue: true,
-                      locked: false,
-                      sensitive: false,
-                      visible: true,
-                    },
-                  ])
-                }
-              >
-                <Plus /> Add variable
-              </Button>
+                    const actions = [
+                      {
+                        id: "visibility",
+                        label: `${row.visible ? "Hide" : "Reveal"} ${name}`,
+                        Icon: row.visible ? EyeOff : Eye,
+                        run: () => void reveal(row),
+                      },
+                      {
+                        id: "lock",
+                        label: `${row.locked ? "Unlock" : "Lock"} ${name}`,
+                        Icon: row.locked ? Lock : LockOpen,
+                        disabled: !!row.id && draft.dirty,
+                        title:
+                          row.id && draft.dirty
+                            ? "Save changes before changing a saved row lock"
+                            : undefined,
+                        run: () => void toggleLock(row),
+                      },
+                      {
+                        id: "remove",
+                        label: `Remove ${name}`,
+                        Icon: Trash2,
+                        disabled: row.locked,
+                        run: () =>
+                          update(
+                            selected,
+                            draft.rows.filter(
+                              (item) => item.clientId !== row.clientId
+                            )
+                          ),
+                      },
+                      {
+                        id: "copy",
+                        label: `Copy ${name}`,
+                        Icon: Clipboard,
+                        run: () => void reveal(row, true),
+                      },
+                    ]
+                    return (
+                      <tr key={row.clientId} className="divide-x">
+                        <td className={row.locked ? "bg-muted/30" : undefined}>
+                          <input
+                            ref={(input) => {
+                              if (input && newRow.current === row.clientId) {
+                                newRow.current = null
+                                input.focus()
+                              }
+                            }}
+                            className={cellInputClass}
+                            aria-label={`Variable key ${index + 1}`}
+                            aria-invalid={duplicate || field === "key"}
+                            aria-describedby={
+                              duplicate
+                                ? "environment-duplicate-error"
+                                : field === "key"
+                                  ? "environment-editor-error"
+                                  : undefined
+                            }
+                            placeholder="KEY"
+                            disabled={row.locked || pending}
+                            value={row.key}
+                            onChange={(event) =>
+                              change(index, { key: event.target.value })
+                            }
+                          />
+                        </td>
+                        <td className={row.locked ? "bg-muted/30" : undefined}>
+                          <input
+                            className={cellInputClass}
+                            aria-label={`Variable value ${index + 1}`}
+                            aria-invalid={field === "value"}
+                            aria-describedby={
+                              field === "value"
+                                ? "environment-editor-error"
+                                : undefined
+                            }
+                            type={row.visible ? "text" : "password"}
+                            autoComplete="off"
+                            placeholder={masked ? "Stored secret" : "Value"}
+                            disabled={row.locked || pending}
+                            value={masked ? "" : row.value}
+                            onChange={(event) =>
+                              change(index, {
+                                value: event.target.value,
+                                changedValue: true,
+                              })
+                            }
+                          />
+                        </td>
+                        <td>
+                          <div className="flex items-center justify-center">
+                            {actions.map(
+                              ({ id, label, Icon, disabled, title, run }) => (
+                                <Tooltip key={id}>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      size="icon-sm"
+                                      variant="ghost"
+                                      type="button"
+                                      aria-label={label}
+                                      title={title}
+                                      disabled={pending || disabled}
+                                      onClick={run}
+                                    >
+                                      <Icon />
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="wrap-anywhere">
+                                    {label}
+                                  </TooltipContent>
+                                </Tooltip>
+                              )
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td colSpan={3} className="p-1 text-center">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        type="button"
+                        disabled={pending || draft.rows.length >= 64}
+                        onClick={() => {
+                          const clientId = crypto.randomUUID()
+                          newRow.current = clientId
+                          update(selected, [
+                            ...draft.rows,
+                            {
+                              clientId,
+                              key: "",
+                              value: "",
+                              changedValue: true,
+                              locked: false,
+                              sensitive: true,
+                              visible: true,
+                            },
+                          ])
+                        }}
+                      >
+                        <Plus /> Add variable
+                      </Button>
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
             </div>
           )}
+          {duplicates.size > 0 && (
+            <p
+              id="environment-duplicate-error"
+              role="alert"
+              className="mt-2 text-xs text-destructive"
+            >
+              Variable names must be unique in this environment.
+            </p>
+          )}
         </div>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
+        {(currentValidation || error) && (
+          <p
+            id="environment-editor-error"
+            role="alert"
+            className="text-sm text-destructive"
+          >
+            {currentValidation?.message ?? error}
           </p>
         )}
         <DialogFooter>
