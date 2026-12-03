@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import type { Dispatch, ReactNode, SetStateAction } from "react"
 import {
   createContext,
   useContext,
@@ -49,7 +49,7 @@ type TerminalPanelController = {
   setListVisible(value: boolean): void
   setServiceListWidth(value: number): void
   setMaximized(value: boolean): void
-  setSelected(value: string): void
+  setSelected: Dispatch<SetStateAction<string | undefined>>
 }
 
 const TerminalPanelContext = createContext<TerminalPanelController | null>(null)

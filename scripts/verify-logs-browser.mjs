@@ -41,6 +41,7 @@ const token = randomBytes(32).toString("base64url")
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
+const terminalDelete = process.argv.includes("--terminal-delete")
 const terminalFinal = process.argv.includes("--terminal-final")
 const discoveryOnly = process.argv.includes("--discovery")
 const nativePickerOnly = process.argv.includes("--native-picker")
@@ -373,7 +374,8 @@ async function openBrowser(profile) {
   }
   for (const domain of ["Page", "Runtime", "Network"])
     await command(`${domain}.enable`, {}, 60_000)
-  if (terminalFinal || terminalsOnly) await command("Page.bringToFront")
+  if (terminalFinal || terminalsOnly || terminalDelete)
+    await command("Page.bringToFront")
   await command("Browser.grantPermissions", {
     origin: app.origin,
     permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
@@ -635,13 +637,13 @@ try {
     ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
   }
   const terminalHome = join(fixture, "terminal-profile")
-  if (terminalsOnly)
+  if (terminalsOnly || terminalDelete)
     await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   const startFixtureDaemon = () =>
     start(process.execPath, ["dist/daemon/src/index.js"], {
       ...environment,
       NODE_ENV: "test",
-      ...(terminalsOnly
+      ...(terminalsOnly || terminalDelete
         ? {
             USERPROFILE: terminalHome,
             APPDATA: join(terminalHome, "AppData", "Roaming"),
@@ -658,7 +660,13 @@ try {
     20_000
   )
   const verificationStartedAt = Date.now()
-  if (!tcpOnly && !terminalsOnly && !terminalFinal && !discoveryOnly)
+  if (
+    !tcpOnly &&
+    !terminalsOnly &&
+    !terminalDelete &&
+    !terminalFinal &&
+    !discoveryOnly
+  )
     runtimeMemory("baseline")
 
   const project = await api("/api/projects", {
@@ -1418,6 +1426,427 @@ try {
         "; themes=Light,Dark,System"
     )
     console.log("discovery modal widths=" + JSON.stringify(modalWidths))
+  } else if (terminalDelete) {
+    const panel = "[data-terminal-panel]"
+    const selected =
+      "[data-terminal-session-list] [role=tab][aria-selected=true]"
+    const deleteButton = (name) =>
+      `([...document.querySelectorAll('[data-terminal-session-list] [role=tab]')].find(el => el.innerText.trim() === ${literal(name)})?.parentElement.querySelector('[aria-label="Delete terminal"]'))`
+    const selection = (name) =>
+      waitFor(
+        () =>
+          evaluate(
+            `document.querySelector(${literal(selected)})?.innerText.trim() === ${literal(name)}`
+          ),
+        `selected terminal ${name}`
+      )
+    const key = async (key, code, windowsVirtualKeyCode) => {
+      const text = key === "Enter" ? "\r" : key === " " ? " " : undefined
+      for (const type of ["keyDown", "keyUp"])
+        await command("Input.dispatchKeyEvent", {
+          type,
+          key,
+          code,
+          windowsVirtualKeyCode,
+          ...(type === "keyDown" && text ? { text, unmodifiedText: text } : {}),
+        })
+    }
+    const focusDelete = async (name) =>
+      assert.ok(
+        await evaluate(`(() => {
+        const button = ${deleteButton(name)}
+        button.focus()
+        return document.activeElement === button && !button.disabled &&
+          !button.hasAttribute('aria-disabled')
+      })()`),
+        `focus enabled Delete terminal for ${name}`
+      )
+    const size = (width, height) =>
+      command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        mobile: false,
+        deviceScaleFactor: 1,
+      })
+    const tooltip = () =>
+      evaluate(
+        "document.querySelector('[data-slot=tooltip-content]')?.innerText ?? null"
+      )
+    const noConfirmation = () =>
+      evaluate("!document.querySelector('[role=dialog],[role=alertdialog]')")
+    const terminals = async () =>
+      (await api("/api/terminals")).body.data.terminals
+    const holdDelete = (session) =>
+      evaluate(`(() => {
+        const original = window.fetch
+        window.releaseTerminalDelete = undefined
+        window.fetch = (url, options) => {
+          if (url !== ${literal(`/api/terminals/${session.id}`)} || options?.method !== 'DELETE')
+            return original(url, options)
+          return new Promise(resolve => {
+            window.releaseTerminalDelete = () => {
+              window.fetch = original
+              resolve(original(url, options))
+            }
+          })
+        }
+      })()`)
+    const waitForHeldDelete = () =>
+      waitFor(
+        () => evaluate("typeof window.releaseTerminalDelete === 'function'"),
+        "held terminal deletion"
+      )
+    const verifyDeletion = async (session) => {
+      await waitFor(
+        async () =>
+          (await api(`/api/terminals/${session.id}`)).body.data?.exit
+            ?.cleanupVerified,
+        `verified native exit for ${session.name}`,
+        10_000,
+        250
+      )
+      assert.ok(!(await terminals()).some(({ id }) => id === session.id))
+      assert.ok(await noConfirmation())
+      await waitFor(
+        () =>
+          evaluate(
+            `!${deleteButton(session.name)} && !document.querySelector('[data-terminal-session-list] [aria-disabled=true]')`
+          ),
+        `settled deletion for ${session.name}`
+      )
+    }
+
+    await openBrowser(join(fixture, "edge-profile"))
+    await size(1440, 900)
+    if (nextMode === "dev") {
+      await navigate("/projects")
+      await waitFor(
+        () =>
+          evaluate(`(() => {
+            const toggle = document.querySelector('footer [data-terminal-panel-toggle]')
+            return !!toggle && Object.keys(toggle).some(key => key.startsWith('__reactProps$'))
+          })()`),
+        "hydrated development shell"
+      )
+    }
+    await navigate(`/projects/${projectId}/services/${serviceId}`)
+    const overview = "[aria-labelledby=service-overview-heading]"
+    const startService = control("Start", overview)
+    await waitFor(
+      () =>
+        evaluate(`(() => {
+          const button = ${startService}
+          return !!button && !button.disabled &&
+            Object.keys(button).some(key => key.startsWith('__reactProps$'))
+        })()`),
+      "hydrated managed-service Start",
+      60_000
+    )
+    await evaluate(`${startService}.click()`)
+    await waitFor(
+      async () =>
+        (await api(`/api/projects/${projectId}/services/${serviceId}/runtime`))
+          .body.data?.status === "RUNNING",
+      "managed-service fixture running"
+    )
+    await waitFor(
+      () =>
+        evaluate(
+          `!!${control("Stop", overview)}?.querySelector('svg.lucide-square')`
+        ),
+      "managed-service Square Stop"
+    )
+    await evaluate(`${control("View logs", overview)}.click()`)
+    await see("stdout Unicode", "[data-service-logs-workspace]")
+    await evaluate(`${control("Stop", overview)}.click()`)
+    await see("Runtime stopped", "[data-service-logs-workspace]")
+    await press("Collapse panel", panel)
+    await press("Open terminal workspace", "footer")
+    await see("No terminal sessions", panel)
+    await press("New terminal", panel)
+    await waitFor(
+      async () => (await terminals()).length === 1,
+      "native terminal creation"
+    )
+    await see("PS ", ".xterm-rows")
+    await pressLabelPrefix("Rename ", panel)
+    await evaluate(
+      "document.querySelector('[aria-label=\"Terminal name\"]').select()"
+    )
+    await command("Input.insertText", { text: "Oldest" })
+    await press("Save", panel)
+    await selection("Oldest")
+    const [oldest] = await terminals()
+    const createNamed = async (name) => {
+      const { response, body } = await api("/api/terminals", {
+        method: "POST",
+        body: JSON.stringify({ name, projectId }),
+      })
+      assert.equal(response.status, 201)
+      return body.data
+    }
+    const next = await createNamed("Next")
+    const neighbor = await createNamed("Neighbor")
+    const active = await createNamed("Active")
+    const newest = await createNamed("Newest")
+    await press("Refresh terminals", panel)
+    await press("Active", "[data-terminal-session-list]")
+    await selection("Active")
+
+    const deleteOldest = deleteButton("Oldest")
+    const point = await evaluate(`(() => {
+      const rect = ${deleteOldest}.getBoundingClientRect()
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    })()`)
+    assert.ok(
+      await evaluate(`!!${deleteOldest}.querySelector('svg.lucide-trash-2')`)
+    )
+    await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...point })
+    await waitFor(
+      async () => (await tooltip()) === "Delete terminal",
+      "delete hover tooltip"
+    )
+
+    // Hold one request before it reaches the daemon, then return a retryable failure.
+    await evaluate(`(() => {
+      const original = window.fetch
+      window.deleteRequests = []
+      window.fetch = (url, options) => {
+        if (options?.method !== 'DELETE') return original(url, options)
+        window.deleteRequests.push(url)
+        return new Promise(resolve => {
+          window.failTerminalDelete = () => {
+            window.fetch = original
+            resolve(new Response(JSON.stringify({
+              ok: false, error: { code: 'DAEMON_UNAVAILABLE', message: 'Fixture termination failed.' }
+            }), { status: 503 }))
+          }
+        })
+      }
+    })()`)
+    await click(deleteOldest, "delete inactive terminal")
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector(${literal("[data-terminal-session-list] [aria-disabled=true]")}) !== null`
+        ),
+      "pending deletion"
+    )
+    await waitFor(
+      async () => (await tooltip()) === null,
+      "delete tooltip dismissal"
+    )
+    await evaluate(`${deleteOldest}.click()`)
+    assert.deepEqual(await evaluate("window.deleteRequests"), [
+      `/api/terminals/${oldest.id}`,
+    ])
+    assert.ok(await noConfirmation())
+    assert.ok(await evaluate(`!!${deleteOldest}`))
+    await selection("Active")
+    await evaluate("window.failTerminalDelete()")
+    await see("Fixture termination failed.", `${panel} [role=alert]`)
+    await waitFor(
+      () => evaluate(`!${deleteOldest}.hasAttribute('aria-disabled')`),
+      "retry delete"
+    )
+    await holdDelete(oldest)
+    await click(deleteOldest, "retry inactive deletion")
+    await waitForHeldDelete()
+    await press("Next", "[data-terminal-session-list]")
+    await selection("Next")
+    await evaluate("window.releaseTerminalDelete()")
+    await verifyDeletion(oldest)
+    await selection("Next")
+    await press("Active", "[data-terminal-session-list]")
+    await selection("Active")
+
+    await holdDelete(active)
+    await focusDelete("Active")
+    await key("Enter", "Enter", 13)
+    await waitForHeldDelete()
+    assert.equal(
+      (await api(`/api/terminals/${neighbor.id}`, { method: "DELETE" }))
+        .response.status,
+      200
+    )
+    await waitFor(
+      () => evaluate(`!${deleteButton("Neighbor")}`),
+      "concurrent deletion reflected in the workspace"
+    )
+    await evaluate("window.releaseTerminalDelete()")
+    await verifyDeletion(active)
+    await selection("Next")
+    await waitFor(
+      () =>
+        evaluate(
+          `document.activeElement === document.querySelector(${literal(selected)})`
+        ),
+      "focus after keyboard deletion"
+    )
+    assert.equal(await tooltip(), null)
+
+    await focusDelete("Next")
+    await key(" ", "Space", 32)
+    await verifyDeletion(next)
+    await selection("Newest")
+    await see("PS ", ".xterm-rows")
+    await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+    await command("Input.insertText", {
+      text: "Write-Output ('DELETE_ROOT_'+$PID)",
+    })
+    await key("Enter", "Enter", 13)
+    await see("DELETE_ROOT_", ".xterm-rows")
+    let pid
+    await waitFor(async () => {
+      pid = await evaluate(
+        "Number(document.querySelector('.xterm-rows')?.innerText.match(/DELETE_ROOT_(\\d+)/)?.[1])"
+      )
+      return pid > 0
+    }, "native PowerShell PID from fixture")
+    assert.doesNotThrow(() => process.kill(pid, 0))
+    for (const [label, arrow, code] of [
+      ["Resize bottom workspace", "ArrowUp", 38],
+      ["Resize terminal session list", "ArrowLeft", 37],
+    ]) {
+      const separator = `document.querySelector('[role=separator][aria-label="${label}"]')`
+      const initial = await evaluate(
+        `Number(${separator}.getAttribute('aria-valuenow'))`
+      )
+      await evaluate(`${separator}.focus()`)
+      await key(arrow, arrow, code)
+      await waitFor(
+        () =>
+          evaluate(
+            `Number(${separator}.getAttribute('aria-valuenow')) === ${initial + 10}`
+          ),
+        label
+      )
+    }
+    await press("Maximize workspace", panel)
+    await waitFor(
+      () => evaluate(`!!${control("Restore workspace", panel)}`),
+      "maximized terminal workspace"
+    )
+    await press("Restore workspace", panel)
+    await press("Collapse panel", panel)
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${newest.id}`)).body.data.status ===
+        "DETACHED",
+      "detach on collapse"
+    )
+    await press("Open terminal workspace", "footer")
+    await selection("Newest")
+    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    assert.equal(
+      (await api(`/api/terminals/${newest.id}`)).body.data.instanceId,
+      newest.instanceId
+    )
+
+    const compactFixture = await createNamed("Compact")
+    await press("Refresh terminals", panel)
+    await see("Compact", "[data-terminal-session-list]")
+    for (const [width, height] of [
+      [1440, 900],
+      [375, 667],
+    ]) {
+      await size(width, height)
+      for (const theme of ["Light", "Dark", "System"]) {
+        await press("Change theme")
+        await click(
+          `[...document.querySelectorAll('[role=menuitemradio]')].find(item => item.textContent.trim() === ${literal(theme)})`,
+          theme
+        )
+        await waitFor(
+          () =>
+            evaluate(
+              `innerWidth === ${width} && !document.querySelector('[role=menu]') &&
+                localStorage.getItem('theme') === ${literal(theme.toLowerCase())}`
+            ),
+          `${width} ${theme} layout`
+        )
+        assert.ok(
+          await evaluate("document.documentElement.scrollWidth <= innerWidth")
+        )
+        const controlLabel = width < 640 ? "Select terminal" : "Delete terminal"
+        assert.ok(await evaluate(`!!${control(controlLabel, panel)}`))
+      }
+    }
+    const compactGroup = (name) =>
+      `document.querySelector('[role=group][aria-label="${name}"]')`
+    const openCompact = async (name) => {
+      await waitFor(
+        () => evaluate("!document.querySelector('[role=menu]')"),
+        "closed selector"
+      )
+      await press("Select terminal", panel)
+      await waitFor(
+        () => evaluate(`!!${compactGroup(name)}`),
+        `compact row ${name}`
+      )
+    }
+    await openCompact("Compact")
+    await click(
+      `${compactGroup("Compact")}.querySelector('[role=menuitem]')`,
+      "select compact terminal"
+    )
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${compactFixture.id}`)).body.data.attached,
+      "compact selection attached"
+    )
+    await openCompact("Newest")
+    await click(
+      `${compactGroup("Newest")}.querySelector('[role=menuitem]')`,
+      "restore selected terminal"
+    )
+    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await openCompact("Compact")
+    const compactDelete = `${compactGroup("Compact")}.querySelector('[aria-label="Delete terminal"]')`
+    try {
+      await click(compactDelete, "compact inactive deletion")
+    } catch (error) {
+      console.error(
+        "Compact delete state",
+        await evaluate(`(() => {
+        const button = ${compactDelete}
+        const rect = button?.getBoundingClientRect()
+        return {
+          state: button?.outerHTML,
+          point: rect && document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)?.outerHTML.slice(0, 300),
+          menu: !!document.querySelector('[role=menu]'),
+        }
+      })()`)
+      )
+      throw error
+    }
+    await verifyDeletion(compactFixture)
+    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await openCompact("Newest")
+    const compact = `document.querySelector('[role=group][aria-label="Newest"] [aria-label="Delete terminal"]')`
+    assert.ok(
+      await evaluate(`!!${compact}?.querySelector('svg.lucide-trash-2')`)
+    )
+    await click(compact, "compact final deletion")
+    await verifyDeletion(newest)
+    await see("No terminal sessions", panel)
+    await waitFor(
+      () =>
+        evaluate(
+          `document.activeElement === ${control("Select terminal", panel)}`
+        ),
+      "compact selector focus restoration"
+    )
+    assert.equal(await tooltip(), null)
+    assert.ok(await evaluate(`!${control("New terminal", panel)}?.disabled`))
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
+    await command("Page.reload")
+    await see("No terminal sessions", panel)
+    assert.deepEqual(await terminals(), [])
+    assert.deepEqual(browserErrors, [])
+    console.log(
+      `terminal deletion verified in ${nextMode} at 1440x900 and 375x667 in Light, Dark, and System`
+    )
   } else if (terminalFinal) {
     originalClipboard = getClipboard()
     clipboardChanged = true
@@ -1752,7 +2181,7 @@ try {
     )
     await typeCommand("Write-Output ('AFTER_'+'ALT_OK')")
     await see("AFTER_ALT_OK", ".xterm-rows")
-    await press("Terminate", "[data-terminal-panel]")
+    await press("Delete terminal", "[data-terminal-panel]")
     await waitFor(
       async () =>
         (await api(`/api/terminals/${terminal.id}`)).body.data.exit
@@ -1794,7 +2223,7 @@ try {
     )
     await typeCommand("q")
     await see("PS ", ".xterm-rows")
-    await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
+    await press("Delete terminal", "[data-terminal-panel]")
     await waitFor(
       async () =>
         (await api(`/api/terminals/${projectTerminal.id}`)).body.data.exit
@@ -2033,7 +2462,7 @@ try {
     await command("Page.reload")
     await see("AFTER_INTERRUPT", ".xterm-rows")
     const current = (await api("/api/terminals")).body.data.terminals[0]
-    await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
+    await press("Delete terminal", "[data-terminal-panel]")
     await waitFor(
       async () =>
         (await api(`/api/terminals/${current.id}`)).body.data.exit

@@ -99,15 +99,7 @@ export function registerTerminalRoutes(app: Hono, manager: TerminalManager) {
         400
       )
     try {
-      const terminal = await manager.terminate(id.data)
-      if (!terminal.exit?.cleanupVerified)
-        return context.json(
-          failure(
-            "TERMINAL_CLEANUP_UNVERIFIED",
-            "The helper closed without confirming cleanup."
-          ),
-          409
-        )
+      await manager.delete(id.data)
       return context.json({
         ok: true as const,
         data: { id: id.data, terminated: true as const },

@@ -37,6 +37,7 @@ interface Runtime {
   attachmentId?: string
   detachedTimer?: ReturnType<typeof setTimeout>
   cleanupTimer?: ReturnType<typeof setTimeout>
+  deleted?: boolean
   forceTimer?: ReturnType<typeof setTimeout>
   closed: Promise<void>
 }
@@ -61,6 +62,7 @@ export class TerminalManager extends EventEmitter {
 
   list(): TerminalSession[] {
     return [...this.sessions.values()]
+      .filter((runtime) => !runtime.deleted)
       .map((runtime) => structuredClone(runtime.metadata))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
@@ -352,6 +354,18 @@ export class TerminalManager extends EventEmitter {
     }
     await runtime.closed
     return structuredClone(runtime.metadata)
+  }
+
+  async delete(id: string): Promise<void> {
+    const runtime = this.required(id)
+    const terminal = await this.terminate(id)
+    if (!terminal.exit?.cleanupVerified)
+      throw new TerminalManagerError(
+        "TERMINAL_CLEANUP_UNVERIFIED",
+        "The helper closed without confirming cleanup.",
+        409
+      )
+    runtime.deleted = true
   }
 
   beginShutdown() {

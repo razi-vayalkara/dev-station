@@ -1,15 +1,26 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
+import {
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query"
 import {
   ChevronDown,
   List,
   Pencil,
   Plus,
   RefreshCw,
-  Square,
   SquareTerminal,
+  Trash2,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -44,6 +55,13 @@ import { TerminalSurface } from "./terminal-surface"
 import { useTerminalPanel } from "./terminal-panel-provider"
 import { WorkspaceControls, WorkspaceTabs } from "./workspace-header"
 
+const deleteKey = ["terminals", "delete"] as const
+const deleteLabel = "Delete terminal"
+
+function canDelete(session: TerminalSession) {
+  return !session.exit && session.status !== "TERMINATING"
+}
+
 function IconButton({
   label,
   children,
@@ -70,8 +88,8 @@ function SessionList({
   setName,
   onEdit,
   onRename,
-  onTerminate,
-  terminating,
+  onDelete,
+  deleting,
 }: {
   sessions: TerminalSession[]
   selectedId?: string
@@ -81,8 +99,8 @@ function SessionList({
   setName(value: string): void
   onEdit(session: TerminalSession): void
   onRename(id: string): void
-  onTerminate(id: string): void
-  terminating: boolean
+  onDelete(session: TerminalSession, trigger?: HTMLButtonElement): void
+  deleting: boolean
 }) {
   return (
     <div
@@ -177,16 +195,13 @@ function SessionList({
                 <Pencil />
               </IconButton>
               <IconButton
-                label={`Terminate ${session.name}`}
-                className="text-destructive opacity-0 group-hover:opacity-100 focus:opacity-100"
-                disabled={
-                  terminating ||
-                  !!session.exit ||
-                  session.status === "TERMINATING"
-                }
-                onClick={() => onTerminate(session.id)}
+                label={deleteLabel}
+                className="text-destructive opacity-0 group-hover:opacity-100 focus:opacity-100 aria-disabled:group-hover:opacity-50 aria-disabled:focus:opacity-50"
+                disabled={!deleting && !canDelete(session)}
+                aria-disabled={deleting || undefined}
+                onClick={(event) => onDelete(session, event.currentTarget)}
               >
-                <Square />
+                <Trash2 />
               </IconButton>
             </>
           )}
@@ -200,6 +215,8 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
   const panel = useTerminalPanel(),
     client = useQueryClient(),
     container = useRef<HTMLElement>(null)
+  const deleteTrigger = useRef<HTMLButtonElement>(null)
+  const restoreDeleteFocus = useRef<HTMLButtonElement>(null)
   const [availableWidth, setAvailableWidth] = useState(900),
     [editingId, setEditingId] = useState<string>(),
     [name, setName] = useState("")
@@ -209,6 +226,7 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
     refetchInterval: 5_000,
   })
   const sessions = query.data ?? []
+  const deleting = useIsMutating({ mutationKey: deleteKey }) > 0
   const selectedId =
     panel.selected && sessions.some((item) => item.id === panel.selected)
       ? panel.selected
@@ -226,9 +244,59 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
     },
   })
   const remove = useMutation({
+    mutationKey: deleteKey,
     mutationFn: terminateTerminal,
-    onSuccess: refresh,
+    onMutate: () => sessions,
+    onSuccess: async ({ id }, _target, previous) => {
+      await client.cancelQueries({ queryKey: terminalKeys.all })
+      const currentSessions =
+        client.getQueryData<TerminalSession[]>(terminalKeys.all) ?? previous
+      const remaining = new Set(
+        currentSessions
+          .filter((session) => session.id !== id)
+          .map(({ id }) => id)
+      )
+      const index = previous.findIndex((session) => session.id === id)
+      const adjacent =
+        previous
+          .slice(index + 1)
+          .find((session) => remaining.has(session.id)) ??
+        previous
+          .slice(0, index)
+          .findLast((session) => remaining.has(session.id))
+      panel.setSelected((current) => {
+        if (current && remaining.has(current)) return current
+        const selected = previous.some((session) => session.id === current)
+          ? current
+          : previous[0]?.id
+        return selected === id ? adjacent?.id : current
+      })
+      const trigger = deleteTrigger.current
+      if (
+        trigger &&
+        (document.activeElement === trigger ||
+          (!trigger.isConnected && document.activeElement === document.body))
+      )
+        restoreDeleteFocus.current = trigger
+      client.setQueryData<TerminalSession[]>(terminalKeys.all, (current) =>
+        current?.filter((session) => session.id !== id)
+      )
+      refresh()
+    },
+    onSettled: () => {
+      deleteTrigger.current = null
+    },
   })
+  function deleteSession(
+    session: TerminalSession,
+    trigger?: HTMLButtonElement
+  ) {
+    if (!canDelete(session) || client.isMutating({ mutationKey: deleteKey }))
+      return
+    deleteTrigger.current =
+      trigger && document.activeElement === trigger ? trigger : null
+    remove.mutate(session.id)
+  }
   const rename = useMutation({
     mutationFn: ({ id, value }: { id: string; value: string }) =>
       renameTerminal(id, value),
@@ -237,6 +305,21 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
       refresh()
     },
   })
+
+  useLayoutEffect(() => {
+    const trigger = restoreDeleteFocus.current
+    if (deleting || !trigger || trigger.isConnected) return
+    restoreDeleteFocus.current = null
+    if (document.activeElement !== document.body) return
+    const next = container.current?.querySelector<HTMLButtonElement>(
+      '[data-terminal-session-list] [role="tab"][aria-selected="true"]'
+    )
+    if (next?.getClientRects().length) next.focus()
+    else
+      container.current
+        ?.querySelector<HTMLButtonElement>('button[aria-label="New terminal"]')
+        ?.focus()
+  }, [deleting, query.data, selectedId])
 
   useEffect(() => {
     if (!container.current) return
@@ -309,13 +392,32 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 {sessions.map((session) => (
-                  <DropdownMenuItem
+                  <div
                     key={session.id}
-                    onSelect={() => panel.setSelected(session.id)}
+                    role="group"
+                    aria-label={session.name}
+                    className="flex items-center gap-0.5"
                   >
-                    <SquareTerminal />
-                    <span className="truncate">{session.name}</span>
-                  </DropdownMenuItem>
+                    <DropdownMenuItem
+                      className="min-w-0 flex-1"
+                      onSelect={() => panel.setSelected(session.id)}
+                    >
+                      <SquareTerminal />
+                      <span className="truncate">{session.name}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      asChild
+                      disabled={deleting || !canDelete(session)}
+                      onSelect={() => deleteSession(session)}
+                    >
+                      <IconButton
+                        label={deleteLabel}
+                        className="justify-center p-0 text-destructive"
+                      >
+                        <Trash2 />
+                      </IconButton>
+                    </DropdownMenuItem>
+                  </div>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
@@ -414,8 +516,8 @@ export function TerminalWorkspace({ projectId }: { projectId?: string }) {
                     setName(session.name)
                   }}
                   onRename={(id) => rename.mutate({ id, value: name.trim() })}
-                  onTerminate={(id) => remove.mutate(id)}
-                  terminating={remove.isPending}
+                  onDelete={deleteSession}
+                  deleting={deleting}
                 />
               </aside>
             </div>
