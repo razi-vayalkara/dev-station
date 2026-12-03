@@ -9,7 +9,7 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | PR-01 | `feat/frontend-foundation` | `main` | Providers, application shell, navigation/status, initial routes, shared states, Kill Port dialog foundation | Initial shadcn setup |
 | PR-02 | `feat/persistence-foundation` | `feat/frontend-foundation` | PostgreSQL/Prisma setup, initial Project and Service schema, migrations, repository/service boundaries | PR-01 |
 | PR-03 | `feat/daemon-foundation` | `feat/persistence-foundation` | Independent Node.js daemon, authenticated loopback HTTP contracts, health/readiness, gateway, and connection lifecycle | PR-02 |
-| PR-04 | `feat/project-registration` | `feat/daemon-foundation` | Directory selection bridge, project registration/listing, missing-path handling | PR-03 |
+| PR-04 | `feat/project-registration` | `feat/daemon-foundation` | Read-only local directory browser, project registration/management, missing-path handling | PR-03 |
 | PR-05 | `feat/service-configuration` | `feat/project-registration` | Frontend/backend/custom service CRUD, commands, working directories, editable ports | PR-04 |
 | PR-06 | `feat/service-process-controls` | `feat/service-configuration` | Start/stop/restart, process-tree ownership, lifecycle reconciliation | PR-05 |
 | PR-07 | `feat/port-management` | `feat/service-process-controls` | Conflict preflight, ports page, ownership lookup, Kill Port execution and safety checks | PR-06 |

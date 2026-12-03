@@ -1,7 +1,7 @@
-import { ArrowLeft, FolderPlus } from "lucide-react"
+import { ArrowLeft } from "lucide-react"
 import Link from "next/link"
 
-import { EmptyState } from "@/components/shared/empty-state"
+import { ProjectForm } from "@/components/projects/project-form"
 import { PageHeader } from "@/components/shared/page-header"
 import { Button } from "@/components/ui/button"
 
@@ -16,12 +16,8 @@ export default function NewProjectPage() {
           Projects
         </Link>
       </Button>
-      <PageHeader title="Add Project" />
-      <EmptyState
-        icon={<FolderPlus />}
-        title="Registration unavailable"
-        description="Choosing and registering a project folder requires local directory access and project storage."
-      />
+      <PageHeader title="Add Project" description="Register an existing local directory with DevStation." />
+      <div className="rounded-xl border p-5"><ProjectForm /></div>
     </div>
   )
 }

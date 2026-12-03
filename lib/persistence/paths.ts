@@ -6,7 +6,7 @@ export interface NormalizedWindowsPath {
 }
 
 const driveAbsolutePath = /^[a-zA-Z]:\\/
-const uncAbsolutePath = /^\\\\[^\\]+\\[^\\]+(?:\\|$)/
+const unsupportedNamespace = /^(?:\\\\[.?]\\|\\[.?]\\)/
 
 export function normalizeWindowsProjectPath(
   input: string
@@ -17,10 +17,12 @@ export function normalizeWindowsProjectPath(
     throw new Error("Project root must be a non-empty Windows path.")
   }
 
-  if (!driveAbsolutePath.test(candidate) && !uncAbsolutePath.test(candidate)) {
-    throw new Error(
-      "Project root must be a drive-qualified or UNC absolute Windows path."
-    )
+  if (unsupportedNamespace.test(candidate) || candidate.startsWith("\\\\")) {
+    throw new Error("Network and device namespace paths are not supported.")
+  }
+
+  if (!driveAbsolutePath.test(candidate)) {
+    throw new Error("Project root must be a drive-qualified absolute Windows path.")
   }
 
   let rootPath = path.win32.normalize(candidate)

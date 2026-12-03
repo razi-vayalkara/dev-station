@@ -1,6 +1,6 @@
 # Daemon development
 
-DevStation's daemon is an independent Node.js process. It owns no UI lifecycle and does not stop merely because Next.js stops. This foundation provides authenticated health, readiness, and safe system metadata only; it does not start projects or expose process, filesystem, port, log, or terminal operations.
+DevStation's daemon is an independent Node.js process. It owns no UI lifecycle and does not stop merely because Next.js stops. It provides authenticated health, readiness, project registration management, and bounded read-only local directory browsing. It does not start projects or expose file contents, filesystem mutation, processes, ports, logs, or terminals.
 
 ## Local configuration
 
@@ -61,8 +61,22 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `GET /health/live` | Daemon version and `live` | Independent of database connectivity |
 | `GET /health/ready` | Database availability and check latency | `503 DATABASE_UNAVAILABLE` on failure or deadline |
 | `GET /system/info` | Version, platform, uptime | No environment, credential, path, or user inventory |
+| `GET /projects` | Ordered project summaries and configured service counts | No per-project filesystem scan |
+| `POST /projects` | Validate and register an existing directory | Duplicate physical/normalized paths return `409` |
+| `GET /projects/:id` | Persisted details and current directory availability | Missing directories do not remove registrations |
+| `PATCH /projects/:id` | Allowlisted metadata and safe root changes | Root changes with services return `PROJECT_HAS_SERVICES` |
+| `DELETE /projects/:id` | Remove registration only | Never removes files; services block removal |
+| `GET /filesystem/roots` | Accessible local drive roots | Remote shares are excluded |
+| `GET /filesystem/directories` | One bounded directory level | Directories only; no recursive scan |
+| `POST /filesystem/validate` | Canonical path and suggested name | Existing accessible directories only |
 
 The browser never calls these endpoints. It calls the fixed same-origin `GET /api/daemon/status` gateway, which can report Not configured, Connected, Degraded, or Disconnected. Connecting is the browser's initial in-flight state.
+
+Project and filesystem calls likewise pass through fixed same-origin Next.js routes. Mutation-style requests require JSON and the gateway CSRF header. The daemon token is constructed only in server code. Gateway responses are `no-store`, upstream contracts are validated, and operating-system errors are reduced to stable application error codes.
+
+## Windows filesystem policy
+
+Supported paths are drive-qualified local absolute paths (`C:\\work`); forward slashes, spaces, Unicode, trailing separators, and drive roots are accepted and normalized. Drive-relative, relative, UNC/network, and `\\?\\`/`\\.\\` device namespace paths are rejected. Comparison is case-insensitive through the stored normalized key. Registration uses real filesystem resolution, so supported junction aliases converge when Node can resolve them; child junctions and symbolic links are not offered during browsing. Directory access can change after registration, so availability is checked on detail requests and never causes automatic removal.
 
 ## Shutdown behavior
 

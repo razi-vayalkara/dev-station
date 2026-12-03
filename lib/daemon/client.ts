@@ -6,6 +6,16 @@ import {
   readinessResponseSchema,
   systemInfoResponseSchema,
 } from "../contracts/daemon.ts"
+import {
+  directoryListingResponseSchema,
+  directoryValidationResponseSchema,
+  filesystemRootsResponseSchema,
+  projectListResponseSchema,
+  projectRemovalResponseSchema,
+  projectResponseSchema,
+  type ProjectCreateInput,
+  type ProjectUpdateInput,
+} from "../contracts/projects.ts"
 import type { DaemonConfig } from "../../daemon/src/config/environment.ts"
 
 export type DaemonFetch = (
@@ -35,19 +45,26 @@ export class DaemonClient {
     private readonly fetchImplementation: DaemonFetch = fetch
   ) {}
 
-  private async request<T>(path: string, schema: z.ZodType<T>): Promise<T> {
+  private async request<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
+    requestBody?: unknown
+  ): Promise<T> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.config.requestTimeoutMs)
 
     let response: Response
     try {
       response = await this.fetchImplementation(new URL(path, this.config.url), {
-        method: "GET",
+        method,
         headers: {
           Accept: "application/json",
           Authorization: `Bearer ${this.config.authToken}`,
           Host: this.config.expectedHost,
+          ...(requestBody === undefined ? {} : { "Content-Type": "application/json" }),
         },
+        body: requestBody === undefined ? undefined : JSON.stringify(requestBody),
         cache: "no-store",
         redirect: "error",
         signal: controller.signal,
@@ -94,5 +111,38 @@ export class DaemonClient {
 
   getSystemInfo() {
     return this.request("/system/info", systemInfoResponseSchema)
+  }
+
+  getProjects() {
+    return this.request("/projects", projectListResponseSchema)
+  }
+
+  createProject(input: ProjectCreateInput) {
+    return this.request("/projects", projectResponseSchema, "POST", input)
+  }
+
+  getProject(id: string) {
+    return this.request(`/projects/${encodeURIComponent(id)}`, projectResponseSchema)
+  }
+
+  updateProject(id: string, input: ProjectUpdateInput) {
+    return this.request(`/projects/${encodeURIComponent(id)}`, projectResponseSchema, "PATCH", input)
+  }
+
+  removeProject(id: string) {
+    return this.request(`/projects/${encodeURIComponent(id)}`, projectRemovalResponseSchema, "DELETE")
+  }
+
+  getFilesystemRoots() {
+    return this.request("/filesystem/roots", filesystemRootsResponseSchema)
+  }
+
+  getDirectories(path: string, limit: number) {
+    const query = new URLSearchParams({ path, limit: String(limit) })
+    return this.request(`/filesystem/directories?${query}`, directoryListingResponseSchema)
+  }
+
+  validateDirectory(path: string) {
+    return this.request("/filesystem/validate", directoryValidationResponseSchema, "POST", { path })
   }
 }
