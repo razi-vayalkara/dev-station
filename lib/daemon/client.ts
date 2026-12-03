@@ -17,6 +17,13 @@ import {
   type ProjectUpdateInput,
 } from "../contracts/projects.ts"
 import type { DaemonConfig } from "../../daemon/src/config/environment.ts"
+import {
+  serviceListResponseSchema,
+  serviceRemovalResponseSchema,
+  serviceResponseSchema,
+  type ServiceCreateInput,
+  type ServiceUpdateInput,
+} from "../contracts/services.ts"
 
 export type DaemonFetch = (
   input: string | URL | Request,
@@ -131,6 +138,26 @@ export class DaemonClient {
 
   removeProject(id: string) {
     return this.request(`/projects/${encodeURIComponent(id)}`, projectRemovalResponseSchema, "DELETE")
+  }
+
+  getServices(projectId: string) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services`, serviceListResponseSchema)
+  }
+
+  createService(projectId: string, input: ServiceCreateInput) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services`, serviceResponseSchema, "POST", input)
+  }
+
+  getService(projectId: string, serviceId: string) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}`, serviceResponseSchema)
+  }
+
+  updateService(projectId: string, serviceId: string, input: ServiceUpdateInput) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}`, serviceResponseSchema, "PATCH", input)
+  }
+
+  removeService(projectId: string, serviceId: string) {
+    return this.request(`/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}`, serviceRemovalResponseSchema, "DELETE")
   }
 
   getFilesystemRoots() {

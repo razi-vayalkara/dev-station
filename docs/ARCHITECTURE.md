@@ -88,6 +88,16 @@ Use explicit transport schemas for HTTP and WebSocket messages. A shared protoco
 
 HTTP is suitable for commands and snapshots. WebSockets are suitable for ordered live events and terminal traffic. Each connection needs authentication, protocol/version negotiation, heartbeat handling, bounded queues, and reconnection/resynchronization rules. A snapshot followed by sequenced events is preferable to assuming all events were received.
 
+## Service configuration
+
+Service configuration follows the daemon-orchestrated project boundary. Framework-independent operations in `lib/persistence/services.ts` scope every read and mutation to a verified parent, preserve deterministic ordering and ordered argument arrays, and translate uniqueness/not-found failures into stable domain errors. Removing a service deletes only its PostgreSQL row.
+
+The daemon resolves both the registered root and proposed working directory with `realpath` before a path-aware relative containment check. The root and accessible descendants are accepted; missing paths, files, outside or sibling-prefix paths, and junction/symlink escapes are rejected. Stored configurations remain readable and report availability if a directory later disappears.
+
+Executables and bounded ordered arguments are stored separately. Validation neither searches for nor invokes executables. Human-readable previews are not shell-safe commands. Optional ports use environment-variable, structured command-argument, or monitoring-only strategies. Command-port arguments are a text array with exactly one literal `{{port}}`; resolution substitutes into a fresh array without parsing, interpolation, or mutation. No strategy writes source or `.env` files, changes the daemon environment, checks availability, or executes a command.
+
+Browser traffic is limited to explicit `/api/projects/[projectId]/services` and `/api/projects/[projectId]/services/[serviceId]` handlers. They preserve Host, Origin, CSRF, strict contract, no-store, deadline, sanitized-error, and server-only token boundaries. Project-scoped TanStack Query keys are invalidated with project queries so durable service counts reconcile after mutations.
+
 ## Process daemon
 
 The implemented foundation lives under `daemon/src/` without creating a workspace or monorepo. `app.ts` builds a testable Hono application, while `index.ts` is the independent executable entry point. A dedicated TypeScript configuration emits ESM JavaScript to `dist/`; production startup runs that output with Node. The daemon imports the framework-independent persistence client directly and imports no Next.js module.

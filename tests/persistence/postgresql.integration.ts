@@ -21,6 +21,13 @@ import {
   removeProject,
   updateProject,
 } from "@/lib/persistence/projects"
+import {
+  createService,
+  getService,
+  listServices,
+  removeService,
+  updateService,
+} from "@/lib/persistence/services"
 
 const testDatabaseName = "devstation_test"
 const database = createDatabaseClient(
@@ -191,19 +198,19 @@ test("persists valid port boundaries and each port configuration strategy", asyn
         configuredPort: 1,
         portStrategy: PortStrategy.ENVIRONMENT_VARIABLE,
         portEnvironmentVariable: "PORT",
-        portArgument: null,
+        portArguments: [],
       },
       {
         configuredPort: 65535,
         portStrategy: PortStrategy.COMMAND_ARGUMENT,
         portEnvironmentVariable: null,
-        portArgument: "--port",
+        portArguments: ["--", "--port", "{{port}}"],
       },
       {
         configuredPort: 3000,
         portStrategy: PortStrategy.MONITOR_ONLY,
         portEnvironmentVariable: null,
-        portArgument: null,
+        portArguments: [],
       },
     ]
     for (const setting of settings) {
@@ -216,7 +223,7 @@ test("persists valid port boundaries and each port configuration strategy", asyn
       })
       const stored = await database.service.findUniqueOrThrow({ where: { id } })
       for (const key of Object.keys(setting) as (keyof typeof setting)[]) {
-        assert.equal(stored[key], setting[key])
+        assert.deepEqual(stored[key], setting[key])
       }
     }
   })
@@ -235,20 +242,18 @@ test("rejects out-of-range ports, inconsistent settings, and blank service field
     const arg = {
       portStrategy: PortStrategy.COMMAND_ARGUMENT,
       configuredPort: 3000,
-      portArgument: "--port",
+      portArguments: ["--port", "{{port}}"],
     }
     const invalidConfigurations = [
       { portEnvironmentVariable: "PORT" },
-      { portArgument: "--port" },
+      { portArguments: ["--port", "{{port}}"] },
       { ...env, configuredPort: null },
       { ...env, portEnvironmentVariable: null },
       { ...env, portEnvironmentVariable: " " },
       { ...env, portEnvironmentVariable: "\t" },
-      { ...env, portArgument: "--port" },
+      { ...env, portArguments: ["{{port}}"] },
       { ...arg, configuredPort: null },
-      { ...arg, portArgument: null },
-      { ...arg, portArgument: " " },
-      { ...arg, portArgument: "\n" },
+      { ...arg, portArguments: [] },
       { ...arg, portEnvironmentVariable: "PORT" },
     ]
 
@@ -342,6 +347,33 @@ test("reuses the process-scoped Prisma client", async () => {
     if (originalUrl === undefined) delete process.env.DATABASE_URL
     else process.env.DATABASE_URL = originalUrl
   }
+})
+
+test("manages project-scoped services through application persistence", async () => {
+  await withProject(async (first) => {
+    await withProject(async (second) => {
+      const created = await createService(first.id, {
+        name: "Web",
+        category: ServiceCategory.FRONTEND,
+        workingDirectory: first.rootPath,
+        executable: "npm",
+        arguments: ["run", "dev", "two words"],
+        configuredPort: 4000,
+        portStrategy: PortStrategy.COMMAND_ARGUMENT,
+        portEnvironmentVariable: null,
+        portArguments: ["--", "--port", "{{port}}"],
+      }, database)
+      assert.equal((await getService(first.id, created.id, database)).id, created.id)
+      assert.deepEqual((await listServices(first.id, database))[0]?.arguments, ["run", "dev", "two words"])
+      const updated = await updateService(first.id, created.id, { name: "Web updated", configuredPort: 4100 }, database)
+      assert.equal(updated.configuredPort, 4100)
+      await assert.rejects(getService(second.id, created.id, database), { code: "SERVICE_NOT_FOUND" })
+      await assert.rejects(createService(first.id, { ...created, id: undefined, name: "Web updated" }, database), { code: "SERVICE_ALREADY_EXISTS" })
+      await removeService(first.id, created.id, database)
+      await assert.rejects(getService(first.id, created.id, database), { code: "SERVICE_NOT_FOUND" })
+      assert.equal((await getProject(first.id, database))?._count.services, 0)
+    })
+  })
 })
 
 test("standalone verification exits promptly on a failed connection without printing credentials", () => {

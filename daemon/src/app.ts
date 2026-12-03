@@ -8,6 +8,7 @@ import type { DaemonConfig } from "./config/environment.ts"
 import { DAEMON_VERSION } from "./config/environment.ts"
 import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
+import { registerServiceRoutes } from "./routes/services.ts"
 import {
   createDatabaseReadinessCheck,
   type ReadinessResult,
@@ -93,6 +94,7 @@ export function createDaemonApp(
     })
   )
 
+  registerServiceRoutes(app)
   registerProjectRoutes(app)
 
   for (const route of ["/health/live", "/health/ready", "/system/info"]) {

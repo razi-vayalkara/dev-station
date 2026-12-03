@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { after, before, test } from "node:test"
 
-import { FilesystemError, inspectDirectory, listDirectories } from "../../daemon/src/services/filesystem.js"
+import { FilesystemError, inspectDirectory, inspectServiceDirectory, listDirectories } from "../../daemon/src/services/filesystem.js"
 
 let fixture = ""
 before(async () => {
@@ -43,5 +43,36 @@ test("lists only immediate directories deterministically with a bound and parent
 test("rejects unsupported network and drive-relative paths", async () => {
   for (const input of ["\\\\server\\share", "C:relative", "\\\\?\\C:\\work"]) {
     await assert.rejects(inspectDirectory(input), (error: unknown) => error instanceof FilesystemError && error.code === "UNSUPPORTED_PATH")
+  }
+})
+
+test("accepts project roots and children while rejecting outside and sibling-prefix directories", async () => {
+  const child = path.join(fixture, "Folder with spaces")
+  assert.equal((await inspectServiceDirectory(fixture, fixture)).displayPath, (await inspectDirectory(fixture)).displayPath)
+  assert.equal((await inspectServiceDirectory(fixture, child)).displayPath, (await inspectDirectory(child)).displayPath)
+  const sibling = `${fixture}-sibling`
+  await mkdir(sibling)
+  try {
+    await assert.rejects(inspectServiceDirectory(fixture, sibling), (error: unknown) => error instanceof FilesystemError && error.code === "INVALID_SERVICE_DIRECTORY")
+  } finally {
+    await rm(sibling, { recursive: true, force: true })
+  }
+})
+
+test("prevents junction or symbolic-link escape when the platform permits fixture creation", async (context) => {
+  const outside = await mkdtemp(path.join(tmpdir(), "devstation-outside-"))
+  const link = path.join(fixture, "escape-link")
+  try {
+    await symlink(outside, link, process.platform === "win32" ? "junction" : "dir")
+  } catch {
+    await rm(outside, { recursive: true, force: true })
+    context.skip("The current account cannot create a reparse-point fixture.")
+    return
+  }
+  try {
+    await assert.rejects(inspectServiceDirectory(fixture, link), (error: unknown) => error instanceof FilesystemError && ["INVALID_PROJECT_DIRECTORY", "INVALID_SERVICE_DIRECTORY"].includes(error.code))
+  } finally {
+    await rm(link, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
   }
 })

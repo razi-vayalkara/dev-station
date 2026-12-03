@@ -9,6 +9,7 @@ export type FilesystemErrorCode =
   | "DIRECTORY_NOT_ACCESSIBLE"
   | "INVALID_PROJECT_DIRECTORY"
   | "UNSUPPORTED_PATH"
+  | "INVALID_SERVICE_DIRECTORY"
 
 export class FilesystemError extends Error {
   constructor(readonly code: FilesystemErrorCode, message: string) {
@@ -70,6 +71,19 @@ export async function getDirectoryAvailability(input: string) {
     }
     return "inaccessible" as const
   }
+}
+
+export async function inspectServiceDirectory(projectRoot: string, candidate: string) {
+  const root = await inspectDirectory(projectRoot)
+  const directory = await inspectDirectory(candidate)
+  const relative = path.win32.relative(root.displayPath, directory.displayPath)
+  if (relative === ".." || relative.startsWith(`..${path.win32.sep}`) || path.win32.isAbsolute(relative)) {
+    throw new FilesystemError(
+      "INVALID_SERVICE_DIRECTORY",
+      "The service working directory must be inside the registered project directory."
+    )
+  }
+  return directory
 }
 
 export async function listFilesystemRoots() {
