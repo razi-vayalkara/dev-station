@@ -12,7 +12,11 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 
 const themes = [
   { value: "light", label: "Light", icon: Sun },
@@ -20,7 +24,7 @@ const themes = [
   { value: "system", label: "System", icon: Laptop },
 ]
 
-export function ThemeSelector() {
+export function ThemeSelector({ rail = false }: { rail?: boolean }) {
   const { theme, setTheme } = useTheme()
 
   return (
@@ -28,14 +32,21 @@ export function ThemeSelector() {
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Change theme">
+            <Button
+              variant="ghost"
+              size="icon"
+              className={rail ? "size-10 text-muted-foreground" : undefined}
+              aria-label="Change theme"
+            >
               <SunMoon aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent sideOffset={6}>Theme</TooltipContent>
+        <TooltipContent side={rail ? "right" : "bottom"} sideOffset={6}>
+          Theme
+        </TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent side={rail ? "right" : "bottom"} align="end">
         <DropdownMenuLabel>Appearance</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={theme} onValueChange={setTheme}>
           {themes.map(({ value, label, icon: Icon }) => (

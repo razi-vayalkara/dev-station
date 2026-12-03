@@ -48,7 +48,7 @@ test("integrated terminal is non-modal, route-independent, and uses accessible s
     separator,
     workspace,
     preferences,
-    navbar,
+    rail,
     status,
     main,
     daemonStatus,
@@ -59,7 +59,7 @@ test("integrated terminal is non-modal, route-independent, and uses accessible s
     readFile("components/terminals/resize-separator.tsx", "utf8"),
     readFile("components/terminals/terminal-workspace.tsx", "utf8"),
     readFile("lib/preferences.ts", "utf8"),
-    readFile("components/app-shell/global-navbar.tsx", "utf8"),
+    readFile("components/app-shell/primary-navigation-rail.tsx", "utf8"),
     readFile("components/app-shell/status-bar.tsx", "utf8"),
     readFile("components/app-shell/main-scroll-area.tsx", "utf8"),
     readFile("components/app-shell/daemon-status.tsx", "utf8"),
@@ -82,8 +82,8 @@ test("integrated terminal is non-modal, route-independent, and uses accessible s
   assert.match(workspace, /data-terminal-session-list/)
   assert.match(workspace, /create\.isPending/)
   assert.doesNotMatch(preferences, /terminalPanelHeight:/)
-  assert.doesNotMatch(navbar, /href: "\/terminal"/)
-  assert.doesNotMatch(navbar, /TerminalPanelToggle/)
+  assert.doesNotMatch(rail, /href: "\/terminal"/)
+  assert.doesNotMatch(rail, /TerminalPanelToggle/)
   assert.match(status, /data-terminal-panel-toggle/)
   assert.match(status, /panel\.toggleTerminal/)
   assert.match(status, /aria-pressed=\{terminalVisible\}/)

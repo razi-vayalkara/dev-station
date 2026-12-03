@@ -674,7 +674,11 @@ try {
       })
     }
     const away = () =>
-      command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 20, y: 200 })
+      command("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 400,
+        y: 200,
+      })
     const absent = async (duration = 700) => {
       const until = Date.now() + duration
       do {
@@ -1336,7 +1340,52 @@ try {
         `${theme} connected daemon class`
       )
       assert.match(connectedPresentation.color, /^(lab|oklch|rgb)/)
+      const surfaces = await evaluate(`(() => {
+        const color = (selector) => getComputedStyle(document.querySelector(selector)).backgroundColor
+        return { dark: document.documentElement.classList.contains('dark'), systemDark: matchMedia('(prefers-color-scheme: dark)').matches,
+          body: color('body'), rail: color('[data-primary-navigation-rail]'), sidebar: color('[data-projects-contextual-sidebar]'),
+          header: color('[data-main-workspace] header'), footer: color('footer'), panel: color('[data-terminal-panel]'),
+          card: getComputedStyle(document.documentElement).getPropertyValue('--card').trim() }
+      })()`)
+      assert.equal(
+        surfaces.dark,
+        theme === "Dark" || (theme === "System" && surfaces.systemDark)
+      )
+      if (surfaces.dark) {
+        for (const region of ["rail", "sidebar", "header", "footer", "panel"])
+          assert.equal(
+            surfaces[region],
+            surfaces.body,
+            `${theme} ${region} background`
+          )
+        assert.notEqual(surfaces.card, surfaces.body)
+      } else if (theme === "Light") {
+        assert.match(
+          surfaces.body,
+          /^(rgb\(255, 255, 255\)|oklch\(1 0 0\)|lab\(100 0 0\))$/
+        )
+      }
+      console.log(`theme_surfaces=${JSON.stringify({ theme, ...surfaces })}`)
     }
+    await command("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "light" }],
+    })
+    await waitFor(
+      () => evaluate("!document.documentElement.classList.contains('dark')"),
+      "System theme resolving to Light"
+    )
+    assert.match(
+      await evaluate("getComputedStyle(document.body).backgroundColor"),
+      /^(rgb\(255, 255, 255\)|oklch\(1 0 0\)|lab\(100 0 0\))$/
+    )
+    await command("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-color-scheme", value: "dark" }],
+    })
+    await waitFor(
+      () => evaluate("document.documentElement.classList.contains('dark')"),
+      "System theme resolving to Dark"
+    )
+    await command("Emulation.setEmulatedMedia", { features: [] })
     await press("New Terminal", "[data-terminal-panel]")
     await see("PS ", ".xterm-rows")
     await typeCommand("Write-Output ('DEVSTATION_'+'BROWSER_OK')")
@@ -1385,7 +1434,7 @@ try {
     await press("Save", "[data-terminal-panel]")
     await see("Global fixture", "[data-terminal-panel]")
     await command("Page.reload")
-    await see("DEVSTATION_BROWSER_OK", ".xterm-rows")
+    await see("AFTER_INTERRUPT", ".xterm-rows")
     const current = (await api("/api/terminals")).body.data.terminals[0]
     await pressLabelPrefix("Terminate ", "[data-terminal-panel]")
     await waitFor(
@@ -1640,7 +1689,7 @@ try {
     await press("Maximize workspace", "[data-bottom-workspace]")
     const logMaximizedBounds = await evaluate(`(() => {
       const panel = document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
-      const nav = document.querySelector('header').getBoundingClientRect()
+      const nav = document.querySelector('[data-main-workspace] header').getBoundingClientRect()
       const status = document.querySelector('footer').getBoundingClientRect()
       const main = document.querySelector('main')
       return { panel: [panel.top, panel.bottom, panel.height], navBottom: nav.bottom, statusTop: status.top,
@@ -1897,7 +1946,7 @@ try {
     await press("Maximize workspace", "[data-terminal-panel]")
     const terminalMaximizedBounds = await evaluate(`(() => {
       const panel = document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
-      const nav = document.querySelector('header').getBoundingClientRect()
+      const nav = document.querySelector('[data-main-workspace] header').getBoundingClientRect()
       const status = document.querySelector('footer').getBoundingClientRect()
       const main = document.querySelector('main')
       return { top: panel.top, bottom: panel.bottom, navBottom: nav.bottom, statusTop: status.top,
@@ -2042,10 +2091,35 @@ try {
     console.log(
       `terminal_panel_height_reset=${JSON.stringify({ defaultPanelHeight, customPanelHeight, reopenedPanelHeight, preMaximizeHeight, resizedListWidth, serviceListWidth, logMaximizedBounds, terminalMaximizedBounds })}`
     )
+    await press("Collapse projects sidebar")
+    await waitFor(
+      () =>
+        evaluate("!document.querySelector('[data-inline-projects-sidebar]')"),
+      "desktop projects sidebar collapse"
+    )
+    await press("Open projects navigation")
+    await waitFor(
+      () =>
+        evaluate("!!document.querySelector('[data-inline-projects-sidebar]')"),
+      "desktop projects sidebar expansion"
+    )
+    assert.equal(
+      await evaluate(
+        "document.querySelector('[data-inline-projects-sidebar]').getBoundingClientRect().width"
+      ),
+      256
+    )
+    assert.equal(
+      await evaluate(
+        "!!document.querySelector('[aria-label=\"Resize projects sidebar\"]')"
+      ),
+      false
+    )
     for (const [width, height] of [
       [320, 500],
       [375, 667],
       [768, 600],
+      [1023, 768],
       [1024, 768],
       [1440, 900],
       [1920, 1080],
@@ -2060,10 +2134,12 @@ try {
       const layout = await evaluate(`(() => {
         const panel = document.querySelector('[data-terminal-panel]').getBoundingClientRect()
         const main = document.querySelector('main').getBoundingClientRect()
-        const nav = document.querySelector('header').getBoundingClientRect()
+        const nav = document.querySelector('[data-main-workspace] header').getBoundingClientRect()
         const status = document.querySelector('footer').getBoundingClientRect()
+        const rail = document.querySelector('[data-primary-navigation-rail]').getBoundingClientRect()
+        const inlineSidebar = document.querySelector('[data-inline-projects-sidebar]')
         return { viewport: [innerWidth, innerHeight], document: [document.documentElement.scrollWidth, document.documentElement.scrollHeight, scrollX, scrollY],
-          panel: [panel.left, panel.top, panel.right, panel.bottom], main: [main.top, main.bottom], nav: [nav.top, nav.bottom], status: [status.top, status.bottom], sessionListVisible: !!document.querySelector('[data-terminal-session-list]')?.getClientRects().length, overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
+          panel: [panel.left, panel.top, panel.right, panel.bottom], main: [main.top, main.bottom], nav: [nav.left, nav.top, nav.right, nav.bottom], status: [status.top, status.bottom], rail: [rail.left, rail.right], inlineSidebarVisible: !!inlineSidebar?.getClientRects().length, inlineSidebarWidth: inlineSidebar?.getBoundingClientRect().width, inlineSidebarBorder: inlineSidebar ? getComputedStyle(inlineSidebar.firstElementChild).borderRightWidth : null, sessionListVisible: !!document.querySelector('[data-terminal-session-list]')?.getClientRects().length, overflow: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > innerWidth + 1).slice(0, 8).map(e => [e.tagName, typeof e.className === 'string' ? e.className : '', Math.round(e.getBoundingClientRect().right)]) }
       })()`)
       console.log(`terminal_panel_layout=${JSON.stringify(layout)}`)
       const statusLayout = await evaluate(`(() => {
@@ -2080,8 +2156,18 @@ try {
           layout.panel[0] >= -1 &&
           layout.panel[2] <= width + 1 &&
           layout.main[1] <= layout.panel[1] + 1 &&
-          layout.nav[0] === 0 &&
+          layout.nav[0] >= layout.rail[1] - 1 &&
           layout.status[1] <= height + 1 &&
+          Math.abs(layout.rail[1] - layout.rail[0] - 56) <= 1 &&
+          layout.inlineSidebarVisible === width >= 1024 &&
+          (width < 1024 || Math.abs(layout.inlineSidebarWidth - 256) <= 1) &&
+          (width < 1024 ||
+            (parseFloat(layout.inlineSidebarBorder) > 0 &&
+              parseFloat(layout.inlineSidebarBorder) <= 1.5)) &&
+          (width < 1024 ||
+            Math.abs(
+              layout.nav[0] - layout.rail[1] - layout.inlineSidebarWidth
+            ) <= 1) &&
           layout.sessionListVisible === width >= 640,
         `terminal panel at ${width}x${height}: ${JSON.stringify(layout)}`
       )
@@ -2092,6 +2178,34 @@ try {
       )
       assert.equal(statusLayout.text.includes("Local control plane"), false)
       assert.equal(statusLayout.logs, 0)
+      if (width === 768) {
+        await press("Open projects navigation")
+        assert.equal(
+          await evaluate(
+            "!!document.querySelector('[data-projects-navigation-drawer]')"
+          ),
+          true
+        )
+        await command("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+        })
+        await command("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+        })
+        await waitFor(
+          () =>
+            evaluate(
+              "!document.querySelector('[data-projects-navigation-drawer]')"
+            ),
+          "responsive projects drawer dismissal"
+        )
+      }
       await press("Maximize workspace", "[data-terminal-panel]")
       const responsiveMaximized = await evaluate(`(() => {
         const panel=document.querySelector('[data-bottom-workspace]').getBoundingClientRect()
@@ -2862,7 +2976,7 @@ try {
     await press("Collapse panel", "[data-bottom-workspace]")
 
     for (const theme of ["Light", "Dark", "System"]) {
-      await click(control("Change theme", "header"), "theme selector")
+      await click(control("Change theme"), "theme selector")
       const item = `([...document.querySelectorAll('[role=menuitemradio]')].find(node=>node.textContent.trim()===${literal(theme)}))`
       await waitFor(() => evaluate(`Boolean(${item})`), `${theme} theme option`)
       await evaluate(`${item}.click()`)
