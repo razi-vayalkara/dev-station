@@ -1,13 +1,19 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { useCallback, useRef, useState } from "react"
+import { Suspense, useCallback, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 
 import { MainWorkspaceHeader } from "@/components/app-shell/main-workspace-header"
 import { MainScrollArea } from "@/components/app-shell/main-scroll-area"
 import { PrimaryNavigationRail } from "@/components/app-shell/primary-navigation-rail"
 import { StatusBar } from "@/components/app-shell/status-bar"
+import { PortsWorkspaceProvider } from "@/components/ports/ports-workspace-provider"
+import {
+  PortsContextualSidebar,
+  PortWorkspaceContent,
+  SelectedPortHeader,
+} from "@/components/ports/ports-workspace"
 import { ProjectsContextualSidebar } from "@/components/projects/projects-contextual-sidebar"
 import { ProjectManagementDialogProvider } from "@/components/projects/project-management-dialogs"
 import {
@@ -25,17 +31,22 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const activeModule = moduleFromPathname(pathname)
   const { preferences } = usePreferences()
+  const isPorts = activeModule === "ports"
+  const collapseKey = isPorts
+    ? "portSidebarCollapsed"
+    : "projectSidebarCollapsed"
+  const sidebarCollapsed = preferences[collapseKey]
   const [drawerOpen, setDrawerOpen] = useState(false)
   const projectsNavigationButton = useRef<HTMLButtonElement>(null)
   const afterDrawerClose = useRef<(() => void) | null>(null)
 
   const openProjectsNavigation = useCallback(() => {
     if (window.matchMedia("(min-width: 1024px)").matches) {
-      setPreference("projectSidebarCollapsed", false)
+      setPreference(collapseKey, false)
       return
     }
     setDrawerOpen(true)
-  }, [])
+  }, [collapseKey])
 
   return (
     <div className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden">
@@ -74,20 +85,38 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
               </div>
             </div>
           )}
+        {isPorts && !sidebarCollapsed && (
+          <div
+            data-inline-ports-sidebar
+            className="hidden min-h-0 w-64 shrink-0 border-r lg:flex"
+          >
+            <PortsContextualSidebar
+              onCollapse={() => {
+                setPreference("portSidebarCollapsed", true)
+                requestAnimationFrame(() =>
+                  projectsNavigationButton.current?.focus()
+                )
+              }}
+            />
+          </div>
+        )}
         <div
           data-main-workspace
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
           <MainWorkspaceHeader
             projectsNavigationButton={projectsNavigationButton}
-            sidebarCollapsed={preferences.projectSidebarCollapsed}
+            sidebarCollapsed={sidebarCollapsed}
             onOpenProjects={openProjectsNavigation}
           />
+          {isPorts && <SelectedPortHeader />}
           <div
             data-app-workspace
             className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           >
-            <MainScrollArea>{children}</MainScrollArea>
+            <MainScrollArea>
+              {isPorts ? <PortWorkspaceContent /> : children}
+            </MainScrollArea>
             <IntegratedTerminalPanel />
           </div>
         </div>
@@ -106,22 +135,34 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
               nextAction?.()
             }}
             className="top-0 bottom-0 left-14 h-dvh w-[min(20rem,calc(100vw-3.5rem))] max-w-none translate-x-0 translate-y-0 gap-0 rounded-none p-0 sm:max-w-none"
-            data-projects-navigation-drawer
+            data-projects-navigation-drawer={isPorts ? undefined : ""}
+            data-ports-navigation-drawer={isPorts ? "" : undefined}
           >
-            <DialogTitle className="sr-only">Projects navigation</DialogTitle>
+            <DialogTitle className="sr-only">
+              {isPorts ? "Ports" : "Projects"} navigation
+            </DialogTitle>
             <DialogDescription className="sr-only">
-              Search and open registered DevStation projects.
+              {isPorts
+                ? "Search active development listeners."
+                : "Search and open registered DevStation projects."}
             </DialogDescription>
-            <ProjectsContextualSidebar
-              mode="drawer"
-              onManageProject={(open) => {
-                afterDrawerClose.current = () =>
-                  open(() => projectsNavigationButton.current?.focus())
-                setDrawerOpen(false)
-              }}
-              onCollapse={() => setDrawerOpen(false)}
-              onNavigate={() => setDrawerOpen(false)}
-            />
+            {isPorts ? (
+              <PortsContextualSidebar
+                onCollapse={() => setDrawerOpen(false)}
+                onNavigate={() => setDrawerOpen(false)}
+              />
+            ) : (
+              <ProjectsContextualSidebar
+                mode="drawer"
+                onManageProject={(open) => {
+                  afterDrawerClose.current = () =>
+                    open(() => projectsNavigationButton.current?.focus())
+                  setDrawerOpen(false)
+                }}
+                onCollapse={() => setDrawerOpen(false)}
+                onNavigate={() => setDrawerOpen(false)}
+              />
+            )}
           </DialogContent>
         )}
       </Dialog>
@@ -130,10 +171,18 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname()
+  const layout = <ApplicationShellLayout>{children}</ApplicationShellLayout>
   return (
     <TerminalPanelProvider>
       <ProjectManagementDialogProvider>
-        <ApplicationShellLayout>{children}</ApplicationShellLayout>
+        {moduleFromPathname(pathname) === "ports" ? (
+          <Suspense fallback={layout}>
+            <PortsWorkspaceProvider>{layout}</PortsWorkspaceProvider>
+          </Suspense>
+        ) : (
+          layout
+        )}
       </ProjectManagementDialogProvider>
     </TerminalPanelProvider>
   )

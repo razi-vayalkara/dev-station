@@ -1,5 +1,6 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type {
+  DevelopmentPort,
   LocalListener,
   ListenerOwnership,
   PortInspectionData,
@@ -87,6 +88,16 @@ function listenerKey(listener: NativeListener): string {
   ].join(":")
 }
 
+function processIdentityKey(
+  process: Pick<NativeListener["process"], "pid" | "creationTime">
+): string {
+  return `${process.pid}:${process.creationTime ?? "unknown"}`
+}
+
+function hashIdentity(...parts: (string | number)[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex")
+}
+
 function sameEndpoint(left: NativeListener, right: NativeListener): boolean {
   return (
     left.protocol === right.protocol &&
@@ -127,6 +138,7 @@ export class PortManager {
   private readonly confirmations = new Map<string, Confirmation>()
   private readonly terminating = new Set<string>()
   private inFlightInventory?: Promise<NativeInventory>
+  private inFlightDevelopment?: ReturnType<PortManager["projectListeners"]>
 
   constructor(
     private readonly processes: ProcessManager,
@@ -177,7 +189,7 @@ export class PortManager {
       if (this.protectedPorts.has(listener.localPort))
         protectedPids.add(listener.process.pid)
     const ownershipByPid = new Map<
-      number,
+      string,
       Awaited<ReturnType<ProcessManager["resolveManagedOwnership"]>>
     >()
     const identities = [
@@ -186,9 +198,10 @@ export class PortManager {
           .filter(
             (listener) =>
               listener.metadataStatus === "VERIFIED" &&
-              listener.process.creationTime
+              listener.process.creationTime &&
+              !this.protected(listener, protectedPids)
           )
-          .map(({ process }) => [process.pid, process])
+          .map(({ process }) => [processIdentityKey(process), process])
       ).values(),
     ]
     const deadline = performance.now() + 900
@@ -202,14 +215,14 @@ export class PortManager {
           .slice(offset, offset + 8)
           .map(async ({ pid, creationTime }) => {
             ownershipByPid.set(
-              pid,
+              processIdentityKey({ pid, creationTime }),
               await this.processes.resolveManagedOwnership(pid, creationTime!)
             )
           })
       )
     }
     return native.map((listener) => {
-      const managed = ownershipByPid.get(listener.process.pid)
+      const managed = ownershipByPid.get(processIdentityKey(listener.process))
       let ownership: ListenerOwnership
       let eligible = false
       let reasonCode: string
@@ -344,6 +357,117 @@ export class PortManager {
         : [],
       summary: this.summary(listeners),
     }
+  }
+
+  async developmentInventory(port?: number) {
+    this.inFlightDevelopment ??= this.nativeInventory()
+      .then((native) => this.projectListeners(native))
+      .finally(() => {
+        this.inFlightDevelopment = undefined
+      })
+    const { running, byPort, truncated, ownershipIncomplete } =
+      await this.inFlightDevelopment
+    return port === undefined
+      ? { listeners: running, truncated: truncated || ownershipIncomplete }
+      : { listeners: byPort.get(port) ?? [], truncated }
+  }
+
+  private async projectListeners(native: NativeInventory) {
+    const classified = await this.classify(native.listeners, false)
+    const groups = new Map<string, DevelopmentPort>()
+    const seenEndpoints = new Set<string>()
+    let ownershipIncomplete = false
+    for (const [index, listener] of classified.entries()) {
+      const source = native.listeners[index]
+      const {
+        ownership,
+        process,
+        localPort,
+        protocol,
+        addressFamily,
+        localAddress,
+        scopeId,
+      } = listener
+      if (ownership.kind === "UNKNOWN" && source.metadataStatus === "VERIFIED")
+        ownershipIncomplete = true
+      const webHost =
+        protocol === "TCP" &&
+        ownership.kind !== "PROTECTED" &&
+        ownership.kind !== "UNKNOWN"
+          ? source.loopbackHttpHost
+          : undefined
+      const executionId = ownership.executionId ?? ""
+      const id = hashIdentity(
+        localPort,
+        processIdentityKey(process),
+        process.creationTime
+          ? executionId
+          : `${listener.id}:${listener.inspectedAt}`
+      )
+      const endpoint = {
+        id: hashIdentity(listener.id, executionId),
+        protocol,
+        addressFamily,
+        localAddress,
+        scopeId,
+      }
+      const webUrl = webHost ? `http://${webHost}:${localPort}/` : null
+      let group = groups.get(id)
+      if (!group) {
+        const { projectId, projectName, serviceId, serviceName } = ownership
+        group = {
+          id,
+          port: localPort,
+          pid: process.pid,
+          processName: process.name,
+          endpoints: [],
+          webUrl,
+          ownership:
+            ownership.kind === "MANAGED" &&
+            projectId &&
+            projectName &&
+            serviceId &&
+            serviceName &&
+            executionId
+              ? {
+                  kind: "MANAGED",
+                  projectId,
+                  projectName,
+                  serviceId,
+                  serviceName,
+                  executionId,
+                  capturedLogs: this.processes.logs.hasExecution(
+                    projectId,
+                    serviceId,
+                    executionId
+                  ),
+                }
+              : {
+                  kind:
+                    ownership.kind === "MANAGED" ? "UNKNOWN" : ownership.kind,
+                },
+        }
+        groups.set(id, group)
+      }
+      if (!seenEndpoints.has(endpoint.id)) {
+        seenEndpoints.add(endpoint.id)
+        group.endpoints.push(endpoint)
+      }
+      group.webUrl ??= webUrl
+    }
+    const running: DevelopmentPort[] = []
+    const byPort = new Map<number, DevelopmentPort[]>()
+    for (const listener of groups.values()) {
+      const entries = byPort.get(listener.port) ?? []
+      entries.push(listener)
+      byPort.set(listener.port, entries)
+      if (
+        listener.ownership.kind === "MANAGED" ||
+        (listener.ownership.kind === "EXTERNAL" && listener.webUrl !== null)
+      )
+        running.push(listener)
+    }
+    return { running, byPort, truncated: native.truncated, ownershipIncomplete }
   }
 
   async inspect(port: number): Promise<PortInspectionData> {

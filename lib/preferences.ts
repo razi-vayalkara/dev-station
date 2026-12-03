@@ -62,6 +62,7 @@ const preferencesSchema = z.object({
   terminalSessionListVisible: z.boolean().catch(true),
   serviceLogListWidth: z.number().int().min(160).max(420).catch(220),
   projectSidebarCollapsed: z.boolean().catch(false),
+  portSidebarCollapsed: z.boolean().catch(false),
   recentProjects: z.unknown().optional().transform(normalizeRecentProjects),
 })
 
@@ -80,6 +81,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   terminalSessionListVisible: true,
   serviceLogListWidth: 220,
   projectSidebarCollapsed: false,
+  portSidebarCollapsed: false,
   recentProjects: [],
 })
 

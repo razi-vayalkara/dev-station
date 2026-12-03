@@ -1,5 +1,11 @@
 # DevStation Product Specification
 
+## Development Ports workspace
+
+Ports lists active managed development listeners and external development servers with verified process evidence. Search matches port, process, service and project. Selecting a listener opens a compact contextual header and starts the integrated Service Logs workspace in maximized mode when the associated execution captured output. The header stays visible during maximize and collapse. A stopped listener can retain its inspection and execution context while a replacement appears as a separate selectable listener.
+
+The Ports navbar contains Kill port. Explicit inspection can still show listeners outside the development list, and stopping any owner requires a fresh confirmation. Browser actions appear only for recognized local HTTP endpoints. Port Details shows observed endpoints and verified owner information. See [PR-25 Development Ports Workspace](prs/PR-25-development-ports-workspace.md).
+
 ## Service Overview actions (PR-24)
 
 Back to project services is a ghost-styled link that returns to the owning registered project's services page.
@@ -79,7 +85,7 @@ The user opens the shared Create Project dialog from Home or contextual navigati
 
 ### Project management
 
-Project detail, Ports, and Settings pages use the full padded main workspace width. The Services container encloses the header, actions, and flat service rows, with a separator below the header and between adjacent services. Home centers the full welcome group in the space above the bottom workspace, with main-region scrolling when height is limited. Dialogs and form controls retain their width limits.
+Project detail and Settings use the full padded main workspace width. Ports keeps its selected context immediately above the integrated workspace. The Services container encloses the header, actions, and flat service rows, with a separator below the header and between adjacent services. Home centers the full welcome group in the space above the bottom workspace, with main-region scrolling when height is limited. Dialogs and form controls retain their width limits.
 
 The default Services list is a compact control center with name, category, runtime status, running profile, and accessible icon actions. The section header contains the project-scoped execution-environment selector, Start All, and Stop All. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where configuration, runtime diagnostics, environment management, lifecycle actions, logs, and removal remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
 
@@ -91,7 +97,7 @@ Users can add frontend, backend, and custom services; edit names, commands, work
 
 ### Port management
 
-The `/ports` route lists listening ports visible to DevStation, owning process details when available, and associations to registered services. The global navbar exposes a Kill Port action that opens a confirmation dialog. The dialog requires a port, resolves current ownership, explains impact, and obtains explicit confirmation before termination. The product must re-check ownership immediately before killing to reduce time-of-check/time-of-use risk.
+The `/ports` route lists verified development listeners and offers a separate numeric inspection of current owners. The Ports navbar exposes Kill port and opens the existing confirmation dialog. The dialog requires a port, resolves current ownership, explains impact, and obtains explicit confirmation before termination. The product must re-check ownership immediately before killing to reduce time-of-check/time-of-use risk.
 
 ### Terminal workspace
 
@@ -103,9 +109,9 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 
 ## Global application structure
 
-- A 56 px primary navigation rail for Projects, Ports, theme, and Settings; a fixed 256 px contextual Projects sidebar on desktop, with a semantic right border, a persisted collapse preference, and no width resize control.
-- The contextual sidebar contains search, Create Project, Add Project, registered projects, and project context actions. Below 1024 px it opens as a temporary drawer.
-- The workspace header exposes Kill Port. The full-width status bar exposes the integrated Terminal workspace toggle.
+- A 56 px primary navigation rail for Projects, Ports, theme, and Settings; fixed 256 px contextual Projects and Ports sidebars on desktop, with a semantic right border, a persisted collapse preference, and no width resize control.
+- The Projects sidebar contains search, Create Project, Add Project, and project actions. The Ports sidebar contains search and verified development listeners. Below 1024 px the active sidebar opens as a temporary drawer.
+- The Ports workspace header exposes Kill port. The full-width status bar exposes the integrated Terminal workspace toggle.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
 - Project selection follows the route; the contextual project list, Home selector, and recent-history reconciliation share the same project query cache.
 - Dark mode uses the existing sidebar surface token as the application base background while retaining distinct cards, controls, and state surfaces. Light mode retains its established background.

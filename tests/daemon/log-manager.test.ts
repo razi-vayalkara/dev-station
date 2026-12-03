@@ -236,3 +236,42 @@ test("subscriber limits, slow subscriber overflow, and shutdown are bounded and 
   assert.equal(logs.subscriberCount(), 0)
   assert.deepEqual(await active[Symbol.asyncIterator]().next(), { value: undefined, done: true })
 })
+
+test("a pinned log subscription replays only its retained execution after restart", async () => {
+  const logs = new LogManager()
+  const project = "e79bdd42-4087-411e-bd4d-3581da380703"
+  const service = "ade18ad3-1ac4-4f5a-ae76-79f1ec0ddfcf"
+  const oldId = "3efc9124-e731-4c6e-892a-0fc9bebe27a1"
+  const newId = "519c08d8-b818-4c22-a760-98582304e52e"
+  logs.startExecution(project, service, oldId)
+  logs.ingest(service, oldId, "stdout", Buffer.from("first fixture\n"))
+  logs.completeExecution(project, service, oldId, "first fixture completed")
+  const subscription = logs.subscribe(project, service, undefined, true, oldId)
+  const iterator = subscription[Symbol.asyncIterator]()
+  try {
+    logs.startExecution(project, service, newId)
+    logs.ingest(service, newId, "stdout", Buffer.from("replacement fixture\n"))
+    const retained = logs.snapshot(project, service, oldId).execution
+    assert.equal(retained?.executionId, oldId)
+    assert.equal(logs.snapshot(project, service).execution?.executionId, newId)
+    assert.equal(logs.snapshot(newId, service, oldId).execution, null)
+    const events = []
+    for (let index = 0; index <= retained!.records.length; index++)
+      events.push((await iterator.next()).value)
+    subscription.push({
+      type: "heartbeat",
+      capturedAt: new Date().toISOString(),
+    })
+    assert.equal((await iterator.next()).value?.type, "heartbeat")
+    assert.ok(
+      events.every((event) =>
+        event.type === "record"
+          ? event.record.executionId === oldId
+          : event.executionId === oldId
+      )
+    )
+  } finally {
+    subscription.close()
+    await iterator.return?.()
+  }
+})

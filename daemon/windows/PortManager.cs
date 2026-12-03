@@ -65,7 +65,24 @@ internal static class PortManager
     private sealed class Identity
     {
         public string Name = "", Path = "", Creation = "", Session = "", Status = "INACCESSIBLE";
+        public int HttpPort;
+        public string HttpBind = "";
     }
+
+    // ProcessCommandLineInformation is optional. Unsupported or denied queries omit web evidence.
+    private const int ProcessCommandLineInformation = 60;
+    private const int MaxCommandLineBytes = 8192;
+    private const int MaxDevelopmentInspections = 64;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeString { public ushort Length, MaximumLength; public IntPtr Buffer; }
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(SafeFileHandle process, int informationClass, IntPtr buffer, int capacity, out int returned);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr CommandLineToArgvW(string commandLine, out int count);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
 
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order, int family, int tableClass, uint reserved);
@@ -228,7 +245,60 @@ internal static class PortManager
         return ((ulong)time.High << 32) | time.Low;
     }
 
-    private static Identity Inspect(uint pid)
+    private static string Argument(IntPtr argv, int index)
+    {
+        return Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, index * IntPtr.Size));
+    }
+
+    private static void InspectDevelopmentServer(SafeFileHandle process, Identity identity)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(MaxCommandLineBytes);
+        try
+        {
+            int returned;
+            if (NtQueryInformationProcess(process, ProcessCommandLineInformation, buffer, MaxCommandLineBytes, out returned) != 0 ||
+                returned < Marshal.SizeOf(typeof(UnicodeString)) || returned > MaxCommandLineBytes) return;
+            UnicodeString value = (UnicodeString)Marshal.PtrToStructure(buffer, typeof(UnicodeString));
+            long offset = value.Buffer.ToInt64() - buffer.ToInt64();
+            if (offset < Marshal.SizeOf(typeof(UnicodeString)) || offset > returned ||
+                value.Length == 0 || value.Length % 2 != 0 || value.Length > returned - offset) return;
+            string command = Marshal.PtrToStringUni(value.Buffer, value.Length / 2);
+            if (command.IndexOf((char)0) >= 0) return;
+            int count;
+            IntPtr argv = CommandLineToArgvW(command, out count);
+            if (argv == IntPtr.Zero) return;
+            try
+            {
+                // Isolated Python loads the standard-library module without project or PYTHONPATH shadowing.
+                // This grammar deliberately excludes all other flags, including TLS and CGI options.
+                if (count != 7 || Argument(argv, 1) != "-I" || Argument(argv, 2) != "-m" ||
+                    Argument(argv, 3) != "http.server" || Argument(argv, 5) != "--bind") return;
+                int port;
+                if (!int.TryParse(Argument(argv, 4), NumberStyles.None, CultureInfo.InvariantCulture, out port) ||
+                    port < 1 || port > 65535) return;
+                string address = Argument(argv, 6);
+                if (address != "127.0.0.1" && address != "::1" && address != "0.0.0.0" && address != "::") return;
+                identity.HttpPort = port;
+                identity.HttpBind = address;
+            }
+            finally { LocalFree(argv); }
+        }
+        finally
+        {
+            // The native buffer may contain unrelated secret-bearing arguments.
+            Marshal.Copy(new byte[MaxCommandLineBytes], 0, buffer, MaxCommandLineBytes);
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static string LocalHttpHost(Endpoint endpoint, Identity identity)
+    {
+        if (endpoint.Protocol != "TCP" || endpoint.Port != identity.HttpPort ||
+            endpoint.Address != identity.HttpBind || endpoint.Scope != 0) return "";
+        return endpoint.Family == "IPV6" ? "[::1]" : "127.0.0.1";
+    }
+
+    private static Identity Inspect(uint pid, ref int developmentBudget)
     {
         var identity = new Identity();
         if (pid == 0) return identity;
@@ -250,6 +320,14 @@ internal static class PortManager
             if (WaitForSingleObject(process, 0) != WaitTimeout) return new Identity();
             identity.Status = identity.Name.Length > 0 && identity.Session.Length > 0
                 ? (EligibleBoundary(process) ? "VERIFIED" : "RESTRICTED") : "PARTIAL";
+            if (identity.Status == "VERIFIED" && developmentBudget > 0 &&
+                (identity.Name.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+                 identity.Name.Equals("python3.exe", StringComparison.OrdinalIgnoreCase)))
+            {
+                developmentBudget--;
+                InspectDevelopmentServer(process, identity);
+                if (WaitForSingleObject(process, 0) != WaitTimeout) return new Identity();
+            }
             return identity;
         }
     }
@@ -259,13 +337,14 @@ internal static class PortManager
         long sampledBy = DateTime.UtcNow.ToFileTimeUtc();
         List<Endpoint> endpoints = Enumerate();
         var identities = new Dictionary<uint, Identity>();
-        Console.WriteLine("V 1");
+        int developmentBudget = MaxDevelopmentInspections;
+        Console.WriteLine("V 2");
         foreach (Endpoint endpoint in endpoints)
         {
             Identity identity;
             if (!identities.TryGetValue(endpoint.Pid, out identity))
             {
-                identity = Inspect(endpoint.Pid);
+                identity = Inspect(endpoint.Pid, ref developmentBudget);
                 ulong created;
                 if (ulong.TryParse(identity.Creation, out created) && created >= (ulong)sampledBy) identity = new Identity();
                 identities.Add(endpoint.Pid, identity);
@@ -275,7 +354,7 @@ internal static class PortManager
                 endpoint.Protocol, endpoint.Family, endpoint.Address,
                 endpoint.Scope.ToString(CultureInfo.InvariantCulture), endpoint.Port.ToString(CultureInfo.InvariantCulture),
                 endpoint.Pid.ToString(CultureInfo.InvariantCulture), identity.Name, identity.Path,
-                identity.Creation, identity.Session, identity.Status
+                identity.Creation, identity.Session, identity.Status, LocalHttpHost(endpoint, identity)
             }));
         }
         Console.WriteLine("E " + endpoints.Count.ToString(CultureInfo.InvariantCulture) + " " + (endpoints.Count >= MaxRows ? "1" : "0"));

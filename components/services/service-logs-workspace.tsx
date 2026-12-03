@@ -31,6 +31,29 @@ const activeStatuses = new Set(["STARTING", "RUNNING", "STOPPING", "UNKNOWN"])
 
 export function ServiceLogsWorkspace() {
   const panel = useTerminalPanel()
+  const service = panel.service
+  if (service?.executionId && service.serviceName) {
+    return (
+      <section
+        data-service-logs-workspace
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <WorkspaceHeader />
+        <ServiceLogContent
+          key={service.executionId}
+          projectId={service.projectId}
+          projectName={service.projectName}
+          service={{ id: service.serviceId, name: service.serviceName }}
+          executionId={service.executionId}
+        />
+      </section>
+    )
+  }
+  return <ProjectServiceLogsWorkspace />
+}
+
+function ProjectServiceLogsWorkspace() {
+  const panel = useTerminalPanel()
   const container = useRef<HTMLElement>(null)
   const [availableWidth, setAvailableWidth] = useState(900)
   const context = panel.service

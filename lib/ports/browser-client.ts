@@ -2,6 +2,7 @@ import type { z } from "zod"
 
 import { errorEnvelopeSchema } from "../contracts/api"
 import {
+  developmentPortResponseSchema,
   portInspectionResponseSchema,
   portInventoryResponseSchema,
   portTerminationResponseSchema,
@@ -59,8 +60,22 @@ async function request<T>(
 }
 
 export const portKeys = {
-  all: ["ports", "inventory"] as const,
+  all: ["ports"] as const,
+  inventory: ["ports", "inventory"] as const,
+  development: (port?: number) =>
+    ["ports", "development", port ?? "running"] as const,
   inspection: (port: number) => ["ports", "inspection", port] as const,
+}
+
+export async function fetchDevelopmentPorts(
+  port?: number,
+  signal?: AbortSignal
+) {
+  const path =
+    port === undefined
+      ? "/api/ports/development"
+      : `/api/ports/development/${port}`
+  return (await request(path, developmentPortResponseSchema, { signal })).data
 }
 
 export async function fetchPortInventory(signal?: AbortSignal) {

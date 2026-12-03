@@ -182,3 +182,119 @@ test("port gateway validates upstream responses and sanitizes native failures", 
   assert.equal(failed.status, 503)
   assert.doesNotMatch(JSON.stringify(await failed.json()), /raw native secret/)
 })
+
+test("development port gateway validates the fixed route and rejects unsanitized fields", async () => {
+  const seen: string[] = []
+  const fetcher: DaemonFetch = async (input) => {
+    seen.push(String(input))
+    return Response.json({
+      ok: true,
+      data: { listeners: [], truncated: false },
+    })
+  }
+  const url = "http://127.0.0.1:7700/api/ports/development"
+  assert.equal(
+    (
+      await handlePortGateway(
+        local(url),
+        { kind: "development" },
+        environment,
+        fetcher
+      )
+    ).status,
+    200
+  )
+  assert.equal(
+    (
+      await handlePortGateway(
+        local(`${url}/8765`),
+        { kind: "development", port: "8765" },
+        environment,
+        fetcher
+      )
+    ).status,
+    200
+  )
+  assert.equal(
+    (
+      await handlePortGateway(
+        local(`${url}/65536`),
+        { kind: "development", port: "65536" },
+        environment,
+        fetcher
+      )
+    ).status,
+    400
+  )
+  assert.equal(
+    (
+      await handlePortGateway(
+        local(`${url}?path=other`),
+        { kind: "development" },
+        environment,
+        fetcher
+      )
+    ).status,
+    400
+  )
+  assert.deepEqual(seen, [
+    "http://127.0.0.1:7701/ports/development",
+    "http://127.0.0.1:7701/ports/development/8765",
+  ])
+  const unsafe: DaemonFetch = async () =>
+    Response.json({
+      ok: true,
+      data: {
+        listeners: [],
+        truncated: false,
+        commandLine: "fixture-private-value",
+      },
+    })
+  const response = await handlePortGateway(
+    local(url),
+    { kind: "development" },
+    environment,
+    unsafe
+  )
+  assert.equal(response.status, 502)
+  assert.doesNotMatch(await response.text(), /fixture-private-value/)
+
+  const fixture = {
+    id: "a".repeat(64),
+    port: 8765,
+    pid: 9001,
+    processName: "python.exe",
+    ownership: { kind: "EXTERNAL" },
+    endpoints: [
+      {
+        id: "b".repeat(64),
+        protocol: "TCP",
+        addressFamily: "IPV4",
+        localAddress: "0.0.0.0",
+        scopeId: null,
+      },
+    ],
+    webUrl: "http://127.0.0.1:8765/",
+  }
+  for (const [row, expected] of [
+    [fixture, 200],
+    [{ ...fixture, webUrl: "http://127.0.0.1:8766/" }, 502],
+    [{ ...fixture, webUrl: "http://[::1]:8765/" }, 502],
+    [
+      { ...fixture, endpoints: [{ ...fixture.endpoints[0], protocol: "UDP" }] },
+      502,
+    ],
+  ] as const) {
+    const result = await handlePortGateway(
+      local(url),
+      { kind: "development" },
+      environment,
+      async () =>
+        Response.json({
+          ok: true,
+          data: { listeners: [row], truncated: false },
+        })
+    )
+    assert.equal(result.status, expected)
+  }
+})

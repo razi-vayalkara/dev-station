@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { once } from "node:events"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createServer } from "node:net"
 import { createSocket } from "node:dgram"
 import test from "node:test"
@@ -9,6 +12,7 @@ import type {
   ManagedProcessOwnership,
   ProcessManager,
 } from "../../daemon/src/process/manager.ts"
+import { LogManager } from "../../daemon/src/logs/manager.ts"
 import { NodeProcessAdapter } from "../../daemon/src/process/adapter.ts"
 import {
   PortManagementError,
@@ -150,6 +154,7 @@ function fakeProcesses(owner: ManagedProcessOwnership | null = null) {
   const stopped: Array<{ owner: ManagedProcessOwnership; pid: number }> = []
   return {
     value: {
+      logs: new LogManager(),
       resolveManagedOwnership: async (pid: number) => ({
         owner: owner && pid === 9001 ? owner : null,
         unresolved: false,
@@ -500,28 +505,32 @@ test(
   { skip: process.platform !== "win32" },
   async () => {
     const adapter = new NodeProcessAdapter()
+    const fixture = await mkdtemp(join(tmpdir(), "devstation-port-job-"))
+    const releaseRoot = join(fixture, "release-root")
     const script =
-      "const{spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true});c.unref();console.log(c.pid)"
+      "const{spawn}=require('node:child_process');const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',detached:true,windowsHide:true});c.unref();console.log(c.pid);const timer=setInterval(()=>{if(require('node:fs').existsSync(process.argv[1]))clearInterval(timer)},20)"
     const owned = adapter.spawn({
       executable: process.execPath,
-      arguments: ["-e", script],
-      cwd: process.cwd(),
+      arguments: ["-e", script, releaseRoot],
+      cwd: fixture,
       env: process.env,
     })
     try {
       const rootExit = once(owned, "rootExit")
+      const descendant = once(owned.stdout!, "data")
       await once(owned, "spawn")
       const rootPid = owned.pid!
-      const descendantPid = Number(
-        (await once(owned.stdout!, "data"))[0].toString().trim()
-      )
+      const descendantPid = Number((await descendant)[0].toString().trim())
       assert.equal(await owned.containsPid?.(rootPid), true)
+      await writeFile(releaseRoot, "")
       await rootExit
       assert.equal(await owned.containsPid?.(descendantPid), true)
+      const jobExit = once(owned, "exit")
       await adapter.terminateTree(owned, false)
-      await once(owned, "exit")
+      await jobExit
     } finally {
       if (owned.exitCode === null) await adapter.terminateTree(owned, true)
+      await rm(fixture, { recursive: true, force: true })
     }
   }
 )
@@ -565,3 +574,202 @@ test(
     }
   }
 )
+
+const developmentOwner = {
+  projectId: "9f985f19-0cfe-4867-9fb3-4b0779a222e1",
+  serviceId: "42bb44e0-b92a-4dde-b3bd-9e1ef6295b88",
+  executionId: "235b9a68-55b0-4b16-bb41-a032fc23fcf5",
+  projectName: "Fixture project",
+  serviceName: "Fixture service",
+}
+
+test("development projection groups verified endpoints and excludes unsupported and internal owners", async () => {
+  const managed = listener({ localPort: 8765 })
+  const external = listener({
+    localPort: 8765,
+    process: { ...managed.process, pid: 9002 },
+    loopbackHttpHost: "127.0.0.1",
+  })
+  const adapter = new FakeAdapter([
+    managed,
+    {
+      ...managed,
+      protocol: "UDP",
+      addressFamily: "IPV6",
+      localAddress: "::1",
+      scopeId: 0,
+    },
+    external,
+    {
+      ...external,
+      localPort: 7700,
+      process: { ...external.process, pid: 9003 },
+    },
+    {
+      ...external,
+      localPort: 8766,
+      process: { ...external.process, pid: 9003 },
+    },
+    {
+      ...external,
+      localPort: 3000,
+      process: { ...external.process, pid: 9004 },
+      loopbackHttpHost: undefined,
+    },
+    {
+      ...external,
+      localPort: 3001,
+      process: { ...external.process, pid: 9005 },
+      metadataStatus: "INACCESSIBLE",
+    },
+  ])
+  const { value: processManager } = fakeProcesses(developmentOwner)
+  processManager.logs.startExecution(
+    developmentOwner.projectId,
+    developmentOwner.serviceId,
+    developmentOwner.executionId
+  )
+  const ports = new PortManager(processManager, {
+    adapter,
+    protectedPorts: new Set([7700]),
+  })
+  const rows = (await ports.developmentInventory()).listeners
+  assert.equal(rows.length, 2)
+  const [managedRow, externalRow] = [
+    rows.find((row) => row.pid === 9001)!,
+    rows.find((row) => row.pid === 9002)!,
+  ]
+  assert.notEqual(managedRow.id, externalRow.id)
+  assert.equal(new Set(managedRow.endpoints.map(({ id }) => id)).size, 2)
+  assert.deepEqual(
+    managedRow.endpoints.map(({ protocol, addressFamily }) => [
+      protocol,
+      addressFamily,
+    ]),
+    [
+      ["TCP", "IPV4"],
+      ["UDP", "IPV6"],
+    ]
+  )
+  assert.deepEqual(managedRow.ownership, {
+    kind: "MANAGED",
+    ...developmentOwner,
+    capturedLogs: true,
+  })
+  assert.equal(managedRow.webUrl, null)
+  assert.equal(externalRow.webUrl, "http://127.0.0.1:8765/")
+  assert.equal(
+    (await ports.developmentInventory(3000)).listeners[0].ownership.kind,
+    "EXTERNAL"
+  )
+  assert.equal(
+    (await ports.developmentInventory(3001)).listeners[0].ownership.kind,
+    "UNKNOWN"
+  )
+  assert.equal(
+    (await ports.developmentInventory(8766)).listeners[0].ownership.kind,
+    "PROTECTED"
+  )
+  assert.doesNotMatch(
+    JSON.stringify(rows),
+    /executablePath|creationTime|confirmationId/
+  )
+})
+
+test("development projection drops exited listeners and distinguishes same-PID replacement", async () => {
+  const original = listener()
+  const adapter = new FakeAdapter([original])
+  const { value: processManager } = fakeProcesses(developmentOwner)
+  processManager.resolveManagedOwnership = async (_pid, creationTime) => ({
+    owner:
+      creationTime === original.process.creationTime ? developmentOwner : null,
+    unresolved: false,
+  })
+  const ports = new PortManager(processManager, { adapter })
+  const [first] = (await ports.developmentInventory()).listeners
+  adapter.value.listeners = []
+  assert.deepEqual((await ports.developmentInventory()).listeners, [])
+  adapter.value.listeners = [
+    {
+      ...original,
+      loopbackHttpHost: "127.0.0.1",
+      process: { ...original.process, creationTime: "123456999" },
+    },
+  ]
+  const [replacement] = (await ports.developmentInventory()).listeners
+  assert.notEqual(first.id, replacement.id)
+  assert.equal(replacement.ownership.kind, "EXTERNAL")
+  const inventory = adapter.inventory.bind(adapter)
+  adapter.inventory = async () => {
+    throw new PortNativeError("PORT_INSPECTION_FAILED", "private details")
+  }
+  await assert.rejects(ports.developmentInventory(), {
+    message: "Local listener inspection failed.",
+  })
+  adapter.inventory = inventory
+  assert.equal(
+    (await ports.developmentInventory()).listeners[0].id,
+    replacement.id
+  )
+})
+
+test("slow ownership checks are shared across running and explicit development requests", async () => {
+  const first = listener()
+  const second = listener({
+    localPort: first.localPort + 1,
+    process: { ...first.process, pid: first.process.pid + 1 },
+    loopbackHttpHost: "127.0.0.1",
+  })
+  const adapter = new FakeAdapter([first, second])
+  const enumerate = adapter.inventory.bind(adapter)
+  let scans = 0
+  adapter.inventory = async () => {
+    scans++
+    return enumerate()
+  }
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const checked: number[] = []
+  const { value: processes } = fakeProcesses(developmentOwner)
+  processes.resolveManagedOwnership = async (pid) => {
+    checked.push(pid)
+    entered.resolve()
+    await release.promise
+    return pid === first.process.pid
+      ? { owner: developmentOwner, unresolved: false }
+      : { owner: null, unresolved: true }
+  }
+  const manager = new PortManager(processes, { adapter })
+  const running = manager.developmentInventory()
+  await entered.promise
+  const explicit = Array.from({ length: 24 }, (_, index) =>
+    manager.developmentInventory(
+      index % 2 === 0 ? first.localPort : second.localPort
+    )
+  )
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(scans, 1)
+    assert.deepEqual(checked, [first.process.pid, second.process.pid])
+  } finally {
+    release.resolve()
+    await Promise.all([running, ...explicit])
+  }
+  assert.equal((await running).truncated, true)
+  assert.deepEqual(
+    (await running).listeners.map((row) => row.port),
+    [first.localPort]
+  )
+  for (const [index, result] of (await Promise.all(explicit)).entries()) {
+    const [row] = result.listeners
+    assert.equal(row.port, index % 2 === 0 ? first.localPort : second.localPort)
+    assert.equal(row.ownership.kind, index % 2 === 0 ? "MANAGED" : "UNKNOWN")
+    assert.equal(row.webUrl, null)
+  }
+  adapter.value.listeners = []
+  assert.deepEqual(await manager.developmentInventory(), {
+    listeners: [],
+    truncated: false,
+  })
+  assert.equal(scans, 2)
+})

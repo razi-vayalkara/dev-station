@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
+import { isIP } from "node:net"
 import { fileURLToPath } from "node:url"
 
 import type {
@@ -15,6 +16,7 @@ export interface NativeListener {
   scopeId: number | null
   localPort: number
   process: ProcessIdentitySummary
+  loopbackHttpHost?: "127.0.0.1" | "[::1]"
   metadataStatus: "VERIFIED" | "PARTIAL" | "INACCESSIBLE" | "RESTRICTED"
 }
 
@@ -160,7 +162,7 @@ export class WindowsPortAdapter implements PortOperatingSystemAdapter {
         "Windows listener enumeration failed."
       )
     const lines = result.output.split(/\r?\n/).filter(Boolean)
-    if (lines.shift() !== "V 1")
+    if (lines.shift() !== "V 2")
       throw new PortNativeError(
         "PORT_INSPECTION_FAILED",
         "The Windows port helper protocol is invalid."
@@ -170,7 +172,7 @@ export class WindowsPortAdapter implements PortOperatingSystemAdapter {
     let ended = false
     for (const line of lines) {
       if (line.startsWith("L ")) {
-        if (ended)
+        if (ended || listeners.length >= 8_192)
           throw new PortNativeError(
             "PORT_INSPECTION_FAILED",
             "The Windows port helper protocol is invalid."
@@ -179,9 +181,14 @@ export class WindowsPortAdapter implements PortOperatingSystemAdapter {
           .toString("utf8")
           .split("\u001f")
         if (
-          fields.length !== 11 ||
+          fields.length !== 12 ||
+          !["", "127.0.0.1", "[::1]"].includes(fields[11]) ||
           !["TCP", "UDP"].includes(fields[0]) ||
           !["IPV4", "IPV6"].includes(fields[1]) ||
+          isIP(fields[2]) !== (fields[1] === "IPV4" ? 4 : 6) ||
+          (fields[8] !== "" && !/^[1-9]\d{0,19}$/.test(fields[8])) ||
+          (fields[10] === "VERIFIED" &&
+            (!fields[6] || !fields[7] || !fields[8] || !fields[9])) ||
           !["VERIFIED", "PARTIAL", "INACCESSIBLE", "RESTRICTED"].includes(
             fields[10]
           )
@@ -192,18 +199,34 @@ export class WindowsPortAdapter implements PortOperatingSystemAdapter {
           )
         }
         const port = positiveInteger(fields[4])
-        if (port > 65_535)
+        const scope = positiveInteger(fields[3], true)
+        const httpHost = fields[11]
+        if (
+          port > 65_535 ||
+          (fields[1] === "IPV4" && scope !== 0) ||
+          (httpHost &&
+            (fields[0] !== "TCP" ||
+              fields[10] !== "VERIFIED" ||
+              scope !== 0 ||
+              (httpHost === "127.0.0.1"
+                ? fields[1] !== "IPV4" ||
+                  !["127.0.0.1", "0.0.0.0"].includes(fields[2])
+                : fields[1] !== "IPV6" || !["::1", "::"].includes(fields[2]))))
+        )
           throw new PortNativeError(
             "PORT_INSPECTION_FAILED",
-            "The Windows port helper returned an invalid port."
+            "The Windows port helper returned an invalid endpoint."
           )
         listeners.push({
           protocol: fields[0] as NetworkProtocol,
           addressFamily: fields[1] as AddressFamily,
           localAddress: fields[2],
-          scopeId:
-            fields[1] === "IPV6" ? positiveInteger(fields[3], true) : null,
+          scopeId: fields[1] === "IPV6" ? scope : null,
           localPort: port,
+          loopbackHttpHost:
+            httpHost === "127.0.0.1" || httpHost === "[::1]"
+              ? httpHost
+              : undefined,
           process: {
             pid: positiveInteger(fields[5], true),
             name: fields[6] || null,

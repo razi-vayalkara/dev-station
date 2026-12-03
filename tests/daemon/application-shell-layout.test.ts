@@ -83,7 +83,6 @@ test("management routes fill the padded workspace while Home and dialogs keep de
   const routes = await Promise.all([
     source("app/projects/[projectId]/page.tsx"),
     source("app/projects/[projectId]/loading.tsx"),
-    source("app/ports/page.tsx"),
     source("app/settings/page.tsx"),
     source("app/error.tsx"),
   ])
@@ -134,4 +133,21 @@ test("compact services retain flat dividers and shared accessible actions", asyn
   assert.match(details, /service.data.projectId !== projectId/)
   assert.match(details, /onRemoved=\{\(\) => router.replace/)
   assert.match(route, /ServiceDetailsView/)
+})
+
+test("Ports keeps the selected context outside the maximized log allocation", async () => {
+  const [shell, ports, header] = await Promise.all([
+    source("components/app-shell/app-shell.tsx"),
+    source("components/ports/ports-workspace.tsx"),
+    source("components/app-shell/main-workspace-header.tsx"),
+  ])
+  assert.match(
+    shell,
+    /<SelectedPortHeader \/>[\s\S]*data-app-workspace[\s\S]*<IntegratedTerminalPanel \/>/
+  )
+  assert.match(shell, /data-inline-ports-sidebar/)
+  assert.match(shell, /data-ports-navigation-drawer/)
+  assert.match(ports, /aria-label="Running ports"/)
+  assert.match(ports, /aria-label="Search ports"/)
+  assert.match(header, /activeModule === "ports" && \([\s\S]*<KillPortDialog/)
 })

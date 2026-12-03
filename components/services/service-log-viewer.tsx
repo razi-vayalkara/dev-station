@@ -96,13 +96,15 @@ export function ServiceLogContent({
   projectId,
   service,
   runtime,
+  executionId,
 }: {
   projectName: string
   projectId: string
-  service: ServiceSummary
+  service: Pick<ServiceSummary, "id" | "name">
   runtime?: ServiceRuntime
+  executionId?: string
 }) {
-  const logs = useServiceLogs(projectId, service.id)
+  const logs = useServiceLogs(projectId, service.id, executionId)
   const [source, setSource] = useState<SourceFilter>("all")
   const [search, setSearch] = useState("")
   const { preferences } = usePreferences()

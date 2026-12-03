@@ -50,7 +50,13 @@ export function registerPortRoutes(
   ports: PortManager,
   requestTimeoutMs: number
 ) {
-  for (const path of ["/ports", "/ports/inspect/:port", "/ports/terminate"]) {
+  for (const path of [
+    "/ports",
+    "/ports/development",
+    "/ports/development/:port",
+    "/ports/inspect/:port",
+    "/ports/terminate",
+  ]) {
     app.use(path, async (context, next) => {
       if (new URL(context.req.url).search)
         return context.json(
@@ -69,6 +75,44 @@ export function registerPortRoutes(
       throw error
     }
   })
+
+  for (const path of [
+    "/ports/development",
+    "/ports/development/:port",
+  ] as const) {
+    app.get(path, async (context) => {
+      const value = context.req.param("port")
+      const port = value === undefined ? undefined : portValue(value)
+      if (port === null)
+        return context.json(
+          errorBody(
+            "INVALID_PORT",
+            "Port must be an integer from 1 through 65535."
+          ),
+          400
+        )
+      try {
+        return context.json({
+          ok: true as const,
+          data: await ports.developmentInventory(port),
+        })
+      } catch (error) {
+        if (error instanceof PortManagementError)
+          return context.json(
+            errorBody(error.code, error.message),
+            status(error)
+          )
+        throw error
+      }
+    })
+    app.all(path, (context) =>
+      context.json(
+        errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."),
+        405,
+        { Allow: "GET" }
+      )
+    )
+  }
 
   app.get("/ports/inspect/:port", async (context) => {
     const port = portValue(context.req.param("port"))
