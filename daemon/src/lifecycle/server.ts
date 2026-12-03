@@ -21,6 +21,8 @@ export interface DaemonController {
 }
 
 export interface StartDaemonOptions {
+  beginShutdown?: () => void
+  shutdownProcesses?: () => Promise<void>
   disconnectDatabase?: () => Promise<void>
   onRuntimeError?: (error: unknown) => void
   serveHttp?: typeof serve
@@ -70,15 +72,16 @@ export function startDaemon(
           address: { address: info.address, port: info.port },
           shutdown() {
             shutdownPromise ??= (async () => {
-              let closeError: unknown
+              options.beginShutdown?.()
+              const errors: unknown[] = []
               try {
                 await closeServer(server, config.requestTimeoutMs)
               } catch (error) {
-                closeError = error
+                errors.push(error)
               }
-
-              await options.disconnectDatabase?.()
-              if (closeError) throw closeError
+              try { await options.shutdownProcesses?.() } catch (error) { errors.push(error) }
+              try { await options.disconnectDatabase?.() } catch (error) { errors.push(error) }
+              if (errors.length) throw errors[0]
             })()
             return shutdownPromise
           },

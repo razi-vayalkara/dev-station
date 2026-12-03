@@ -1,6 +1,6 @@
 # Daemon development
 
-DevStation's daemon is an independent Node.js process. It owns no UI lifecycle and does not stop merely because Next.js stops. It provides authenticated health, readiness, project registration management, and bounded read-only local directory browsing. It does not start projects or expose file contents, filesystem mutation, processes, ports, logs, or terminals.
+DevStation's daemon is an independent Node.js process. It owns no UI lifecycle and does not stop merely because Next.js stops. It provides authenticated health, readiness, project registration management, bounded read-only local directory browsing, and managed service lifecycle control. It does not expose file contents, filesystem mutation, arbitrary commands, global process/port termination, streaming logs, or terminals.
 
 ## Local configuration
 
@@ -74,6 +74,13 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `GET /projects/:projectId/services/:serviceId` | One project-owned service | Cross-project access is not allowed |
 | `PATCH /projects/:projectId/services/:serviceId` | Allowlisted configuration update | Validates the complete resulting port strategy |
 | `DELETE /projects/:projectId/services/:serviceId` | Remove configuration only | Never deletes files or stops processes |
+| `GET /projects/:projectId/services/runtime` | Runtime snapshots and aggregate counts | Live daemon registry only; no persisted PID adoption |
+| `GET /projects/:projectId/services/:serviceId/runtime` | One project-owned runtime snapshot | Cross-project access is rejected |
+| `POST /projects/:projectId/services/:serviceId/start` | Validate and launch the persisted service | Empty body; no arbitrary executable/argument input |
+| `POST /projects/:projectId/services/:serviceId/stop` | Stop the currently owned process tree | Never targets by name or port |
+| `POST /projects/:projectId/services/:serviceId/restart` | Confirm stop, reload configuration, launch a new generation | Refuses replacement after unverified termination |
+| `POST /projects/:projectId/start` | Start all configured services with per-service results | Partial failures are preserved |
+| `POST /projects/:projectId/stop` | Stop all owned project services with per-service results | Uses individual service locks |
 
 The browser never calls these endpoints. It calls the fixed same-origin `GET /api/daemon/status` gateway, which can report Not configured, Connected, Degraded, or Disconnected. Connecting is the browser's initial in-flight state.
 
@@ -81,7 +88,21 @@ Project and filesystem calls likewise pass through fixed same-origin Next.js rou
 
 Service configuration uses the same fixed-gateway boundary. Every nested operation verifies project ownership. Create and working-directory updates resolve the registered root and candidate, require an accessible directory, and reject resolved paths outside the root. Later directory unavailability is reported without removing stored configuration.
 
-The daemon stores executable names/paths and ordered arguments but never executes them in this phase. Environment-variable port settings do not mutate the daemon environment or project files. Command-port settings contain ordered arguments and one literal `{{port}}` placeholder. Monitoring-only settings record an expected port without changing or inspecting the real listener.
+The daemon resolves executable names/paths immediately before launch. Native `.exe`/`.com` targets run without a shell. npm/npx and recognized Corepack pnpm/yarn `.cmd` wrappers are translated to `node.exe` plus a verified installed JavaScript entry point; unsupported wrappers such as Flutter's batch launcher fail closed. Environment-variable port settings affect only a copied, secret-filtered child environment. Command-port settings append a freshly resolved ordered array containing one literal `{{port}}` replacement. Monitoring-only settings record an expected port without changing the command. Port bind preflight is advisory and never kills or reassigns an external owner.
+
+## Process ownership and runtime state
+
+The in-memory registry holds `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, `FAILED`, or `UNKNOWN`, the current execution UUID, live child handle, PID, timestamps, configured port, exit metadata, and a bounded output tail. A process becomes running only after Node's spawn event. Exit/error handlers compare the execution UUID before changing state. Uptime is calculated from the recorded start time.
+
+The Windows service supervisor owns an unnamed Job Object. It assigns the root during `CreateProcessW`, and uses a handle allowlist to pass NUL input and separate stdout/stderr pipes. The daemon receives bounded-size output records, a root-exit record, and a final record only after the job's active-process count reaches zero. Root exit clears the displayed PID and retains the execution and configuration locks while descendants remain. Windows Stop uses bounded, forced `TerminateJobObject` because generic console-signal delivery cannot safely target every service. It never targets a numeric PID.
+
+An unexpected supervisor exit causes `UNKNOWN` when job emptiness was unverified. If the supervisor stalls after a Stop request, the daemon can terminate the supervisor using its live process handle and still reports an unverified result. On daemon death, control-pipe EOF exits the supervisor. On supervisor death, Windows closes its non-inheritable job handle and terminates the remaining job members. Nested-job incompatibility and elevation-required launch fail closed. The job enables neither breakaway flag. External brokers that launch outside the job are out of scope, including Windows services and work delegated to Docker.
+
+### Windows supervisor build and deployment
+
+Use x64 Windows 10/11 or Windows Server 2016+ with the .NET Framework 4.x runtime. The repository's build compiles `daemon/windows/JobSupervisor.cs` using the Windows .NET Framework x64 `csc.exe`. `npm.cmd run daemon:build:supervisor` builds just the supervisor. Development, production daemon builds, and the daemon test command invoke this build. Deploy `dist/daemon/windows/DevStation.JobSupervisor.exe` with the compiled daemon, retaining that relative location. The runtime does not compile or download a helper. If the executable is missing, service launch fails with a build instruction in runtime diagnostics. The implementation uses first-party Windows APIs and has no third-party native dependencies or separate license payload. ARM64, 32-bit host distributions, and application control policies that prohibit the locally built executable have not been verified.
+
+Configuration updates, quick-port changes, and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded memory; only sanitized lifecycle diagnostics reach HTTP responses. Persistent logs and streaming remain later work.
 
 ## Windows filesystem policy
 
@@ -89,7 +110,7 @@ Supported paths are drive-qualified local absolute paths (`C:\\work`); forward s
 
 ## Shutdown behavior
 
-SIGINT and SIGTERM begin the same idempotent shutdown path. The daemon stops accepting HTTP work, gives active requests a bounded grace period, closes remaining connections if necessary, and disconnects the process-scoped Prisma client. A port conflict is reported without terminating another process. Windows automatic-start/service registration is not implemented.
+SIGINT and SIGTERM begin the same idempotent shutdown path. The launch gate closes first, the daemon stops accepting HTTP work, gives active requests a bounded grace period, stops all currently owned service trees through their lifecycle locks, and disconnects the process-scoped Prisma client. Cleanup errors remain failures rather than falsely successful shutdown. A port conflict never terminates another process. Windows automatic-start/service registration is not implemented.
 
 ## Verification
 
@@ -98,6 +119,7 @@ npm.cmd run test:daemon
 npm.cmd run daemon:typecheck
 npm.cmd run daemon:build
 npm.cmd run daemon:verify:browser
+node scripts/verify-process-browser.mjs
 ```
 
 The browser verifier requires a completed Next.js production build, the configured PostgreSQL database, and Google Chrome at its standard 64-bit Windows path. It creates an ephemeral token and Chrome profile, starts the two compiled runtimes, validates live state transitions, and cleans up its child processes.

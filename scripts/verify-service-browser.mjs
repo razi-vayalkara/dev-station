@@ -38,12 +38,12 @@ try {
   ]
   for (const input of inputs) { const created = await api(`/api/projects/${projectId}/services`, { method: "POST", body: JSON.stringify(input) }); assert.equal(created.response.status, 201, JSON.stringify(created.body)); serviceIds.push(created.body.data.id) }
   const listed = await api(`/api/projects/${projectId}/services`); assert.equal(listed.body.data.services.length, 4); assert.deepEqual(listed.body.data.services.find((item) => item.name === "Arguments").portArguments, ["--", "--port", "{{port}}"])
-  for (const width of [320, 768, 1440]) { const html = dump(`/projects/${projectId}`, width); for (const text of ["4 configured services", "Environment", "Arguments", "Monitor", "No port", "--port 3000", "Expected port only"]) assert.match(html, new RegExp(text)); assert.ok(!html.includes(token)) }
+  for (const width of [320, 768, 1440]) { const html = dump(`/projects/${projectId}`, width); for (const text of ["4 configured", "Environment", "Arguments", "Monitor", "No port", "--port 3000", "Expected port only"]) assert.match(html, new RegExp(text)); assert.ok(!html.includes(token)) }
   const argumentService = listed.body.data.services.find((item) => item.name === "Arguments")
   const updated = await api(`/api/projects/${projectId}/services/${argumentService.id}`, { method: "PATCH", body: JSON.stringify({ configuredPort: 3100, arguments: ["run", "dev"], portStrategy: "MONITOR_ONLY", portArguments: [] }) }); assert.equal(updated.response.status, 200); assert.equal(updated.body.data.configuredPort, 3100); assert.equal(updated.body.data.portStrategy, "MONITOR_ONLY")
   assert.match(dump(`/projects/${projectId}`, 768), /3100/)
   await stop(daemon); daemon = undefined; assert.match(dump(`/projects/${projectId}`, 768), /Daemon disconnected/i)
-  daemon = start("node.exe", ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" }); await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected"); assert.match(dump(`/projects/${projectId}`, 768), /4 configured services/)
+  daemon = start("node.exe", ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" }); await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected"); assert.match(dump(`/projects/${projectId}`, 768), /4 configured/)
   for (const id of serviceIds) assert.equal((await api(`/api/projects/${projectId}/services/${id}`, { method: "DELETE", body: "{}" })).response.status, 200)
   assert.equal((await api(`/api/projects/${projectId}/services`)).body.data.services.length, 0); assert.ok(existsSync(join(projectRoot, "preserved.txt")))
   assert.equal((await api(`/api/projects/${projectId}`, { method: "DELETE", body: "{}" })).response.status, 200); projectId = undefined

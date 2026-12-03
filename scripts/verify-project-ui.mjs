@@ -447,7 +447,7 @@ try {
 
   await database.query('INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())', [randomUUID(), id, "Browser fixture service", "CUSTOM", fixture, "unused"])
   await command("Page.reload", { ignoreCache: true })
-  await see("1 configured service.")
+  await see("1 configured ·")
   await press("Edit Project")
   await fill("#project-path", first)
   await press("Save changes", dialog)

@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has fixed server-side daemon gateways for status, project management, and bounded read-only local directory browsing. Process execution, WebSocket transport, port operations, logs, and terminals are not implemented.
+The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has fixed server-side daemon gateways for status, project management, bounded read-only local directory browsing, and service lifecycle control. The daemon owns live service processes and runtime state. Global port inventory/termination, WebSocket transport, real-time logs, and terminals are not implemented.
 
 The baseline versions and conventions are intentionally preserved:
 
@@ -148,7 +148,21 @@ The current foundation uses a generated local bearer secret shared only by the t
 
 Durable configuration comes from PostgreSQL. Ephemeral runtime state comes from the daemon. The UI composes both and labels stale or disconnected runtime data. TanStack Query is proposed for HTTP server-state caching and invalidation; a focused external store or subscription layer may later handle high-frequency terminal/log events to avoid pushing streaming bytes through the query cache.
 
-Process commands should use operation IDs and return accepted/rejected results. The UI should reconcile against daemon events rather than treating a button click as final state. On reconnect, fetch a complete runtime snapshot before applying subsequent sequenced events.
+Process executions use UUID generations and return authoritative accepted/rejected snapshots. The UI never treats a button click as a running state: one project-scoped query reconciles daemon snapshots after mutations and polls while executions are active. A daemon restart begins with an empty registry and never adopts a process from a persisted PID or matching port.
+
+## Service process controls
+
+`daemon/src/process/` separates executable discovery, child environment construction, port preflight, spawn/termination adaptation, bounded output, keyed locking, runtime registry, and lifecycle orchestration. The registry is process-scoped and keyed by service UUID. Each execution has a new UUID generation, so a delayed exit/error from an earlier child cannot overwrite a replacement. Handles and PIDs are never persisted.
+
+Immediately before launch, the daemon reloads project/service configuration, revalidates realpath containment and directory access, resolves structured port arguments once, filters daemon/database secrets from a copied environment, resolves the executable, and performs a managed-port plus bounded loopback bind preflight. The bind result is advisory; it does not prove later application readiness. `ENVIRONMENT_VARIABLE`, `COMMAND_ARGUMENT`, `MONITOR_ONLY`, and no-port behavior remain distinct and never mutate `process.env` or project files.
+
+Windows PATH resolution uses the configured `PATH` and an allowlisted `.COM`, `.EXE`, `.CMD`, `.BAT` subset of `PATHEXT`; batch targets are discovered only so unsupported wrappers fail explicitly. Native executables run with `shell: false`. npm/npx and supported Corepack pnpm/yarn command wrappers are translated to their JavaScript entry points plus a separately resolved `node.exe`; other command wrappers, including Flutter's batch launcher, are rejected. Arguments are always passed as an array. No generic shell, PowerShell expression evaluation, or constructed command line is used.
+
+Service-scoped FIFO locks serialize start, stop, restart, update, and removal. Project Start All/Stop All reuse those operations and return per-service partial results. Active and unresolved executions reject configuration mutation. Shutdown closes the launch gate before draining owned processes and Prisma.
+
+On Windows, a source-controlled Win32 supervisor creates an unnamed Job Object per execution with kill-on-close enabled. `CreateProcessW` assigns the root to the job at creation through `PROC_THREAD_ATTRIBUTE_JOB_LIST`. A separate handle allowlist gives the service NUL input and output pipes. Job and daemon control handles stay private to the supervisor. The job survives root exit, and the daemon releases the runtime entry only after the supervisor reports zero active job members and closes normally. Stop and restart act on the job through the private control pipe. PID is display data.
+
+The supervisor exits on control-pipe EOF. Forced daemon death closes the daemon's endpoint, and forced supervisor death closes the job handle directly. An unexpected supervisor exit leaves a surviving daemon's record `UNKNOWN` when it has no verified job-empty result. Supported job membership covers ordinary CreateProcess descendants, including detached processes. Programs launched by external brokers, services, a container engine, or another process outside the job are outside ownership.
 
 ## Windows-first constraints
 
@@ -177,7 +191,7 @@ Windows-specific code should sit behind interfaces so future cross-platform adap
 3. Native directory picker mechanism.
 4. Packaged local secret provisioning, restricted file ACLs, rotation, and endpoint discovery beyond configured `.env` values.
 5. PTY library and terminal emulator, including licensing and accessibility fallback.
-6. Windows process-tree and port-inspection implementation, including elevation behavior.
+6. Port-inspection elevation behavior and packaged supervisor distribution across Windows architectures.
 7. PostgreSQL distribution/configuration for a local-first product and Prisma migration workflow.
 8. WebSocket protocol versioning and capability negotiation for later streaming phases; HTTP foundation contracts use Zod.
 9. Log retention, terminal scrollback limits, and restart recovery expectations.
