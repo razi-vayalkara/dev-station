@@ -10,6 +10,7 @@ export interface SpawnSpecification {
   arguments: string[]
   cwd: string
   env: NodeJS.ProcessEnv
+  requireJob?: boolean
 }
 
 export interface ManagedProcess extends EventEmitter {
@@ -172,6 +173,11 @@ export class NodeProcessAdapter implements ProcessAdapter {
     if (process.platform === "win32") {
       return new WindowsExecution(supervisorPath(), specification)
     }
+    if (specification.requireJob)
+      throw new ProcessControlError(
+        "PROCESS_START_FAILED",
+        "Preparation requires the Windows Job Supervisor."
+      )
     return spawn(specification.executable, specification.arguments, {
       cwd: specification.cwd, env: specification.env, shell: false,
       stdio: ["ignore", "pipe", "pipe"],

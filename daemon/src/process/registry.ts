@@ -24,6 +24,7 @@ export interface RuntimeEntry {
   configuredPort: number | null
   launchEnvironment: ServiceRuntime["launchEnvironment"]
   stopRequested: boolean
+  preparation?: ServiceRuntime["preparation"]
   output: BoundedOutput
 }
 
@@ -131,6 +132,7 @@ export class RuntimeRegistry {
       resolvedExecutable: entry.resolvedExecutable,
       configuredPort: entry.configuredPort,
       launchEnvironment: entry.launchEnvironment,
+      ...(entry.preparation && { preparation: { ...entry.preparation } }),
     }
   }
 }

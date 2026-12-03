@@ -4,7 +4,13 @@
 
 `POST /projects/:projectId/services/discovery` accepts an absolute Windows working directory within the registered project. It scans through the same admission and filesystem protections as saved-service discovery and uses the Windows managed executable resolver against fixed launcher names. Native and recognized wrapper matches report resolvability. Unsupported batch launchers and wrapper layouts remain unavailable for automatic selection.
 
-Service creation and updates accept ordered pre-commands. The daemon rejects Start and Restart with `PRE_COMMAND_EXECUTION_UNAVAILABLE` when the saved collection is nonempty. This check precedes port locking and process or log allocation. Restart checks before stopping an active execution, and Start All returns the error for the affected service while processing other services.
+## Ordered service startup
+
+Start and Start All return an admitted PREPARING execution for services with configured pre-commands. The daemon continues the sequence after the HTTP request. Stop and Stop All cancel the current generation and wait for verified job cleanup. Restart during preparation returns SERVICE_BUSY. Restart of a running service uses its active profile with the latest saved values and admits a new sequence after the previous job has stopped.
+
+Preparation uses one Windows job per command and one execution ID and Service Logs stream for the entire attempt. Each command has 10 minutes and the sequence through main-command preflight has 30 minutes, measured with a monotonic clock. Windows cleanup requests job termination and waits up to 1.5 seconds, then may terminate the supervisor and wait up to another 3 seconds. Loss of the job-empty acknowledgement leaves UNKNOWN and blocks replacement. The main process uses the existing supervisor startup deadline. The daemon admits at most four preparation sequences and 128 active or unresolved service executions. Restart reserves a preparation slot through old-job cleanup. Unresolved preparation retains its slot while ownership remains unverified. Excess admission returns HTTP 503 PREPARATION_CAPACITY. Project admission continues in groups of four and reports each service's result independently.
+
+The selected environment profile and filtered inherited variables are captured at admission. Only the main command receives configured port injection and placeholder expansion. Before main launch, the daemon checks the configured port under its port lock. It checks working-directory containment and canonical identity before every process launch. A path may still change between revalidation and native process creation. See [the execution and verification record](prs/PR-27-service-pre-command-execution.md).
 
 ## Service stack discovery (PR-21)
 
@@ -140,7 +146,7 @@ The daemon resolves executable names/paths immediately before launch. Native `.e
 
 ## Process ownership and runtime state
 
-The in-memory registry holds `STOPPED`, `STARTING`, `RUNNING`, `STOPPING`, `FAILED`, or `UNKNOWN`, the current execution UUID, live child handle, PID, timestamps, configured port, exit metadata, and a bounded output tail. A process becomes running only after Node's spawn event. Exit/error handlers compare the execution UUID before changing state. Uptime is calculated from the recorded start time.
+The in-memory registry holds `STOPPED`, `PREPARING`, `STARTING`, `RUNNING`, `STOPPING`, `FAILED`, or `UNKNOWN`, the current execution UUID, live child handle, PID, timestamps, configured port, exit metadata, and a bounded output tail. A process becomes running only after Node's spawn event. Main exit and error handlers check both the current execution UUID and the active child handle before changing state. Preparation tracks completed jobs and keeps PID and uptime for the main service only. Uptime is calculated from the recorded start time.
 
 The Windows service supervisor owns an unnamed Job Object. It assigns the root during `CreateProcessW`, and uses a handle allowlist to pass NUL input and separate stdout/stderr pipes. The daemon receives bounded-size output records, a root-exit record, and a final record only after the job's active-process count reaches zero. Root exit clears the displayed PID and retains the execution and configuration locks while descendants remain. Windows Stop uses bounded, forced `TerminateJobObject` because generic console-signal delivery cannot safely target every service. It never targets a numeric PID.
 
@@ -166,7 +172,7 @@ The gateway bounds pending upstream work to 64 requests globally and eight per s
 
 The Windows supervisor already separates application stdout and stderr from its control protocol. It reads independent child pipes, base64-frames bounded byte records as `O` and `D`, and serializes them with lifecycle records. The Node adapter validates the record shape before decoding application bytes into separate streams. Text printed by a managed service cannot spoof `S`, `R`, `E`, membership, or other supervisor messages. No native helper change or dependency was required for real-time logs.
 
-The daemon creates an execution log context before spawning and consumes both pipes even when no browser is connected. Each source has an independent streaming UTF-8 decoder. Records are line- or carriage-return-aligned where possible and split at 16 KiB, so an incomplete or extremely long line cannot grow without bound. Pending text is flushed after verified job completion. A root exit does not flush or complete the log while descendants remain in the Job Object.
+The daemon creates an execution log context before spawning and consumes both pipes even when no browser is connected. Each source has an independent streaming UTF-8 decoder. Records are line- or carriage-return-aligned where possible and split at 16 KiB, so an incomplete or extremely long line cannot grow without bound. Pending text is flushed at each process boundary. Preparation decoders are replaced while record sequence, subscribers and retention continue in the same execution. A root exit leaves the log open while descendants remain in the Job Object. Commands can print sensitive values to captured stdout or stderr.
 
 Records contain project, service, execution, sequence, capture time, source, and text. `stdout` and `stderr` remain distinct; stderr is not treated as failure. `system` records come only from daemon lifecycle events. Plain-text sanitization removes ANSI and terminal control strings, including OSC clipboard operations. HTML-looking application text remains visible as inert text.
 

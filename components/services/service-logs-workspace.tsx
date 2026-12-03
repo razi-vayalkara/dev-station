@@ -27,7 +27,13 @@ import { useTerminalPanel } from "@/components/terminals/terminal-panel-provider
 import { WorkspaceHeader } from "@/components/terminals/workspace-header"
 import { ServiceLogContent } from "./service-log-viewer"
 
-const activeStatuses = new Set(["STARTING", "RUNNING", "STOPPING", "UNKNOWN"])
+const activeStatuses = new Set([
+  "PREPARING",
+  "STARTING",
+  "RUNNING",
+  "STOPPING",
+  "UNKNOWN",
+])
 
 export function ServiceLogsWorkspace() {
   const panel = useTerminalPanel()

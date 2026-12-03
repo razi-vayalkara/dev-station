@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 
 import { createDaemonApp } from "../../daemon/src/app.ts"
@@ -15,8 +16,21 @@ import {
 import { validateDatabaseUrl } from "../../lib/persistence/environment.ts"
 import { updateService } from "../../lib/persistence/services.ts"
 
+async function eventually<T>(
+  read: () => T | Promise<T>,
+  timeout = 8_000
+): Promise<NonNullable<T>> {
+  const deadline = performance.now() + timeout
+  do {
+    const result = await read()
+    if (result) return result
+    await delay(20)
+  } while (performance.now() < deadline)
+  throw new Error("Fixture state did not arrive.")
+}
+
 test(
-  "authoritative pre-command guard covers authenticated Start, Restart, Start All and concurrent edits",
+  "authenticated operations admit preparation and preserve configuration and restart protections",
   { timeout: 30_000 },
   async (context) => {
     Reflect.set(process.env, "NODE_ENV", "test")
@@ -45,7 +59,7 @@ test(
     let projectId: string | undefined
     try {
       const project = await request("/projects", "POST", {
-        name: "Pre-command guard fixture",
+        name: "Pre-command lifecycle fixture",
         rootPath: root,
       })
       assert.equal(project.status, 201)
@@ -55,39 +69,42 @@ test(
       const preCommands = [
         { executable: process.execPath, arguments: ["-e", "process.exit(37)"] },
       ]
-      async function create(name: string, blocked = false) {
+      async function create(name: string, fails = false) {
         const response = await request(projectRoute + "/services", "POST", {
           name,
           category: "CUSTOM",
           workingDirectory: root,
           executable: process.execPath,
           arguments: ["-e", "setInterval(() => {}, 1000)"],
-          ...(blocked ? { preCommands } : {}),
+          ...(fails ? { preCommands } : {}),
         })
         assert.equal(response.status, 201)
         return (await response.json()).data.id as string
       }
-      const blocked = await create("Blocked", true)
+      const failing = await create("Failing", true)
       const normal = await create("Normal")
       const route = (id: string) => projectRoute + "/services/" + id
-      for (const operation of ["start", "restart"]) {
-        const response = await request(route(blocked) + "/" + operation)
-        assert.equal(response.status, 409)
-        assert.equal(
-          (await response.json()).error.code,
-          "PRE_COMMAND_EXECUTION_UNAVAILABLE"
-        )
-      }
-      assert.equal(processes.registry.get(blocked), undefined)
-      assert.equal(processes.logs.snapshot(owner, blocked).execution, null)
+      const failed = (id: string) =>
+        eventually(() => {
+          const entry = processes.registry.get(id)
+          return entry?.status === "FAILED" ? entry : undefined
+        })
+      const initial = await request(route(failing) + "/start")
+      assert.equal(initial.status, 200)
+      assert.equal((await initial.json()).data.status, "PREPARING")
+      const initialFailure = await failed(failing)
+      assert.equal(initialFailure.exitCode, 37)
+      assert.equal(initialFailure.pid, null)
+      assert.ok(processes.logs.snapshot(owner, failing).execution?.completedAt)
+
       const bulk = await request(projectRoute + "/start")
       assert.equal(bulk.status, 200)
       const results = (await bulk.json()).data.results
       assert.equal(
         results.find(
-          ({ serviceId }: { serviceId: string }) => serviceId === blocked
-        ).error.code,
-        "PRE_COMMAND_EXECUTION_UNAVAILABLE"
+          ({ serviceId }: { serviceId: string }) => serviceId === failing
+        ).runtime.status,
+        "PREPARING"
       )
       assert.equal(
         results.find(
@@ -95,27 +112,43 @@ test(
         ).runtime.status,
         "RUNNING"
       )
+      await failed(failing)
 
-      assert.equal(processes.registry.get(blocked), undefined)
       const rejectedEdit = await request(route(normal), "PATCH", {
         preCommands,
       })
       assert.equal(rejectedEdit.status, 409)
-      // Simulate pre-existing configuration changed outside this daemon's lifecycle lock.
-      await updateService(owner, normal, { preCommands }, database)
+      const rejectedRemove = await request(route(normal), "DELETE")
+      assert.equal(rejectedRemove.status, 409)
+      // Simulate a stored configuration change outside this daemon's lifecycle lock.
+      await updateService(
+        owner,
+        normal,
+        {
+          preCommands: [
+            { executable: "devstation-fixture-absent.exe", arguments: [] },
+          ],
+        },
+        database
+      )
       const execution = processes.registry.get(normal)?.executionId
-      assert.equal((await request(route(normal) + "/restart")).status, 409)
+      const invalidRestart = await request(route(normal) + "/restart")
+      assert.equal(invalidRestart.status, 400)
+      assert.equal(
+        (await invalidRestart.json()).error.code,
+        "EXECUTABLE_NOT_FOUND"
+      )
       assert.ok(execution)
       assert.equal(processes.registry.get(normal)?.executionId, execution)
       assert.equal(processes.registry.get(normal)?.status, "RUNNING")
       assert.equal((await request(route(normal) + "/stop")).status, 200)
 
       assert.equal(
-        (await request(route(blocked), "PATCH", { preCommands: [] })).status,
+        (await request(route(failing), "PATCH", { preCommands: [] })).status,
         200
       )
-      assert.equal((await request(route(blocked) + "/start")).status, 200)
-      assert.equal((await request(route(blocked) + "/stop")).status, 200)
+      assert.equal((await request(route(failing) + "/start")).status, 200)
+      assert.equal((await request(route(failing) + "/stop")).status, 200)
 
       const racing = await create("Concurrent")
       let enter!: () => void
@@ -158,8 +191,10 @@ test(
       release()
       await edit
       assert.equal(joinedLifecycleQueue, true)
-      assert.equal((await startup).status, 409)
-      assert.equal(processes.registry.get(racing), undefined)
+      const admittedAfterEdit = await startup
+      assert.equal(admittedAfterEdit.status, 200)
+      assert.equal((await admittedAfterEdit.json()).data.status, "PREPARING")
+      assert.equal((await failed(racing)).exitCode, 37)
     } finally {
       try {
         await processes.shutdown()

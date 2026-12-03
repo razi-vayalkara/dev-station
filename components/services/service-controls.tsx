@@ -22,10 +22,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
-import {
-  PRE_COMMAND_START_BLOCKED,
-  type ServiceSummary,
-} from "@/lib/contracts/services"
+import type { ServiceSummary } from "@/lib/contracts/services"
 import {
   operateService,
   RuntimeApiError,
@@ -38,6 +35,7 @@ import { EnvironmentVariablesDialog } from "./environment-variables-dialog"
 import type { ServiceEnvironment } from "@/lib/contracts/service-environments"
 
 export const activeStatuses = new Set([
+  "PREPARING",
   "STARTING",
   "RUNNING",
   "STOPPING",
@@ -45,6 +43,7 @@ export const activeStatuses = new Set([
 ])
 export const statusStyle = {
   STOPPED: "text-muted-foreground",
+  PREPARING: "text-amber-600 dark:text-amber-400",
   STARTING: "text-amber-600 dark:text-amber-400",
   RUNNING: "text-green-600 dark:text-green-400",
   STOPPING: "text-amber-600 dark:text-amber-400",
@@ -72,6 +71,18 @@ export function ServiceStatus({
         : status
           ? status.charAt(0) + status.slice(1).toLowerCase()
           : "Status unavailable"}
+      {!disconnected && status === "PREPARING" && runtime?.preparation && (
+        <>
+          {" "}
+          &middot; Pre-command{" "}
+          {Math.min(
+            runtime.preparation.completedSteps + 1,
+            runtime.preparation.totalSteps
+          )}{" "}
+          of {runtime.preparation.totalSteps} (
+          {runtime.preparation.completedSteps} complete)
+        </>
+      )}
     </span>
   )
 }
@@ -178,7 +189,6 @@ export function ServiceControls({
     status === "STARTING" ||
     status === "STOPPING"
   const configurationLocked = !runtime || disconnected || active
-  const startupBlocked = service.preCommands.length > 0
   const compact = presentation === "compact"
   return (
     <>
@@ -190,14 +200,7 @@ export function ServiceControls({
         <ServiceAction
           compactLabel={`Start ${service.name}`}
           text={compact ? undefined : "Start"}
-          disabled={
-            startupBlocked ||
-            disconnected ||
-            busy ||
-            status === "RUNNING" ||
-            status === "UNKNOWN"
-          }
-          title={startupBlocked ? PRE_COMMAND_START_BLOCKED : undefined}
+          disabled={disconnected || busy || active}
           onClick={() => mutation.mutate("start")}
         >
           {mutation.isPending && mutation.variables === "start" ? (
@@ -217,10 +220,7 @@ export function ServiceControls({
         <ServiceAction
           compactLabel={`Restart ${service.name}`}
           text={compact ? undefined : "Restart"}
-          disabled={
-            startupBlocked || disconnected || busy || status !== "RUNNING"
-          }
-          title={startupBlocked ? PRE_COMMAND_START_BLOCKED : undefined}
+          disabled={disconnected || busy || status !== "RUNNING"}
           onClick={() => mutation.mutate("restart")}
         >
           <RotateCw />
@@ -291,11 +291,6 @@ export function ServiceControls({
           </Button>
         </RemoveServiceDialog>
       </div>
-      {startupBlocked && (
-        <p className="text-xs text-muted-foreground">
-          {PRE_COMMAND_START_BLOCKED}
-        </p>
-      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

@@ -11,6 +11,7 @@ import {
 const summary = {
   total: 2,
   stopped: 0,
+  preparing: 0,
   starting: 0,
   running: 2,
   stopping: 0,

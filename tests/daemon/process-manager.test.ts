@@ -1,5 +1,14 @@
 import assert from "node:assert/strict"
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import {
+  access,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
@@ -13,10 +22,14 @@ import { fileURLToPath } from "node:url"
 
 import type { Service } from "../../generated/prisma/client.ts"
 import type { ProjectRecord } from "../../lib/persistence/projects.ts"
+import { NodeProcessAdapter } from "../../daemon/src/process/adapter.ts"
 import { createChildEnvironment } from "../../daemon/src/process/environment.ts"
 import { ProcessControlError } from "../../daemon/src/process/errors.ts"
 import { resolveExecutable } from "../../daemon/src/process/executable.ts"
-import { ProcessManager } from "../../daemon/src/process/manager.ts"
+import {
+  ProcessManager,
+  type ProcessManagerDependencies,
+} from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
 import { BoundedOutput } from "../../daemon/src/process/output.ts"
 import { LogManager } from "../../daemon/src/logs/manager.ts"
@@ -1426,6 +1439,875 @@ test("shutdown terminates owned processes and rejects new launches", async () =>
         error.code === "DAEMON_SHUTTING_DOWN"
     )
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+const preparationCommand = (program: string, ...args: string[]) => ({
+  executable: process.execPath,
+  arguments: ["-e", program, ...args],
+})
+
+const holdPreparation = `
+const fs = require('node:fs')
+console.log('preparation-ready')
+const timer = setInterval(() => {
+  if (fs.existsSync(process.argv[1])) clearInterval(timer)
+}, 20)
+`
+
+function pipelineManager(
+  root: string,
+  commands: ReturnType<typeof preparationCommand>[],
+  overrides: Partial<Service> = {},
+  dependencies: ProcessManagerDependencies = {}
+) {
+  const configured = {
+    ...service(root, {
+      arguments: [
+        "-e",
+        "console.log('main:' + process.env.FIXTURE_VALUE); setInterval(() => {}, 1000)",
+      ],
+      ...overrides,
+    }),
+    preCommands: commands,
+  }
+  return new ProcessManager({
+    getProject: async () => project(root),
+    getService: async () => configured,
+    listServices: async () => [configured],
+    ...dependencies,
+  })
+}
+
+function pipelineOutput(processes: ProcessManager, executionId?: string) {
+  return (
+    processes.logs
+      .snapshot(projectId, serviceId, executionId)
+      .execution?.records.filter(({ source }) => source !== "system")
+      .map(({ text }) => text)
+      .join("") ?? ""
+  )
+}
+
+test("preparation streams ordered Windows output and snapshots the profile across all jobs and restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-order-"))
+  const release = join(root, "release")
+  const args = ["a b", "", 'quoted "value"', "λ", "trailing\\", "{{port}}"]
+  const program =
+    "console.log(JSON.stringify(process.argv.slice(1))); console.error(process.env.FIXTURE_VALUE); process.stdout.write(Buffer.from([0xe2,0x82]))"
+  const second =
+    "process.stdout.write(Buffer.from([0xac,0x0a])); console.log('second:' + process.env.FIXTURE_VALUE)"
+  let profileValue = "before"
+  let loads = 0
+  const processes = pipelineManager(
+    root,
+    [
+      preparationCommand(
+        rootSource.replace(
+          "stdio:'ignore'",
+          "stdio:['ignore','inherit','inherit']"
+        ),
+        holdPreparation,
+        release
+      ),
+      preparationCommand(program, ...args),
+      preparationCommand(second),
+    ],
+    {},
+    {
+      loadEnvironment: async (_project, _service, profile) => {
+        assert.equal(profile, "TESTING")
+        loads++
+        return { FIXTURE_VALUE: profileValue }
+      },
+    }
+  )
+  const startAt = performance.now()
+  try {
+    const admitted = await processes.start(projectId, serviceId, "TESTING")
+    assert.equal(admitted.status, "PREPARING")
+    assert.equal(admitted.pid, null)
+    assert.equal(admitted.uptimeMs, null)
+    assert.equal(admitted.preparation?.completedSteps, 0)
+    const admissionMs = performance.now() - startAt
+    const executionId = admitted.executionId!
+    const stream = processes.logs.subscribe(
+      projectId,
+      serviceId,
+      undefined,
+      true,
+      executionId
+    )
+    const records: string[] = []
+    const drained = (async () => {
+      for await (const event of stream) {
+        if (event.type === "record") records.push(event.record.text)
+      }
+    })()
+    try {
+      await eventually(() =>
+        pipelineOutput(processes).includes("preparation-ready")
+      )
+      const inspectAt = performance.now()
+      const preparing = await processes.getProjectRuntime(projectId)
+      const inspectionMs = performance.now() - inspectAt
+      assert.equal(preparing.summary.preparing, 1)
+      assert.equal(preparing.services[0].executionId, executionId)
+      await assert.rejects(processes.start(projectId, serviceId), {
+        code: "SERVICE_BUSY",
+      })
+      await assert.rejects(processes.restart(projectId, serviceId), {
+        code: "SERVICE_BUSY",
+      })
+      await assert.rejects(
+        processes.withConfigurationMutation(
+          projectId,
+          serviceId,
+          async () => {}
+        ),
+        {
+          code: "ACTIVE_SERVICE_CONFIGURATION_LOCKED",
+        }
+      )
+      const portlessApp = createDaemonApp(
+        {
+          host: "127.0.0.1",
+          port: 7701,
+          url: new URL("http://127.0.0.1:7701"),
+          expectedHost: "127.0.0.1:7701",
+          authToken: "t".repeat(43),
+          requestTimeoutMs: 5_000,
+          databaseTimeoutMs: 500,
+        },
+        { processManager: processes }
+      )
+      const healthAt = performance.now()
+      const health = await portlessApp.request(
+        "http://127.0.0.1:7701/health/live",
+        {
+          headers: {
+            Host: "127.0.0.1:7701",
+            Authorization: "Bearer " + "t".repeat(43),
+          },
+        }
+      )
+      assert.equal(health.status, 200)
+      console.log(
+        `Preparation fixture admission ${admissionMs.toFixed(1)} ms, runtime inspection ${inspectionMs.toFixed(1)} ms, liveness ${(performance.now() - healthAt).toFixed(1)} ms.`
+      )
+      profileValue = "after"
+      await writeFile(release, "")
+      await eventually(() =>
+        records.some((text) => text.includes("main:before"))
+      )
+      const output = pipelineOutput(processes, executionId)
+      assert.ok(output.includes(JSON.stringify(args)))
+      assert.ok(output.includes("before\n"))
+      assert.ok(output.includes("second:before"))
+      assert.ok(
+        !output.includes("€"),
+        "incomplete UTF-8 cannot cross job boundaries"
+      )
+      assert.ok(output.indexOf("second:") < output.indexOf("main:"))
+      assert.equal(loads, 1)
+      const running = await processes.getRuntime(projectId, serviceId)
+      assert.equal(running.status, "RUNNING")
+      assert.equal(running.executionId, executionId)
+      assert.ok(running.pid && running.startedAt)
+      const replacement = await processes.restart(projectId, serviceId)
+      assert.notEqual(replacement.executionId, executionId)
+      await eventually(() => pipelineOutput(processes).includes("main:after"))
+      assert.equal(loads, 2)
+      assert.ok(pipelineOutput(processes, executionId).includes("main:before"))
+      assert.ok(!records.some((text) => text.includes("main:after")))
+    } finally {
+      stream.close()
+      await drained
+    }
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a Windows preparation descendant gates startup and exact Kill Port cancels the generation", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-port-"))
+  const port = await freePort()
+  const processes = pipelineManager(root, [
+    preparationCommand(rootSource, listenerSource, String(port)),
+    preparationCommand("console.log('unexpected-second')"),
+  ])
+  const unrelated = spawn(
+    process.execPath,
+    ["-e", "setInterval(() => {}, 1000)"],
+    { stdio: "ignore" }
+  )
+  const unrelatedClosed = new Promise<void>((resolve) =>
+    unrelated.once("close", () => resolve())
+  )
+  try {
+    const admitted = await processes.start(projectId, serviceId)
+    const pid = await listenerPid(port)
+    const job = processes.registry.get(serviceId)?.child
+    assert.ok(job)
+    const ports = new PortManager(processes)
+    const selected = (await ports.developmentInventory(port)).listeners.find(
+      (item) => item.pid === pid
+    )
+    assert.equal(selected?.ownership.kind, "MANAGED")
+    assert.equal(
+      selected?.ownership.kind === "MANAGED" && selected.ownership.executionId,
+      admitted.executionId
+    )
+    assert.equal(
+      selected?.ownership.kind === "MANAGED" && selected.ownership.capturedLogs,
+      true
+    )
+    const inspected = (await ports.inspect(port)).listeners.find(
+      (item) => item.process.pid === pid
+    )
+    assert.ok(inspected?.termination.confirmationId)
+    const preparing = await processes.getRuntime(projectId, serviceId)
+    assert.equal(preparing.preparation?.completedSteps, 0)
+    assert.equal(preparing.status, "PREPARING")
+    assert.equal(preparing.pid, null)
+    const stoppedAt = performance.now()
+    const stopped = await ports.terminate(inspected.termination.confirmationId)
+    assert.equal(stopped.processTerminated, true)
+    await assertListenerGone(port, pid)
+    console.log(
+      `Preparation fixture Kill Port and verified cleanup ${(performance.now() - stoppedAt).toFixed(1)} ms.`
+    )
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "STOPPED"
+    )
+    assert.doesNotMatch(pipelineOutput(processes), /unexpected-second|main:/)
+    assert.ok(unrelated.pid && !processGone(unrelated.pid))
+    const replacement = await processes.start(projectId, serviceId)
+    assert.notEqual(replacement.executionId, admitted.executionId)
+    job.emit("exit", 0)
+    job.emit("ownershipLost")
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).executionId,
+      replacement.executionId
+    )
+    const secondPid = await listenerPid(port)
+    const bulk = await processes.operateProject(projectId, "stop")
+    assert.equal(bulk.results[0].runtime?.status, "STOPPED")
+    await assertListenerGone(port, secondPid)
+  } finally {
+    unrelated.kill()
+    await unrelatedClosed
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a preparation deadline cleans up a real Windows descendant after its root exits", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-timeout-"))
+  const port = await freePort()
+  const processes = pipelineManager(
+    root,
+    [
+      preparationCommand(rootSource, listenerSource, String(port)),
+      preparationCommand("console.log('unexpected-second')"),
+    ],
+    {},
+    { preparationStepMs: 2_000 }
+  )
+  try {
+    await processes.start(projectId, serviceId)
+    const pid = await listenerPid(port)
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "FAILED"
+    )
+    await assertListenerGone(port, pid)
+    const runtime = await processes.getRuntime(projectId, serviceId)
+    assert.match(runtime.lastError!, /Pre-command 1 of 2 timed out/)
+    assert.equal(runtime.exitCode, null)
+    assert.doesNotMatch(pipelineOutput(processes), /unexpected-second|main:/)
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("a later failure preserves real output and prevents main startup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-failure-"))
+  const processes = pipelineManager(root, [
+    preparationCommand("console.log('first completed')"),
+    preparationCommand(
+      "console.error('fixture failed'); process.exitCode = 28"
+    ),
+    preparationCommand("console.log('unexpected-third')"),
+  ])
+  try {
+    const admitted = await processes.start(projectId, serviceId)
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "FAILED"
+    )
+    const failed = await processes.getRuntime(projectId, serviceId)
+    assert.equal(failed.exitCode, 28)
+    assert.equal(failed.preparation?.completedSteps, 1)
+    const output = pipelineOutput(processes, admitted.executionId!)
+    assert.match(output, /first completed\nfixture failed/)
+    assert.doesNotMatch(output, /unexpected-third|main:/)
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+for (const blockedAt of ["before-first", "between-commands", "before-main"]) {
+  test(`Stop cancels preparation ${blockedAt} while executable resolution is pending`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "devstation-preparation-cancel-"))
+    const first = {
+      ...preparationCommand("console.log('first')"),
+      executable: "first",
+    }
+    const second = {
+      ...preparationCommand("console.log('second')"),
+      executable: "second",
+    }
+    const blocked = {
+      "before-first": "first",
+      "between-commands": "second",
+      "before-main": "node",
+    }[blockedAt]
+    let entered!: () => void
+    const resolving = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const processes = pipelineManager(
+      root,
+      [first, second],
+      {},
+      {
+        resolveExecutable: async (requested) => {
+          if (requested === blocked) {
+            entered()
+            await held
+          }
+          return resolveExecutable(process.execPath)
+        },
+      }
+    )
+    try {
+      const admitted = await processes.start(projectId, serviceId)
+      await resolving
+      const stopped = await processes.stop(projectId, serviceId)
+      const expected = {
+        "before-first": 0,
+        "between-commands": 1,
+        "before-main": 2,
+      }[blockedAt]
+      assert.equal(stopped.status, "STOPPED")
+      assert.equal(stopped.preparation?.completedSteps, expected)
+      assert.equal(stopped.executionId, admitted.executionId)
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 75))
+      assert.equal(
+        (await processes.getRuntime(projectId, serviceId)).status,
+        "STOPPED"
+      )
+      assert.doesNotMatch(pipelineOutput(processes), /main:/)
+    } finally {
+      release()
+      await processes.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+}
+
+test("main refuses a test-owned port acquired during preparation and preserves output", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-conflict-"))
+  const release = join(root, "release")
+  const port = await freePort()
+  const external = createServer((socket) => socket.end())
+  const processes = pipelineManager(
+    root,
+    [preparationCommand(holdPreparation, release)],
+    { configuredPort: port }
+  )
+  try {
+    await processes.start(projectId, serviceId)
+    await eventually(() =>
+      pipelineOutput(processes).includes("preparation-ready")
+    )
+    await new Promise<void>((resolve, reject) => {
+      external.once("error", reject).listen(port, "127.0.0.1", resolve)
+    })
+    await writeFile(release, "")
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "FAILED"
+    )
+    const failed = await processes.getRuntime(projectId, serviceId)
+    assert.match(
+      failed.lastError!,
+      /Main startup failed.*port is currently occupied/i
+    )
+    assert.equal(failed.terminationReason, "START_FAILED")
+    assert.equal(failed.preparation?.completedSteps, 1)
+    assert.equal(external.listening, true)
+    assert.doesNotMatch(pipelineOutput(processes), /main:/)
+  } finally {
+    await new Promise<void>((resolve) => external.close(() => resolve()))
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("preparation resolves executables and rechecks junction containment before spawning", async () => {
+  const parent = await mkdtemp(
+    join(tmpdir(), "devstation-preparation-directory-")
+  )
+  const root = join(parent, "root")
+  const directoryParent = join(root, "working")
+  const workingDirectory = join(directoryParent, "child")
+  const replacement = join(parent, "replacement")
+  const release = join(parent, "release")
+  await mkdir(workingDirectory, { recursive: true })
+  await mkdir(join(replacement, "child"), { recursive: true })
+  const missing = pipelineManager(root, [
+    { executable: "unavailable-fixture.exe", arguments: [] },
+  ])
+  let enterSecond!: () => void
+  const secondResolving = new Promise<void>((resolve) => {
+    enterSecond = resolve
+  })
+  let releaseSecond!: () => void
+  const secondGate = new Promise<void>((resolve) => {
+    releaseSecond = resolve
+  })
+  const containment = pipelineManager(
+    root,
+    [
+      preparationCommand(holdPreparation, release),
+      {
+        ...preparationCommand("console.log('unexpected-second')"),
+        executable: "second",
+      },
+    ],
+    { workingDirectory },
+    {
+      resolveExecutable: async (requested) => {
+        if (requested === "second") {
+          enterSecond()
+          await secondGate
+        }
+        return resolveExecutable(process.execPath)
+      },
+    }
+  )
+  try {
+    await missing.start(projectId, serviceId)
+    await eventually(() => missing.registry.get(serviceId)?.status === "FAILED")
+    const unresolved = await missing.getRuntime(projectId, serviceId)
+    assert.match(unresolved.lastError!, /executable could not be found/)
+    assert.equal(unresolved.exitCode, null)
+    assert.equal(pipelineOutput(missing), "")
+
+    await containment.start(projectId, serviceId)
+    await eventually(() =>
+      pipelineOutput(containment).includes("preparation-ready")
+    )
+    await writeFile(release, "")
+    await secondResolving
+    await rename(directoryParent, join(root, "original"))
+    await symlink(replacement, directoryParent, "junction")
+    releaseSecond()
+    await eventually(
+      () => containment.registry.get(serviceId)?.status === "FAILED"
+    )
+    const escaped = await containment.getRuntime(projectId, serviceId)
+    assert.match(escaped.lastError!, /inside the registered project directory/)
+    assert.equal(escaped.preparation?.completedSteps, 1)
+    assert.doesNotMatch(pipelineOutput(containment), /unexpected-second|main:/)
+  } finally {
+    releaseSecond()
+    await missing.shutdown()
+    await containment.shutdown()
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test("Windows supervisor loss during preparation blocks replacement after descendant cleanup", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-helper-"))
+  const port = await freePort()
+  const adapter = new NodeProcessAdapter()
+  const processes = pipelineManager(
+    root,
+    [
+      preparationCommand(rootSource, listenerSource, String(port)),
+      preparationCommand("console.log('unexpected-second')"),
+    ],
+    {},
+    { adapter }
+  )
+  try {
+    await processes.start(projectId, serviceId)
+    const pid = await listenerPid(port)
+    const child = processes.registry.get(serviceId)?.child
+    assert.ok(child)
+    assert.equal(await adapter.terminateTree(child, true), true)
+    await assertListenerGone(port, pid)
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "UNKNOWN"
+    )
+    await assert.rejects(processes.start(projectId, serviceId), {
+      code: "SERVICE_BUSY",
+    })
+    await assert.rejects(processes.stop(projectId, serviceId), {
+      code: "PROCESS_TERMINATION_UNVERIFIED",
+    })
+    assert.doesNotMatch(pipelineOutput(processes), /unexpected-second|main:/)
+  } finally {
+    // Loss of the job-empty acknowledgement stays unresolved even if fixture probes confirm exit.
+    await assert.rejects(processes.shutdown(), { code: "PROCESS_STOP_FAILED" })
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("daemon shutdown cancels a Windows preparation descendant and blocks later steps", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-shutdown-"))
+  const port = await freePort()
+  const processes = pipelineManager(root, [
+    preparationCommand(rootSource, listenerSource, String(port)),
+    preparationCommand("console.log('unexpected-second')"),
+  ])
+  try {
+    await processes.start(projectId, serviceId)
+    const pid = await listenerPid(port)
+    await processes.shutdown()
+    await assertListenerGone(port, pid)
+    const stopped = await processes.getRuntime(projectId, serviceId)
+    assert.equal(stopped.status, "STOPPED")
+    assert.equal(stopped.terminationReason, "DAEMON_SHUTDOWN")
+    assert.equal(stopped.preparation?.completedSteps, 0)
+    await assert.rejects(processes.start(projectId, serviceId), {
+      code: "DAEMON_SHUTTING_DOWN",
+    })
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("expired startup admission launches nothing and a rejected request cannot cancel admitted preparation", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "devstation-preparation-admission-")
+  )
+  const release = join(root, "release")
+  let enter!: () => void
+  let resume!: () => void
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    resume = resolve
+  })
+  const processes = pipelineManager(
+    root,
+    [preparationCommand(holdPreparation, release)],
+    {},
+    {
+      loadEnvironment: async () => {
+        enter()
+        await held
+        return {}
+      },
+    }
+  )
+  try {
+    const expired = new AbortController()
+    const pending = processes.start(
+      projectId,
+      serviceId,
+      "DEVELOPMENT",
+      expired.signal
+    )
+    await entered
+    expired.abort()
+    resume()
+    await assert.rejects(pending, { code: "START_ADMISSION_TIMEOUT" })
+    assert.equal(processes.registry.get(serviceId), undefined)
+    const browser = new AbortController()
+    await processes.start(projectId, serviceId, "DEVELOPMENT", browser.signal)
+    browser.abort()
+    await eventually(() =>
+      pipelineOutput(processes).includes("preparation-ready")
+    )
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "PREPARING"
+    )
+    await processes.stop(projectId, serviceId)
+  } finally {
+    resume()
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("bulk preparation has four daemon-wide slots and maintains partial admission results", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-capacity-"))
+  const release = join(root, "release")
+  const services = Array.from({ length: 5 }, (_, index) => ({
+    ...service(root, { id: `22222222-2222-4222-8222-22222222222${index}` }),
+    preCommands: [preparationCommand(holdPreparation, release)],
+  }))
+  const processes = new ProcessManager({
+    getProject: async () => project(root),
+    getService: async (_project, id) =>
+      services.find((item) => item.id === id)!,
+    listServices: async () => services,
+  })
+  try {
+    const started = await processes.operateProject(projectId, "start")
+    assert.equal(started.results.filter((result) => result.ok).length, 4)
+    assert.equal(started.summary.preparing, 4)
+    assert.equal(started.results[4].error?.code, "PREPARATION_CAPACITY")
+    assert.equal(processes.registry.get(services[4].id), undefined)
+    const stopped = await processes.operateProject(projectId, "stop")
+    assert.equal(stopped.summary.stopped, 5)
+    const next = await processes.start(projectId, services[4].id)
+    assert.equal(next.status, "PREPARING")
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("forced daemon controller death closes preparation jobs via the control pipe", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "devstation-preparation-controller-")
+  )
+  const port = await freePort()
+  const marker = join(root, "later-command.txt")
+  const configured = {
+    ...service(root),
+    preCommands: [
+      preparationCommand(rootSource, listenerSource, String(port)),
+      preparationCommand(
+        "require('node:fs').writeFileSync(process.argv[1], 'must not launch')",
+        marker
+      ),
+    ],
+  }
+  const moduleUrl = new URL(
+    "../../daemon/src/process/manager.ts",
+    import.meta.url
+  )
+  const source = `
+    import { ProcessManager } from ${JSON.stringify(moduleUrl.href)}
+    const processes = new ProcessManager({
+      getProject: async () => (${JSON.stringify(project(root))}),
+      getService: async () => (${JSON.stringify(configured)}),
+    })
+    await processes.start(${JSON.stringify(projectId)}, ${JSON.stringify(serviceId)})
+    setInterval(() => {}, 1000)
+  `
+  const controller = spawn(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", source],
+    {
+      windowsHide: true,
+      stdio: "ignore",
+    }
+  )
+  const closed = new Promise<void>((resolve) =>
+    controller.once("close", () => resolve())
+  )
+  try {
+    const descendant = await listenerPid(port)
+    assert.equal(controller.kill(), true)
+    await closed
+    await assertListenerGone(port, descendant)
+    await assert.rejects(access(marker), { code: "ENOENT" })
+  } finally {
+    if (controller.exitCode === null && controller.signalCode === null)
+      controller.kill()
+    await closed
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("the sequence deadline constrains later commands independently of the per-command limit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-sequence-"))
+  const release = join(root, "release")
+  const processes = pipelineManager(
+    root,
+    [
+      preparationCommand("console.log('first finished')"),
+      preparationCommand(holdPreparation, release),
+    ],
+    {},
+    { preparationStepMs: 10_000, preparationSequenceMs: 2_000 }
+  )
+  try {
+    await processes.start(projectId, serviceId)
+    await eventually(() =>
+      pipelineOutput(processes).includes("preparation-ready")
+    )
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "FAILED",
+      6_000
+    )
+    const runtime = await processes.getRuntime(projectId, serviceId)
+    assert.equal(runtime.preparation?.completedSteps, 1)
+    assert.match(runtime.lastError!, /Pre-command 2 of 2 timed out/)
+    assert.doesNotMatch(pipelineOutput(processes), /main:/)
+  } finally {
+    await processes.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test("unverified preparation cleanup retains a slot until a later Stop verifies exit", async () => {
+  const root = "C:\\devstation-fixture"
+  const createChild = () =>
+    Object.assign(new EventEmitter(), {
+      pid: nextPid++,
+      stdout: null,
+      stderr: null,
+      exitCode: null as number | null,
+      signalCode: null,
+    })
+  let nextPid = 424242
+  let canStop = false
+  const processes = pipelineManager(
+    root,
+    [preparationCommand("")],
+    {},
+    {
+      inspectDirectory: async () => ({
+        displayPath: root,
+        exists: true,
+        accessible: true,
+        supported: true,
+        isDirectory: true,
+        suggestedName: "fixture",
+      }),
+      getService: async (_project, id) => ({
+        ...service(root, { id }),
+        preCommands: [preparationCommand("")],
+      }),
+      adapter: {
+        spawn: createChild,
+        terminateTree: async (child) => {
+          if (!canStop) return false
+          Object.assign(child, { exitCode: 1 })
+          child.emit("exit", 1)
+          return true
+        },
+      },
+      gracefulStopMs: 20,
+      forcedStopMs: 20,
+    }
+  )
+  const ids = Array.from(
+    { length: 5 },
+    (_, index) => `22222222-2222-4222-8222-22222222222${index}`
+  )
+  try {
+    await processes.start(projectId, ids[0])
+    await eventually(() => !!processes.registry.get(ids[0])?.child)
+    // A real supervisor holds the event loop open during the cleanup deadline.
+    const fixtureHandle = setInterval(() => {}, 1_000)
+    try {
+      await assert.rejects(processes.stop(projectId, ids[0]), {
+        code: "PROCESS_TERMINATION_UNVERIFIED",
+      })
+    } finally {
+      clearInterval(fixtureHandle)
+    }
+    assert.equal(
+      (await processes.getRuntime(projectId, ids[0])).status,
+      "UNKNOWN"
+    )
+    for (const id of ids.slice(1, 4)) await processes.start(projectId, id)
+    await assert.rejects(processes.start(projectId, ids[4]), {
+      code: "PREPARATION_CAPACITY",
+    })
+    canStop = true
+    assert.equal((await processes.stop(projectId, ids[0])).status, "STOPPED")
+    assert.equal((await processes.start(projectId, ids[4])).status, "PREPARING")
+  } finally {
+    canStop = true
+    await processes.shutdown()
+  }
+})
+
+test("Restart reserves its preparation slot while the old native job is stopping", async () => {
+  const root = await mkdtemp(
+    join(tmpdir(), "devstation-preparation-reservation-")
+  )
+  const release = join(root, "release")
+  const ids = Array.from(
+    { length: 5 },
+    (_, index) => `22222222-2222-4222-8222-22222222222${index}`
+  )
+  const adapter = new NodeProcessAdapter()
+  let commands: ReturnType<typeof preparationCommand>[] = []
+  let oldChild: ReturnType<typeof adapter.spawn> | null | undefined
+  let enterStop!: () => void
+  let allowStop!: () => void
+  const stopping = new Promise<void>((resolve) => {
+    enterStop = resolve
+  })
+  const held = new Promise<void>((resolve) => {
+    allowStop = resolve
+  })
+  const processes = pipelineManager(
+    root,
+    [],
+    {},
+    {
+      getService: async (_project, id) => ({
+        ...service(root, { id }),
+        preCommands:
+          id === ids[0]
+            ? commands
+            : [preparationCommand(holdPreparation, release)],
+      }),
+      adapter: {
+        spawn: (specification) => adapter.spawn(specification),
+        terminateTree: async (child, force) => {
+          if (child === oldChild) {
+            enterStop()
+            await held
+          }
+          return adapter.terminateTree(child, force)
+        },
+      },
+    }
+  )
+  try {
+    const original = await processes.start(projectId, ids[0])
+    oldChild = processes.registry.get(ids[0])?.child
+    commands = [preparationCommand(holdPreparation, release)]
+    for (const id of ids.slice(1, 4)) await processes.start(projectId, id)
+    const restart = processes.restart(projectId, ids[0])
+    await stopping
+    try {
+      await assert.rejects(processes.start(projectId, ids[4]), {
+        code: "PREPARATION_CAPACITY",
+      })
+    } finally {
+      allowStop()
+      const replacement = await restart
+      assert.equal(replacement.status, "PREPARING")
+      assert.notEqual(replacement.executionId, original.executionId)
+    }
+  } finally {
+    allowStop()
+    await processes.shutdown()
     await rm(root, { recursive: true, force: true })
   }
 })

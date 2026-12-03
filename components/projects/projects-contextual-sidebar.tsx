@@ -202,7 +202,11 @@ function ProjectRow({
               !project.serviceCount ||
               lifecycle.isPending ||
               !summary ||
-              summary.running + summary.starting + summary.stopping === 0
+              summary.running +
+                summary.preparing +
+                summary.starting +
+                summary.stopping ===
+                0
             }
             onSelect={() => lifecycle.mutate("stop")}
           >

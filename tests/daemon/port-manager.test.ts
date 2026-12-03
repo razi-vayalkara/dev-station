@@ -530,7 +530,13 @@ test(
       await jobExit
     } finally {
       if (owned.exitCode === null) await adapter.terminateTree(owned, true)
-      await rm(fixture, { recursive: true, force: true })
+      // Windows can release the descendant's working directory just after job exit.
+      await rm(fixture, {
+        recursive: true,
+        force: true,
+        maxRetries: 8,
+        retryDelay: 50,
+      })
     }
   }
 )
