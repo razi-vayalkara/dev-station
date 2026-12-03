@@ -1162,8 +1162,8 @@ try {
         mobile: false,
       })
       for (const [action, label, desktopWidth] of [
-        ["Environment Variables for Log service", "Environment Variables", 820],
-        ["Edit Log service", "Edit service", 672],
+        ["Environment variables", "Environment Variables", 820],
+        ["Edit service", "Edit service", 672],
       ]) {
         await activateControl(action, "main")
         await see(label, '[role="dialog"]')
@@ -2292,13 +2292,34 @@ try {
         )) - serviceNavigationHeight
       ) <= 1
     )
-    await press("View logs for Log service", "main")
-    await see("Log service", "[data-service-logs-workspace]")
-    assert.equal(
-      await evaluate(
-        `document.querySelector('[data-service-logs-workspace]')?.getAttribute('data-service-id') === ${literal(serviceId)} || document.querySelector('[data-service-logs-workspace]')?.textContent.includes('Log service')`
-      ),
-      true
+    const overview = "[aria-labelledby=service-overview-heading]"
+    const serviceRuntime = async () =>
+      (await api(`/api/projects/${projectId}/services/${serviceId}/runtime`))
+        .body.data
+    await press("Start", overview)
+    await waitFor(
+      async () => (await serviceRuntime())?.status === "RUNNING",
+      "overview service running"
+    )
+    const overviewExecution = await serviceRuntime()
+    await press("View logs", overview)
+    await see(
+      `Execution ${overviewExecution.executionId.slice(0, 8)}`,
+      "[data-service-logs-workspace]"
+    )
+    await see(
+      `PID=${overviewExecution.pid}`,
+      '[aria-label="Service log output"]'
+    )
+    await press("Stop", overview)
+    await waitFor(
+      async () => (await serviceRuntime())?.status === "STOPPED",
+      "overview service stopped"
+    )
+    await see("Runtime stopped", "[data-service-logs-workspace]")
+    await see(
+      `PID=${overviewExecution.pid}`,
+      '[aria-label="Service log output"]'
     )
     await press("Terminal", "[data-bottom-workspace]")
     await see("PS ", ".xterm-rows")

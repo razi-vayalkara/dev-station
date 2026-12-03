@@ -101,7 +101,7 @@ export function ServiceDetailsView({
     preferences.recentProjects,
   ])
   const back = (
-    <Button asChild variant="outline">
+    <Button asChild variant="ghost">
       <Link href={`/projects/${projectId}`}>
         <ArrowLeft />
         Back to project services
@@ -161,7 +161,7 @@ export function ServiceDetailsView({
         {back}
       </div>
       <section
-        className="grid min-w-0 gap-4"
+        className="grid min-w-0 gap-4 rounded-xl border p-5"
         aria-labelledby="service-overview-heading"
       >
         <h3 id="service-overview-heading" className="font-medium">
@@ -235,6 +235,27 @@ export function ServiceDetailsView({
             Runtime status could not be loaded. Configuration remains available.
           </p>
         )}
+        <dl className="min-w-0">
+          <Field
+            label="Working directory"
+            value={
+              <span className="font-mono break-all">
+                {item.workingDirectory}
+              </span>
+            }
+          />
+        </dl>
+        <hr className="border-border" />
+        <ServiceControls
+          projectName={project.data.name}
+          projectRoot={project.data.rootPath}
+          service={item}
+          runtime={runtime}
+          disconnected={runtimeQuery.isError}
+          launchEnvironment={launchEnvironment}
+          presentation="overview"
+          onRemoved={() => router.replace(`/projects/${projectId}`)}
+        />
       </section>
       <ServiceDiscovery
         key={
@@ -262,14 +283,6 @@ export function ServiceDetailsView({
           Configuration
         </h3>
         <dl className="grid min-w-0 gap-4 sm:grid-cols-2">
-          <Field
-            label="Working directory"
-            value={
-              <span className="font-mono break-all">
-                {item.workingDirectory}
-              </span>
-            }
-          />
           <Field
             label="Executable"
             value={
@@ -307,24 +320,6 @@ export function ServiceDetailsView({
             {createCommandPreview(item)}
           </pre>
         </div>
-      </section>
-      <section
-        className="grid gap-3 border-t pt-5"
-        aria-labelledby="service-actions-heading"
-      >
-        <h3 id="service-actions-heading" className="font-medium">
-          Service actions
-        </h3>
-        <ServiceControls
-          projectName={project.data.name}
-          projectRoot={project.data.rootPath}
-          service={item}
-          runtime={runtime}
-          disconnected={runtimeQuery.isError}
-          launchEnvironment={launchEnvironment}
-          showDetails={false}
-          onRemoved={() => router.replace(`/projects/${projectId}`)}
-        />
       </section>
     </div>
   )

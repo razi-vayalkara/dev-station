@@ -73,8 +73,9 @@ export function ServiceStatus({
   )
 }
 
-function IconAction({
-  label,
+function ServiceAction({
+  compactLabel,
+  text,
   children,
   disabled,
   title,
@@ -82,7 +83,8 @@ function IconAction({
   buttonRef,
   onFocus,
 }: {
-  label: string
+  compactLabel: string
+  text?: string
   children: React.ReactNode
   disabled?: boolean
   title?: string
@@ -90,23 +92,30 @@ function IconAction({
   buttonRef?: React.Ref<HTMLButtonElement>
   onFocus?: React.FocusEventHandler<HTMLButtonElement>
 }) {
-  return (
+  const label = text ? undefined : compactLabel
+  const button = (
+    <Button
+      ref={buttonRef}
+      type="button"
+      size={text ? "default" : "icon"}
+      variant="ghost"
+      aria-label={label}
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+    >
+      {children}
+      {text}
+    </Button>
+  )
+  return text ? (
+    button
+  ) : (
     <Tooltip>
       <TooltipTrigger asChild onFocus={onFocus}>
-        <Button
-          ref={buttonRef}
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label={label}
-          disabled={disabled}
-          title={title}
-          onClick={onClick}
-        >
-          {children}
-        </Button>
+        {button}
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{compactLabel}</TooltipContent>
     </Tooltip>
   )
 }
@@ -117,7 +126,7 @@ export function ServiceControls({
   service,
   runtime,
   disconnected,
-  showDetails = true,
+  presentation = "compact",
   onRemoved,
   launchEnvironment = "DEVELOPMENT",
 }: {
@@ -126,13 +135,14 @@ export function ServiceControls({
   service: ServiceSummary
   runtime?: ServiceRuntime
   disconnected: boolean
-  showDetails?: boolean
+  presentation?: "compact" | "overview"
   onRemoved?: () => void
   launchEnvironment?: ServiceEnvironment
 }) {
   const [editing, setEditing] = useState(false)
   const [editingEnvironment, setEditingEnvironment] = useState(false)
   const environmentButton = useRef<HTMLButtonElement>(null)
+  const editButton = useRef<HTMLButtonElement>(null)
   const restoringEnvironmentFocus = useRef(false)
   const [error, setError] = useState("")
   const client = useQueryClient()
@@ -165,14 +175,17 @@ export function ServiceControls({
     status === "STARTING" ||
     status === "STOPPING"
   const configurationLocked = !runtime || disconnected || active
+  const compact = presentation === "compact"
   return (
     <>
       <div
         className="flex flex-wrap items-center gap-1"
+        role={compact ? undefined : "group"}
         aria-label={`Actions for ${service.name}`}
       >
-        <IconAction
-          label={`Start ${service.name}`}
+        <ServiceAction
+          compactLabel={`Start ${service.name}`}
+          text={compact ? undefined : "Start"}
           disabled={
             disconnected || busy || status === "RUNNING" || status === "UNKNOWN"
           }
@@ -183,22 +196,24 @@ export function ServiceControls({
           ) : (
             <Play />
           )}
-        </IconAction>
-        <IconAction
-          label={`Stop ${service.name}`}
+        </ServiceAction>
+        <ServiceAction
+          compactLabel={`Stop ${service.name}`}
+          text={compact ? undefined : "Stop"}
           disabled={disconnected || busy || !active || status === "UNKNOWN"}
           onClick={() => mutation.mutate("stop")}
         >
           <Square />
-        </IconAction>
-        <IconAction
-          label={`Restart ${service.name}`}
+        </ServiceAction>
+        <ServiceAction
+          compactLabel={`Restart ${service.name}`}
+          text={compact ? undefined : "Restart"}
           disabled={disconnected || busy || status !== "RUNNING"}
           onClick={() => mutation.mutate("restart")}
         >
           <RotateCw />
-        </IconAction>
-        {showDetails && (
+        </ServiceAction>
+        {compact && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -221,11 +236,12 @@ export function ServiceControls({
           projectName={projectName}
           projectId={service.projectId}
           service={service}
-          compact
+          compact={compact}
           icon={<FileText />}
         />
-        <IconAction
-          label={`Environment Variables for ${service.name}`}
+        <ServiceAction
+          compactLabel={`Environment Variables for ${service.name}`}
+          text={compact ? undefined : "Environment variables"}
           buttonRef={environmentButton}
           onFocus={(event) => {
             if (restoringEnvironmentFocus.current) event.preventDefault()
@@ -234,25 +250,32 @@ export function ServiceControls({
           onClick={() => setEditingEnvironment(true)}
         >
           <Braces />
-        </IconAction>
-        <IconAction
-          label={`Edit ${service.name}`}
+        </ServiceAction>
+        <ServiceAction
+          compactLabel={`Edit ${service.name}`}
+          text={compact ? undefined : "Edit service"}
+          buttonRef={editButton}
           disabled={configurationLocked}
           title={active ? "Stop the service before editing" : undefined}
           onClick={() => setEditing(true)}
         >
           <Pencil />
-        </IconAction>
-        <RemoveServiceDialog service={service} onRemoved={onRemoved}>
+        </ServiceAction>
+        <RemoveServiceDialog
+          service={service}
+          onRemoved={onRemoved}
+          showTriggerTooltip={compact}
+        >
           <Button
             type="button"
             variant="ghost"
-            size="icon"
-            aria-label={`Remove ${service.name}`}
-            title={`Remove ${service.name}`}
+            size={compact ? "icon" : "default"}
+            aria-label={compact ? `Remove ${service.name}` : undefined}
+            title={compact ? `Remove ${service.name}` : undefined}
             disabled={configurationLocked}
           >
             <Trash2 />
+            {!compact && "Remove service"}
           </Button>
         </RemoveServiceDialog>
       </div>
@@ -282,6 +305,7 @@ export function ServiceControls({
           projectRoot={projectRoot}
           service={service}
           onOpenChange={setEditing}
+          restoreFocus={compact ? undefined : () => editButton.current?.focus()}
         />
       )}
     </>

@@ -49,6 +49,16 @@ const screenshots = process.env.DEVSTATION_WORKSPACE_SCREENSHOTS
 const welcome = "[data-home-workspace]"
 const recentLinks = "[aria-labelledby=home-recent-heading] a"
 const management = "[data-project-management-dialog]"
+const overview = "[aria-labelledby=service-overview-heading]"
+const overviewLabels = [
+  "Start",
+  "Stop",
+  "Restart",
+  "View logs",
+  "Environment variables",
+  "Edit service",
+  "Remove service",
+]
 const viewportMatrix = [
   [320, 500],
   [375, 667],
@@ -555,6 +565,86 @@ async function capture(name) {
   )
 }
 
+async function measureOverview() {
+  const measurement = await evaluate(`(() => {
+    const overview = document.querySelector(${literal(overview)})
+    const group = overview.querySelector('[role=group]')
+    const buttons = [...group.querySelectorAll('button')]
+    const bounds = overview.getBoundingClientRect()
+    const groupBounds = group.getBoundingClientRect()
+    const divider = group.previousElementSibling
+    return {
+      workspace: document.querySelector('[data-main-workspace]').clientWidth,
+      overview: bounds.width,
+      border: getComputedStyle(overview).borderTopWidth,
+      divider: divider.tagName === 'HR' && overview.querySelectorAll('hr').length === 1 &&
+        getComputedStyle(divider).borderTopWidth === '1px' &&
+        divider.previousElementSibling.matches('dl') &&
+        divider.previousElementSibling.querySelector('dt').textContent === 'Working directory',
+      fields: [...overview.querySelectorAll('dt')].map(field => field.textContent),
+      controls: document.querySelectorAll('[data-service-details] [aria-label^="Actions for "]').length,
+      headingControls: [...overview.parentElement.firstElementChild.querySelectorAll('button,a')].map(el => el.textContent.trim()),
+      gap: getComputedStyle(group).gap,
+      rows: [...new Set(buttons.map(button => button.offsetTop))].length,
+      overflow: document.documentElement.scrollWidth - innerWidth,
+      contained: groupBounds.left >= bounds.left && groupBounds.right <= bounds.right &&
+        buttons.every(button => {
+          const rect = button.getBoundingClientRect()
+          return rect.left >= groupBounds.left && rect.right <= groupBounds.right &&
+            rect.top >= groupBounds.top && rect.bottom <= groupBounds.bottom
+        }),
+      buttons: buttons.map(button => {
+        const style = getComputedStyle(button)
+        const icon = button.querySelector('svg')?.getBoundingClientRect()
+        return {
+          label: button.textContent.trim(), variant: button.dataset.variant,
+          size: button.dataset.size, height: button.getBoundingClientRect().height,
+          icon: icon && [icon.width, icon.height], font: [style.fontSize, style.fontWeight],
+          surface: [style.backgroundColor, style.borderTopColor],
+          padding: [style.paddingLeft, style.paddingRight], radius: style.borderTopLeftRadius,
+          whiteSpace: style.whiteSpace,
+        }
+      }),
+    }
+  })()`)
+  assert.equal(measurement.border, "1px")
+  assert.equal(measurement.divider, true)
+  assert.equal(measurement.controls, 1)
+  assert.deepEqual(measurement.headingControls, ["Back to project services"])
+  assert.deepEqual(measurement.fields, [
+    "Category",
+    "Status",
+    "Process ID",
+    "Launch environment",
+    "Uptime",
+    "Directory availability",
+    "Exit code",
+    "Termination reason",
+    "Resolved executable",
+    "Started",
+    "Stopped",
+    "Working directory",
+  ])
+  assert.equal(measurement.gap, "4px")
+  assert.equal(measurement.overflow, 0)
+  assert.equal(measurement.contained, true)
+  assert.deepEqual(
+    measurement.buttons.map(({ label }) => label),
+    overviewLabels
+  )
+  const { label, ...style } = measurement.buttons[0]
+  assert.equal(style.variant, "ghost", label)
+  assert.equal(style.size, "default")
+  assert.equal(style.height, 32)
+  assert.deepEqual(style.icon, [16, 16])
+  assert.deepEqual(style.surface, Array(2).fill("rgba(0, 0, 0, 0)"))
+  assert.equal(style.whiteSpace, "nowrap")
+  for (const button of measurement.buttons)
+    assert.deepEqual(button, { ...style, label: button.label })
+  const { workspace, overview: width, rows, overflow } = measurement
+  return { workspace, overview: width, rows, overflow, style }
+}
+
 async function inspectLayout(label) {
   for (const [width, height] of [
     [320, 500],
@@ -990,14 +1080,21 @@ try {
   )
   await see("Working directory")
   await see("Command preview")
-  await press("Edit Browser UI service", "main")
+  const editOverview = control("Edit service", overview)
+  await press("Edit service", overview)
   await see("Edit service", dialog)
+  assert.equal(await valueOf("#service-name"), "Browser UI service")
   await press("Save changes", dialog)
   await waitFor(
     () => evaluate("!document.querySelector('[role=dialog]')"),
     "service edit dismissal"
   )
-  const environmentLabel = "Environment Variables for Browser UI service"
+  await waitFor(
+    () => evaluate(`document.activeElement === (${editOverview})`),
+    "overview edit focus restoration"
+  )
+  const environmentLabel = "Environment variables"
+  const compactEnvironmentLabel = "Environment Variables for Browser UI service"
   const browserServiceId = await evaluate(
     "document.querySelector('[data-service-details]').dataset.serviceDetails"
   )
@@ -1033,7 +1130,7 @@ try {
       "environment dismissal"
     )
   }
-  const environmentControl = control(environmentLabel, "main")
+  const environmentControl = control(environmentLabel, overview)
   await waitFor(
     () =>
       evaluate(`(() => {
@@ -1135,7 +1232,7 @@ try {
       ([status, path]) => status === 200 && path.endsWith("/reveal")
     )
   const beforeReveal = revealResponses().length
-  await press(environmentLabel, "main")
+  await press(environmentLabel, overview)
   await see("Environment Variables", dialog)
   await waitForValue(2, "legacy")
   await waitForValue(1, "")
@@ -1203,7 +1300,7 @@ try {
     ]
   )
 
-  await press(environmentLabel, "main")
+  await press(environmentLabel, overview)
   await chooseProfile("Testing")
   await waitForValue(1, "")
   await press("Unlock BROWSER_MARKER", dialog)
@@ -1219,7 +1316,7 @@ try {
     "dirty environment discard"
   )
   discardEnvironment = false
-  await press(environmentLabel, "main")
+  await press(environmentLabel, overview)
   await chooseProfile("Testing")
   await waitForValue(1, "")
   await press("Reveal BROWSER_MARKER", dialog)
@@ -1227,7 +1324,51 @@ try {
   await press("Hide BROWSER_MARKER", dialog)
   await waitForValue(1, "")
   await closeEnvironment()
-  await press("Back to project services", "main")
+  await waitFor(
+    () => evaluate(`document.activeElement === (${environmentControl})`),
+    "overview environment focus restoration"
+  )
+  const backToProject = control(
+    "Back to project services",
+    "[data-service-details] > div:first-child"
+  )
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 })
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const link = ${backToProject}
+      const style = getComputedStyle(link)
+      return {
+        tag: link.tagName,
+        href: link.getAttribute('href'),
+        variant: link.dataset.variant,
+        controls: link.parentElement.querySelectorAll('a, button').length,
+        surface: [style.backgroundColor, style.borderTopColor],
+      }
+    })()`),
+    {
+      tag: "A",
+      href: projectPath,
+      variant: "ghost",
+      controls: 1,
+      surface: Array(2).fill("rgba(0, 0, 0, 0)"),
+    }
+  )
+  await evaluate(`${backToProject}.focus()`)
+  await key("Tab", 9)
+  await key("Tab", 9, 8)
+  assert.ok(
+    await evaluate(`(() => {
+      const link = ${backToProject}
+      return document.activeElement === link && link.matches(':focus-visible') &&
+        getComputedStyle(link).boxShadow !== 'none'
+    })()`),
+    "back link keyboard focus"
+  )
+  await key("Enter", 13)
+  await waitFor(
+    () => evaluate(`location.pathname === ${literal(projectPath)}`),
+    "back link keyboard navigation to owning project"
+  )
   await see("Browser UI service")
   const firstServiceId = (
     await json(new URL(`/api/projects/${id}/services`, app))
@@ -1323,13 +1464,73 @@ try {
     )
     throw error
   }
-  await press("Start Browser UI service", "main")
+  const detailPath = `/projects/${id}/services/${firstServiceId}`
+  const readRuntime = async () =>
+    (await json(new URL("/api" + detailPath + "/runtime", app)))?.data
+  const assertAvailability = (status, enabled) =>
+    waitFor(
+      () =>
+        evaluate(`(() => {
+        const section = document.querySelector(${literal(overview)})
+        const buttons = section?.querySelectorAll('[role=group] button')
+        return section?.querySelector('[role=status]')?.textContent === ${literal(status)} &&
+          JSON.stringify([...buttons].filter(button => !button.disabled).map(button => button.textContent)) ===
+            ${literal(literal(enabled))}
+      })()`),
+      status + " overview action availability"
+    )
+  await navigate(detailPath)
+  const stoppedActions = [
+    "Start",
+    "View logs",
+    "Environment variables",
+    "Edit service",
+    "Remove service",
+  ]
+  const runningActions = [
+    "Stop",
+    "Restart",
+    "View logs",
+    "Environment variables",
+  ]
+  await assertAvailability("Stopped", stoppedActions)
+  await evaluate(`(() => {
+    const group = document.querySelector(${literal(overview)}).querySelector('[role=group]')
+    const buttons = [...group.querySelectorAll('button')]
+    const observer = new MutationObserver(() => {
+      if (buttons.slice(0, 3).every(button => button.disabled) &&
+          buttons[0].querySelector('.animate-spin')) {
+        group.dataset.observedPendingStart = 'true'
+        observer.disconnect()
+      }
+    })
+    observer.observe(group, { attributes: true, childList: true, subtree: true })
+  })()`)
+  await press("Start", overview)
   await waitFor(
     async () =>
       (await readFile(markerFile, "utf8").catch(() => "")) === "development",
     "Development process environment"
   )
-  await press("Stop Browser UI service", "main")
+  await assertAvailability("Running", runningActions)
+  assert.ok(
+    await evaluate(
+      `!!document.querySelector(${literal(overview + " [data-observed-pending-start]")})`
+    )
+  )
+  const started = await readRuntime()
+  assert.equal(started.launchEnvironment, "DEVELOPMENT")
+  await press("Restart", overview)
+  await waitFor(async () => {
+    const runtime = await readRuntime()
+    return (
+      runtime?.status === "RUNNING" &&
+      runtime.executionId !== started.executionId
+    )
+  }, "overview restart creates a new managed execution")
+  assert.equal((await readRuntime()).launchEnvironment, "DEVELOPMENT")
+  await assertAvailability("Running", runningActions)
+  await press("Stop", overview)
   await waitFor(
     async () =>
       (
@@ -1339,11 +1540,24 @@ try {
       )?.data?.status === "STOPPED",
     "Development process stop"
   )
+  await assertAvailability("Stopped", stoppedActions)
+  await press("Back to project services", "main")
+  await waitFor(
+    () => evaluate(`location.pathname === ${literal(projectPath)}`),
+    "return to compact services before reloading"
+  )
   const secondServiceId = randomUUID()
   const longServiceName = "Second browser service " + "x".repeat(88)
   await database.query(
     'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
-    [secondServiceId, id, longServiceName, "CUSTOM", serviceChild, "unused"]
+    [
+      secondServiceId,
+      id,
+      longServiceName,
+      "CUSTOM",
+      serviceChild,
+      join(serviceChild, "missing.exe"),
+    ]
   )
   await command("Page.reload", { ignoreCache: true })
   await see("2 configured")
@@ -1393,21 +1607,23 @@ try {
     "Flat two-service listing bounds and actions:",
     JSON.stringify(flatRows)
   )
-  const detailPath = `/projects/${id}/services/${firstServiceId}`
+  assert.deepEqual(
+    await evaluate(`[...document.querySelectorAll('[data-service-id] [aria-label^="Actions for "]')].map(group =>
+      [...group.querySelectorAll('button,a')].map(el => [el.textContent.trim(), el.dataset.variant, el.dataset.size]))`),
+    Array.from({ length: 2 }, () =>
+      Array.from({ length: 8 }, () => ["", "ghost", "icon"])
+    )
+  )
   const serviceTitle = (await json(new URL("/api" + detailPath, app))).data.name
   const populatedBounds = []
+  const overviewBounds = []
+  await command("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  })
   for (const theme of ["Light", "Dark", "System"]) {
     await openMenu("Change theme")
-    await press(theme, '[role="menu"]')
-    for (const [width, height] of [
-      [320, 500],
-      [375, 667],
-      [768, 600],
-      [1023, 768],
-      [1024, 768],
-      [1440, 900],
-      [1920, 1080],
-    ]) {
+    await chooseMenuItem(theme)
+    for (const [width, height] of viewportMatrix) {
       await command("Emulation.setDeviceMetricsOverride", {
         width,
         height,
@@ -1462,10 +1678,98 @@ try {
           width,
           ...bounds,
         })
+        if (path === detailPath) {
+          const expectedTheme = theme === "Dark" ? "dark" : "light"
+          await waitFor(
+            () =>
+              evaluate(
+                `localStorage.getItem('theme') === ${literal(theme.toLowerCase())} &&
+              document.documentElement.classList.contains(${literal(expectedTheme)})`
+              ),
+            theme + " service overview theme"
+          )
+          await command("Input.dispatchMouseEvent", {
+            type: "mouseMoved",
+            x: 0,
+            y: 0,
+          })
+          const measured = await measureOverview()
+          assert.equal(measured.workspace, width - 56 - bounds.sidebarWidth)
+          assert.equal(measured.overview, bounds.contentWidth)
+          if (width === 320) assert.ok(measured.rows > 1)
+          if (width >= 1440) assert.equal(measured.rows, 1)
+          overviewBounds.push({ theme, width, height, ...measured })
+          if (
+            (theme === "Light" && width === 1440) ||
+            (theme === "Dark" && width === 320)
+          ) {
+            if (width === 320)
+              await evaluate(
+                `${selector(overview + " [role=group]")}.scrollIntoView({block:"end"})`
+              )
+            await capture(
+              "service-overview-" + theme.toLowerCase() + "-" + width
+            )
+          }
+        }
       }
     }
   }
+  await command("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "dark" }],
+  })
+  await waitFor(
+    () => evaluate("document.documentElement.classList.contains('dark')"),
+    "System overview follows dark"
+  )
+  await measureOverview()
+  console.log("Service Overview bounds:", JSON.stringify(overviewBounds))
   await setViewport(320, 500)
+  await assertAvailability("Stopped", stoppedActions)
+  await evaluate(control("Back to project services", "main") + ".focus()")
+  for (const label of stoppedActions) {
+    await key("Tab", 9)
+    assert.ok(
+      await evaluate(`(() => {
+        const button = ${control(label, overview)}
+        return document.activeElement === button && button.matches(':focus-visible') &&
+          getComputedStyle(button).boxShadow !== 'none'
+      })()`),
+      "Overview keyboard focus for " + label
+    )
+  }
+  const logsHover = control("View logs", overview)
+  const hoverPoint = await evaluate(`(() => {
+    document.activeElement.blur()
+    const button = ${logsHover}
+    button.scrollIntoView({block: 'center'})
+    const rect = button.getBoundingClientRect()
+    return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2}
+  })()`)
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    ...hoverPoint,
+  })
+  await waitFor(
+    () =>
+      evaluate(
+        `getComputedStyle(${logsHover}).backgroundColor !== 'rgba(0, 0, 0, 0)'`
+      ),
+    "overview ghost hover background"
+  )
+  await delay(550)
+  assert.equal(
+    await evaluate("document.querySelector('[role=tooltip]') === null"),
+    true
+  )
+  await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 })
+  await waitFor(
+    () =>
+      evaluate(
+        `getComputedStyle(${logsHover}).backgroundColor === 'rgba(0, 0, 0, 0)'`
+      ),
+    "overview ghost hover clears"
+  )
   await navigate(`/projects/${id}/services/${secondServiceId}`)
   await verifyBreadcrumb(["Projects", name, longServiceName], projectPath, true)
   await capture("home-navigation-breadcrumb-320")
@@ -1548,7 +1852,7 @@ try {
         (theme === "Dark" && width === 320)
       )
         await capture("project-" + theme.toLowerCase() + "-" + width)
-      await press(environmentLabel, "main")
+      await press(compactEnvironmentLabel, "main")
       await waitForValue(1, "")
       assert.equal(await valueOf(variableKey(1)), "BROWSER_MARKER")
       const table = await evaluate(`(() => {
@@ -1607,7 +1911,7 @@ try {
   console.log("Workspace refinement bounds:", JSON.stringify(layout))
 
   await setViewport(320, 500)
-  await press(environmentLabel, "main")
+  await press(compactEnvironmentLabel, "main")
   await waitForValue(1, "")
   await press("Add variable", dialog)
   const longKey = "LONG_" + "K".repeat(115)
@@ -1769,7 +2073,21 @@ try {
   await see("Service unavailable", "main")
   await navigate(`/projects/${id}/services/${secondServiceId}`)
   await see(longServiceName, "main")
-  await press(`Remove ${longServiceName}`, "main")
+  await assertAvailability("Stopped", stoppedActions)
+  await press("Start", overview)
+  await see("The configured executable could not be found.", overview)
+  await assertAvailability("Stopped", stoppedActions)
+  await press("Remove service", overview)
+  await see(longServiceName, '[role="alertdialog"]')
+  await press("Cancel", '[role="alertdialog"]')
+  await waitFor(
+    () =>
+      evaluate(
+        `document.activeElement === (${control("Remove service", overview)})`
+      ),
+    "overview removal focus restoration"
+  )
+  await press("Remove service", overview)
   await see("does not delete source files", '[role="alertdialog"]')
   await press("Remove service", '[role="alertdialog"]')
   await waitFor(

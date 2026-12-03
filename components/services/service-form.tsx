@@ -83,12 +83,14 @@ export function ServiceFormDialog({
   projectId,
   projectRoot,
   service,
+  restoreFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   projectId: string
   projectRoot: string
   service?: ServiceSummary
+  restoreFocus?: () => void
 }) {
   const [draft, setDraft] = useState(() => initialDraft(projectRoot, service))
   const [error, setError] = useState("")
@@ -153,7 +155,15 @@ export function ServiceFormDialog({
           if (!mutation.isPending) onOpenChange(next)
         }}
       >
-        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent
+          className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl"
+          onCloseAutoFocus={(event) => {
+            if (restoreFocus) {
+              event.preventDefault()
+              restoreFocus()
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {service ? "Edit service" : "Add service"}

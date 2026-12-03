@@ -32,10 +32,12 @@ export function RemoveServiceDialog({
   service,
   children,
   onRemoved,
+  showTriggerTooltip = true,
 }: {
   service: ServiceSummary
   children: React.ReactNode
   onRemoved?: () => void
+  showTriggerTooltip?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState("")
@@ -65,6 +67,7 @@ export function RemoveServiceDialog({
           : "The service configuration could not be removed."
       ),
   })
+  const trigger = <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
   return (
     <AlertDialog
       open={open}
@@ -72,12 +75,14 @@ export function RemoveServiceDialog({
         if (!mutation.isPending) setOpen(next)
       }}
     >
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
-        </TooltipTrigger>
-        <TooltipContent>Remove {service.name}</TooltipContent>
-      </Tooltip>
+      {showTriggerTooltip ? (
+        <Tooltip>
+          <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+          <TooltipContent>Remove {service.name}</TooltipContent>
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {service.name}?</AlertDialogTitle>
