@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { after, before, test } from "node:test"
+import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 
 import { FilesystemError, inspectDirectory, inspectServiceDirectory, listDirectories } from "../../daemon/src/services/filesystem.js"
 
 let fixture = ""
 before(async () => {
-  fixture = await mkdtemp(path.join(tmpdir(), "devstation-projects-"))
+  fixture = await createTemporaryProjectDirectory("devstation-projects-")
   await Promise.all([
     mkdir(path.join(fixture, "Zulu")),
     mkdir(path.join(fixture, "alpha")),
@@ -60,7 +60,7 @@ test("accepts project roots and children while rejecting outside and sibling-pre
 })
 
 test("prevents junction or symbolic-link escape when the platform permits fixture creation", async (context) => {
-  const outside = await mkdtemp(path.join(tmpdir(), "devstation-outside-"))
+  const outside = await createTemporaryProjectDirectory("devstation-outside-")
   const link = path.join(fixture, "escape-link")
   try {
     await symlink(outside, link, process.platform === "win32" ? "junction" : "dir")

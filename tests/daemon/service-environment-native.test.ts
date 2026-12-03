@@ -1,9 +1,8 @@
 import "dotenv/config"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { rm } from "node:fs/promises"
 import test from "node:test"
+import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { createDatabaseClient } from "../../lib/persistence/client.ts"
@@ -26,8 +25,8 @@ test(
   "persisted PostgreSQL profiles reach a real managed Windows child",
   { timeout: 30_000 },
   async () => {
-    const root = await mkdtemp(
-      join(tmpdir(), "devstation-persisted-env-fixture-")
+    const root = await createTemporaryProjectDirectory(
+      "devstation-persisted-env-fixture-"
     )
     const database = createDatabaseClient(
       validateDatabaseUrl(process.env.TEST_DATABASE_URL, "devstation_test")

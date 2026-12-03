@@ -3,7 +3,6 @@ import {
   access,
   copyFile,
   mkdir,
-  mkdtemp,
   rename,
   rm,
   symlink,
@@ -12,13 +11,13 @@ import {
 import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import { spawn, spawnSync, type ChildProcess } from "node:child_process"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { createServer } from "node:net"
 import { request as httpRequest, type ServerResponse } from "node:http"
 import { serve } from "@hono/node-server"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 
 import type { Service } from "../../generated/prisma/client.ts"
 import type { ProjectRecord } from "../../lib/persistence/projects.ts"
@@ -34,6 +33,10 @@ import { PortManager } from "../../daemon/src/ports/manager.ts"
 import { BoundedOutput } from "../../daemon/src/process/output.ts"
 import { LogManager } from "../../daemon/src/logs/manager.ts"
 import { createDaemonApp } from "../../daemon/src/app.ts"
+import {
+  inspectDirectory,
+  inspectRegisteredProjectRoot,
+} from "../../daemon/src/services/filesystem.ts"
 
 const projectId = "11111111-1111-4111-8111-111111111111"
 const serviceId = "22222222-2222-4222-8222-222222222222"
@@ -42,8 +45,8 @@ test(
   "a stalled Windows TCP log receiver is disconnected while the managed process and a healthy viewer progress",
   { timeout: 18_000 },
   async () => {
-    const root = await mkdtemp(
-      join(tmpdir(), "devstation-stalled-log-fixture-")
+    const root = await createTemporaryProjectDirectory(
+      "devstation-stalled-log-fixture-"
     )
     const trigger = join(root, "start")
     const program = [
@@ -267,7 +270,9 @@ test(
   "actual managed child receives selected profile and restart reloads the running profile",
   { timeout: 15_000 },
   async () => {
-    const root = await mkdtemp(join(tmpdir(), "devstation-env-fixture-"))
+    const root = await createTemporaryProjectDirectory(
+      "devstation-env-fixture-"
+    )
     const program =
       "setInterval(() => console.log(process.env.DEVSTATION_TEST_PROFILE + ':' + process.env.FIXTURE_MARKER), 60)"
     const configured = service(root, { arguments: ["-e", program] })
@@ -374,8 +379,45 @@ async function assertListenerGone(port: number, pid: number) {
   )
 }
 
+test("canonical project fixtures launch under an aliased Windows temp ancestor", async () => {
+  const fixture = await createTemporaryProjectDirectory(
+    "devstation-project-alias-"
+  )
+  const target = join(fixture, "Profile with spaces")
+  const alias = join(fixture, "profile-alias")
+  const temp = join(target, "Temp")
+  let processes: ProcessManager | undefined
+  try {
+    await mkdir(temp, { recursive: true })
+    await symlink(target, alias, "junction")
+    const requestedParent = join(alias, "Temp")
+    const root = await createTemporaryProjectDirectory(
+      "Project \u65E5\u672C\u8A9E ",
+      requestedParent
+    )
+    const requestedRoot = join(requestedParent, basename(root))
+    assert.notEqual(requestedRoot, root)
+    assert.equal((await inspectDirectory(requestedRoot)).displayPath, root)
+    await assert.rejects(inspectRegisteredProjectRoot(requestedRoot), {
+      code: "PROJECT_ROOT_CHANGED",
+    })
+    assert.equal(await inspectRegisteredProjectRoot(root), root)
+    await inspectRegisteredProjectRoot(root.toLowerCase().replaceAll("\\", "/"))
+
+    processes = manager(root, [service(root)])
+    assert.equal(
+      (await processes.start(projectId, serviceId)).status,
+      "RUNNING"
+    )
+    assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")
+  } finally {
+    await processes?.shutdown()
+    await rm(fixture, { recursive: true, force: true })
+  }
+})
+
 test("a live descendant remains owned after root exit and across restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-root-"))
+  const root = await createTemporaryProjectDirectory("devstation-job-root-")
   const port = await freePort()
   const loggingRoot = rootSource.replace(
     "stdio:'ignore'",
@@ -513,7 +555,9 @@ test("a live descendant remains owned after root exit and across restart", async
 })
 
 test("forced supervisor death closes the job and releases a descendant listener", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-supervisor-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-job-supervisor-"
+  )
   const port = await freePort()
   const executable = fileURLToPath(
     new URL(
@@ -551,7 +595,7 @@ test("forced supervisor death closes the job and releases a descendant listener"
 })
 
 test("CreateProcess rejection produces a startup failure with no owned execution", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-invalid-"))
+  const root = await createTemporaryProjectDirectory("devstation-job-invalid-")
   try {
     const executable = join(root, "bad-image.exe")
     await writeFile(executable, "not a PE image")
@@ -632,7 +676,9 @@ internal static class RestrictedJob
 `
 
 test("an outer Windows job refusing another member fails closed at native startup", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-restricted-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-job-restricted-"
+  )
   try {
     const compiler = join(
       process.env.SystemRoot ?? "C:\\Windows",
@@ -670,7 +716,7 @@ test("an outer Windows job refusing another member fails closed at native startu
 })
 
 test("the supervisor preserves empty, quoted, Unicode and trailing slash arguments on both output channels", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-argv-"))
+  const root = await createTemporaryProjectDirectory("devstation-job-argv-")
   const values = ["", "a b", 'a"b', "日本語", "C:\\test dir\\", "&|<>^%!"]
   const program =
     "console.log(JSON.stringify(process.argv.slice(1)));console.error('fixture-stderr');setInterval(()=>{},1000)"
@@ -696,7 +742,7 @@ test("the supervisor preserves empty, quoted, Unicode and trailing slash argumen
 })
 
 test("actual Windows execution retains distinct stdout and stderr and streams later output", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-logs-"))
+  const root = await createTemporaryProjectDirectory("devstation-job-logs-")
   const program =
     "console.log('stdout 🧪');console.error('stderr <script>');setTimeout(()=>console.log('later output'),600);setInterval(()=>{},1000)"
   const processes = manager(root, [
@@ -773,7 +819,9 @@ test("child environments filter daemon secrets and replace Windows keys case-ins
 })
 
 test("Windows fixture output remains live under retention pressure and history stays bounded across executions", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-job-log-pressure-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-job-log-pressure-"
+  )
   const logs = new LogManager({
     limits: {
       maxExecutionRecords: 8,
@@ -849,7 +897,7 @@ test("resolves the current Node executable by absolute path", async () => {
 })
 
 test("resolves an absolute executable path containing spaces and Unicode", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-executable-"))
+  const root = await createTemporaryProjectDirectory("devstation-executable-")
   try {
     const directory = join(root, "Tools 日本語")
     await mkdir(directory)
@@ -864,7 +912,7 @@ test("resolves an absolute executable path containing spaces and Unicode", async
 })
 
 test("rejects unsupported command wrappers without invoking a shell", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-wrapper-"))
+  const root = await createTemporaryProjectDirectory("devstation-wrapper-")
   try {
     const wrapper = join(root, "unsafe.cmd")
     await writeFile(wrapper, "@echo off\r\n")
@@ -890,7 +938,7 @@ test("translates the installed npm wrapper to Node without enabling a shell", as
 })
 
 test("launches and stops a real fixture through the translated npm wrapper", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-npm-"))
+  const root = await createTemporaryProjectDirectory("devstation-npm-")
   await writeFile(
     join(root, "package.json"),
     JSON.stringify({
@@ -921,7 +969,7 @@ test("launches and stops a real fixture through the translated npm wrapper", asy
 })
 
 test("launches real HTTP fixtures with environment and command-argument ports", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-http-"))
+  const root = await createTemporaryProjectDirectory("devstation-http-")
   for (const strategy of [
     "ENVIRONMENT_VARIABLE",
     "COMMAND_ARGUMENT",
@@ -978,7 +1026,7 @@ test("launches real HTTP fixtures with environment and command-argument ports", 
 })
 
 test("injects configured ports and strips secrets only in the child environment", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-environment-"))
+  const root = await createTemporaryProjectDirectory("devstation-environment-")
   const port = await freePort()
   const configured = service(root, {
     arguments: [
@@ -1015,7 +1063,7 @@ test("injects configured ports and strips secrets only in the child environment"
 })
 
 test("preserves structured command-port argument boundaries", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-arguments-"))
+  const root = await createTemporaryProjectDirectory("devstation-arguments-")
   const port = await freePort()
   const configured = service(root, {
     arguments: [
@@ -1052,7 +1100,7 @@ test("preserves structured command-port argument boundaries", async () => {
 })
 
 test("rejects an occupied configured port without terminating its external owner", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-port-"))
+  const root = await createTemporaryProjectDirectory("devstation-port-")
   const server = createServer()
   await new Promise<void>((resolve) =>
     server.listen({ host: "127.0.0.1", port: 0 }, () => resolve())
@@ -1075,7 +1123,7 @@ test("rejects an occupied configured port without terminating its external owner
 })
 
 test("starts and stops an actual long-running Windows process", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-process-"))
+  const root = await createTemporaryProjectDirectory("devstation-process-")
   const configured = service(root)
   const processes = manager(root, [configured])
   try {
@@ -1092,7 +1140,7 @@ test("starts and stops an actual long-running Windows process", async () => {
 })
 
 test("stops the root and multiple descendants in a real owned job", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-tree-"))
+  const root = await createTemporaryProjectDirectory("devstation-tree-")
   const script =
     "const{spawn}=require('node:child_process');const pids=Array.from({length:2},()=>spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}).pid);console.log('DESCENDANTS='+pids.join(','));setInterval(()=>{},1000)"
   const processes = manager(root, [
@@ -1122,7 +1170,7 @@ test("stops the root and multiple descendants in a real owned job", async () => 
 })
 
 test("prevents concurrent duplicate starts and locks active configuration", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-concurrency-"))
+  const root = await createTemporaryProjectDirectory("devstation-concurrency-")
   const processes = manager(root, [service(root)])
   try {
     const outcomes = await Promise.allSettled([
@@ -1156,7 +1204,7 @@ test("prevents concurrent duplicate starts and locks active configuration", asyn
 })
 
 test("restart creates a fresh execution only after the previous process exits", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-restart-"))
+  const root = await createTemporaryProjectDirectory("devstation-restart-")
   const processes = manager(root, [service(root)])
   try {
     const first = await processes.start(projectId, serviceId)
@@ -1177,7 +1225,9 @@ test("restart creates a fresh execution only after the previous process exits", 
 })
 
 test("project operations preserve partial failures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-project-operation-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-project-operation-"
+  )
   const failedId = "33333333-3333-4333-8333-333333333333"
   const services = [
     service(root),
@@ -1218,7 +1268,7 @@ test("project operations preserve partial failures", async () => {
 })
 
 test("concurrent services cannot reserve the same configured port", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-managed-port-"))
+  const root = await createTemporaryProjectDirectory("devstation-managed-port-")
   const configuredPort = await freePort()
   const otherId = "44444444-4444-4444-8444-444444444444"
   const processes = manager(root, [
@@ -1239,7 +1289,7 @@ test("concurrent services cannot reserve the same configured port", async () => 
 })
 
 test("reports unknown when owned process-tree termination cannot be verified", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-unverified-"))
+  const root = await createTemporaryProjectDirectory("devstation-unverified-")
   const fake = Object.assign(new EventEmitter(), {
     pid: 424242,
     stdout: new PassThrough(),
@@ -1383,7 +1433,7 @@ test("shutdown waits for pending Windows ownership startup and termination", asy
 })
 
 test("records unexpected non-zero exits as failures", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-crash-"))
+  const root = await createTemporaryProjectDirectory("devstation-crash-")
   const configured = service(root, {
     arguments: ["-e", "setTimeout(() => process.exit(7), 30)"],
   })
@@ -1403,7 +1453,9 @@ test("records unexpected non-zero exits as failures", async () => {
 })
 
 test("does not report an immediately exited process as running", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-immediate-exit-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-immediate-exit-"
+  )
   const processes = manager(root, [
     service(root, { arguments: ["-e", "process.exit(0)"] }),
   ])
@@ -1423,7 +1475,7 @@ test("does not report an immediately exited process as running", async () => {
 })
 
 test("shutdown terminates owned processes and rejects new launches", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-shutdown-"))
+  const root = await createTemporaryProjectDirectory("devstation-shutdown-")
   const processes = manager(root, [service(root)])
   try {
     await processes.start(projectId, serviceId)
@@ -1491,7 +1543,9 @@ function pipelineOutput(processes: ProcessManager, executionId?: string) {
 }
 
 test("preparation streams ordered Windows output and snapshots the profile across all jobs and restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-order-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-order-"
+  )
   const release = join(root, "release")
   const args = ["a b", "", 'quoted "value"', "λ", "trailing\\", "{{port}}"]
   const program =
@@ -1632,7 +1686,9 @@ test("preparation streams ordered Windows output and snapshots the profile acros
 })
 
 test("a Windows preparation descendant gates startup and exact Kill Port cancels the generation", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-port-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-port-"
+  )
   const port = await freePort()
   const processes = pipelineManager(root, [
     preparationCommand(rootSource, listenerSource, String(port)),
@@ -1706,7 +1762,9 @@ test("a Windows preparation descendant gates startup and exact Kill Port cancels
 })
 
 test("a preparation deadline cleans up a real Windows descendant after its root exits", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-timeout-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-timeout-"
+  )
   const port = await freePort()
   const processes = pipelineManager(
     root,
@@ -1735,7 +1793,9 @@ test("a preparation deadline cleans up a real Windows descendant after its root 
 })
 
 test("a later failure preserves real output and prevents main startup", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-failure-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-failure-"
+  )
   const processes = pipelineManager(root, [
     preparationCommand("console.log('first completed')"),
     preparationCommand(
@@ -1762,7 +1822,9 @@ test("a later failure preserves real output and prevents main startup", async ()
 
 for (const blockedAt of ["before-first", "between-commands", "before-main"]) {
   test(`Stop cancels preparation ${blockedAt} while executable resolution is pending`, async () => {
-    const root = await mkdtemp(join(tmpdir(), "devstation-preparation-cancel-"))
+    const root = await createTemporaryProjectDirectory(
+      "devstation-preparation-cancel-"
+    )
     const first = {
       ...preparationCommand("console.log('first')"),
       executable: "first",
@@ -1826,7 +1888,9 @@ for (const blockedAt of ["before-first", "between-commands", "before-main"]) {
 }
 
 test("main refuses a test-owned port acquired during preparation and preserves output", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-conflict-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-conflict-"
+  )
   const release = join(root, "release")
   const port = await freePort()
   const external = createServer((socket) => socket.end())
@@ -1864,8 +1928,8 @@ test("main refuses a test-owned port acquired during preparation and preserves o
 })
 
 test("preparation resolves executables and rechecks junction containment before spawning", async () => {
-  const parent = await mkdtemp(
-    join(tmpdir(), "devstation-preparation-directory-")
+  const parent = await createTemporaryProjectDirectory(
+    "devstation-preparation-directory-"
   )
   const root = join(parent, "root")
   const directoryParent = join(root, "working")
@@ -1938,7 +2002,9 @@ test("preparation resolves executables and rechecks junction containment before 
 })
 
 test("Windows supervisor loss during preparation blocks replacement after descendant cleanup", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-helper-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-helper-"
+  )
   const port = await freePort()
   const adapter = new NodeProcessAdapter()
   const processes = pipelineManager(
@@ -1975,7 +2041,9 @@ test("Windows supervisor loss during preparation blocks replacement after descen
 })
 
 test("daemon shutdown cancels a Windows preparation descendant and blocks later steps", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-shutdown-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-shutdown-"
+  )
   const port = await freePort()
   const processes = pipelineManager(root, [
     preparationCommand(rootSource, listenerSource, String(port)),
@@ -2000,8 +2068,8 @@ test("daemon shutdown cancels a Windows preparation descendant and blocks later 
 })
 
 test("expired startup admission launches nothing and a rejected request cannot cancel admitted preparation", async () => {
-  const root = await mkdtemp(
-    join(tmpdir(), "devstation-preparation-admission-")
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-admission-"
   )
   const release = join(root, "release")
   let enter!: () => void
@@ -2056,7 +2124,9 @@ test("expired startup admission launches nothing and a rejected request cannot c
 })
 
 test("bulk preparation has four daemon-wide slots and maintains partial admission results", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-capacity-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-capacity-"
+  )
   const release = join(root, "release")
   const services = Array.from({ length: 5 }, (_, index) => ({
     ...service(root, { id: `22222222-2222-4222-8222-22222222222${index}` }),
@@ -2085,8 +2155,8 @@ test("bulk preparation has four daemon-wide slots and maintains partial admissio
 })
 
 test("forced daemon controller death closes preparation jobs via the control pipe", async () => {
-  const root = await mkdtemp(
-    join(tmpdir(), "devstation-preparation-controller-")
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-controller-"
   )
   const port = await freePort()
   const marker = join(root, "later-command.txt")
@@ -2139,7 +2209,9 @@ test("forced daemon controller death closes preparation jobs via the control pip
 })
 
 test("the sequence deadline constrains later commands independently of the per-command limit", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-preparation-sequence-"))
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-sequence-"
+  )
   const release = join(root, "release")
   const processes = pipelineManager(
     root,
@@ -2245,8 +2317,8 @@ test("unverified preparation cleanup retains a slot until a later Stop verifies 
 })
 
 test("Restart reserves its preparation slot while the old native job is stopping", async () => {
-  const root = await mkdtemp(
-    join(tmpdir(), "devstation-preparation-reservation-")
+  const root = await createTemporaryProjectDirectory(
+    "devstation-preparation-reservation-"
   )
   const release = join(root, "release")
   const ids = Array.from(

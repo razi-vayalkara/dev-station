@@ -45,10 +45,175 @@ The cleanup guard rejected an unowned temporary path and removed the partial dir
 ## Hosted acceptance after manually opening the PR
 
 1. Open a PR from `ci/github-workflows` into `main`. In its Checks tab, open **CI / Windows verification** and record the run link, event, and checked SHA. Approve the run through normal repository policy if GitHub requires it.
-2. Confirm a fresh `windows-2025` x64 runner used Node 22.23.5 and PostgreSQL 17, completed `npm.cmd ci`, and reported the compiler, PowerShell, and Edge versions. Confirm separate loopback databases, all five migrations current on both, both typechecks, lint, the three test suites with 293 expected passes, and both production builds with four native outputs.
+2. Confirm a fresh `windows-2025` x64 runner used Node 22.23.5 and PostgreSQL 17, completed `npm.cmd ci`, and reported the compiler, PowerShell, and Edge versions. Confirm separate loopback databases, all five migrations current on both, both typechecks, lint, the three test suites with 294 expected passes for the correction, and both production builds with four native outputs.
 3. Confirm TCP streaming and headless Edge terminal deletion pass and the cleanup step reports removal of the disposable cluster. Record any skip with the test name and reason. A missing check, failed step, unexpected skip, or inventory change needs investigation before hosted acceptance.
 4. On failure, identify the first failing step and retain the run link, SHA, tool versions, sanitized error, and test totals. Check runner prerequisites for setup failures, lockfile and Windows optional dependencies for install failures, and the disposable-cluster startup, migration, and cleanup steps for database failures. Check font access and the browser version for build and smoke failures. Rerun the same SHA for a confirmed transient failure and use a reviewed change for a source failure.
 5. Record successful or applicable cancellation evidence for the four configured PR activities and for stacked, `main`-target, and `release`-target PRs. Record actual `main` and `release` push checks against their push SHAs through normal integration and promotion or an approved sandbox. Hosted Actions policy, runner behavior, full trigger coverage, and interactive Windows evidence are pending.
+
+## First hosted run and correction
+
+The first hosted run for GitHub PR #30 checked out merge candidate `41442654254b7da1528651b8ea6de74c4cc8f36a` from head `3875ea55b9b8b9e3e777473291902535b2fab75f`. The job used Windows Server 2025 build 26100, runner image `windows-2025-vs2026` version `20261123.321.1`, Node 22.23.5, PowerShell 7.6.10, and runner-provided PostgreSQL 17. The pinned runner inventory lists PostgreSQL 17.12. The checkout and Actions temporary storage were under `D:\a`. The Windows account's process temp path used the short-name parent `C:\Users\RUNNER~1\AppData\Local\Temp`. [Hosted run](https://github.com/razi-vayalkara/dev-station/actions/runs/47135959827) · [Job log](https://github.com/razi-vayalkara/dev-station/actions/runs/47135959827/job/144358002719) · [Runner inventory](https://github.com/actions/runner-images/blob/win25-vs2026/20261123.321/images/windows/Windows2025-VS2026-Readme.md)
+
+The clean install, cluster setup, Prisma validation and generation, five migrations and status on both databases, typechecks, lint, persistence tests (23 passed), native compilation within the daemon suite, and cluster cleanup passed. The daemon command used the existing `tsx --test tests/daemon/*.test.ts` file-level scheduling. It reported **178 passed, 77 failed, zero skipped or cancelled** out of 255 tests. The failure prevented the PostgreSQL integration suite, production builds, TCP smoke, and Edge smoke from running.
+
+| Category | Failed | First evidence and scope |
+| --- | ---: | --- |
+| Fixture path identity | 76 | Discovery test #14 raised `PROJECT_ROOT_CHANGED`. The category comprises discovery (34), filesystem (3), folder picker (1), process manager (37), and persisted native service environments (1). Expected statuses, launch errors, listener waits, and ownership cleanup errors cascaded from operations that never started. |
+| Independent terminal pressure | 1 | Test #234, “slow native input consumer keeps pending input bounded and termination responsive,” reached its pressure loop without observing an input rejection. |
+
+<details>
+<summary>Failed TAP cases by file</summary>
+
+**`discovery.test.ts`**
+
+```text
+14 - browser discovery rejects stale revisions and identity and forwards cancellation
+16 - package-manager declaration boundary: 120-character version
+17 - package-manager declaration boundary: 121-character version with npm lockfile
+18 - package-manager declaration boundary: empty version
+19 - package-manager declaration boundary: malformed version
+20 - package-manager declaration boundary: unsupported manager
+21 - package-manager declaration boundary: 160-character declaration
+22 - package-manager declaration boundary: 161-character declaration
+23 - package-manager declaration boundary: conflicting lockfile
+24 - package-manager declaration boundary: pnpm
+25 - package-manager declaration boundary: Yarn
+26 - package-manager declaration boundary: Bun
+27 - recognizes supported Python requirements and ignores directives and unsupported references
+28 - checks the deadline while iterating Python requirements
+29 - bounds CPU-heavy TOML on timeout or cancellation and releases scan capacity
+30 - serves independent authenticated HTTP requests during concurrent near-limit requirements scans
+32 - discovers npm scripts and versions without running them
+33 - discovers pnpm scripts and versions without running them
+34 - discovers yarn scripts and versions without running them
+35 - discovers bun scripts and versions without running them
+36 - keeps owning workspace scripts separate and ignores excluded and unrelated siblings
+37 - conflicts suppress invocations and malformed manifests preserve safe evidence
+38 - detects fixture for Dart, Flutter, Dio
+39 - detects fixture for Dart
+40 - detects fixture for Python, FastAPI, Flask, Django, uv, Pipenv
+41 - detects fixture for Maven, Gradle, Kotlin DSL
+42 - detects fixture for Go, Gin, Fiber
+43 - detects fixture for Rust, Cargo, Axum
+44 - detects fixture for .NET SDK, .NET, C\#
+45 - detects fixture for PHP, Composer, Laravel
+46 - detects fixture for Docker, Docker Compose
+47 - rejects unsafe links, blocked directories, oversized files, deep JSON and YAML aliases
+48 - caps detection contracts and handles large directories without choosing a random project
+50 - fixed gateway and authenticated daemon preserve identity and bound upstream payloads
+```
+
+**`filesystem.test.ts`**
+
+```text
+53 - lists only immediate directories deterministically with a bound and parent
+55 - accepts project roots and children while rejecting outside and sibling-prefix directories
+56 - prevents junction or symbolic-link escape when the platform permits fixture creation
+```
+
+**`folder-picker.test.ts`**
+
+```text
+61 - native service selection validates real containment before accepting the path
+```
+
+**`process-manager.test.ts`**
+
+```text
+165 - a stalled Windows TCP log receiver is disconnected while the managed process and a healthy viewer progress
+166 - actual managed child receives selected profile and restart reloads the running profile
+167 - a live descendant remains owned after root exit and across restart
+169 - CreateProcess rejection produces a startup failure with no owned execution
+171 - the supervisor preserves empty, quoted, Unicode and trailing slash arguments on both output channels
+172 - actual Windows execution retains distinct stdout and stderr and streams later output
+174 - Windows fixture output remains live under retention pressure and history stays bounded across executions
+180 - launches and stops a real fixture through the translated npm wrapper
+181 - launches real HTTP fixtures with environment and command-argument ports
+182 - injects configured ports and strips secrets only in the child environment
+183 - preserves structured command-port argument boundaries
+184 - rejects an occupied configured port without terminating its external owner
+185 - starts and stops an actual long-running Windows process
+186 - stops the root and multiple descendants in a real owned job
+187 - prevents concurrent duplicate starts and locks active configuration
+188 - restart creates a fresh execution only after the previous process exits
+189 - project operations preserve partial failures
+190 - concurrent services cannot reserve the same configured port
+193 - records unexpected non-zero exits as failures
+194 - does not report an immediately exited process as running
+195 - shutdown terminates owned processes and rejects new launches
+196 - preparation streams ordered Windows output and snapshots the profile across all jobs and restart
+197 - a Windows preparation descendant gates startup and exact Kill Port cancels the generation
+198 - a preparation deadline cleans up a real Windows descendant after its root exits
+199 - a later failure preserves real output and prevents main startup
+200 - Stop cancels preparation before-first while executable resolution is pending
+201 - Stop cancels preparation between-commands while executable resolution is pending
+202 - Stop cancels preparation before-main while executable resolution is pending
+203 - main refuses a test-owned port acquired during preparation and preserves output
+204 - preparation resolves executables and rechecks junction containment before spawning
+205 - Windows supervisor loss during preparation blocks replacement after descendant cleanup
+206 - daemon shutdown cancels a Windows preparation descendant and blocks later steps
+207 - expired startup admission launches nothing and a rejected request cannot cancel admitted preparation
+208 - bulk preparation has four daemon-wide slots and maintains partial admission results
+209 - forced daemon controller death closes preparation jobs via the control pipe
+210 - the sequence deadline constrains later commands independently of the per-command limit
+212 - Restart reserves its preparation slot while the old native job is stopping
+```
+
+**`service-environment-native.test.ts`**
+
+```text
+225 - persisted PostgreSQL profiles reach a real managed Windows child
+```
+
+**`terminal-manager.test.ts`**
+
+```text
+234 - slow native input consumer keeps pending input bounded and termination responsive
+```
+
+</details>
+
+### Directory identity
+
+Hosted filesystem test #53 gave both path spellings in its assertion. The lexical parent contained `RUNNER~1`; the inspected parent contained `runneradmin`. Several fixtures created paths from `tmpdir()` and injected them as saved project identities. Production project registration resolves through `inspectDirectory` before persistence. Persistence normalizes path spelling but does not resolve filesystem aliases. Runtime, discovery, service folder selection, and project terminal validation rely on that canonical registration contract. Process-manager test #169 failed at root validation before reaching its expected `PROCESS_START_FAILED`.
+
+A local Windows probe used `GetShortPathNameW` to obtain the same kind of 8.3 ancestor alias. The requested path and fixture's old saved identity were `…\DEVSTA~3\Temp\Project with spaces`. Lexical normalization and JavaScript `fs.realpathSync` preserved the alias. The production `fs.promises.realpath` result and `fs.realpathSync.native` both expanded it to `…\DevStation Long Profile <fixture>\Temp\Project with spaces`. The alias failed saved-root validation and the canonical identity passed. The probe used disposable directories and left the filesystem settings unchanged.
+
+The shared fixture helper resolves its temporary parent through the same `inspectDirectory` path used by project registration. Process-manager, discovery, filesystem, picker, and persisted environment fixtures use it. The new managed-service regression uses an aliased ancestor and a project name containing spaces and Unicode. It checks canonical identity, an equivalent case/separator spelling, rejection of the saved alias, and real launch and stop. Existing genuine root replacement, ancestor junction replacement, namespace, containment, and invalid-executable assertions remain in place. Production validation and its residual filesystem race assumptions are unchanged.
+
+### Native terminal pressure
+
+The previous test paced writes by elapsed time and expected a rejection without deliberately restricting native transport consumption. Its readiness text also appeared in the command sent to PowerShell, so echoed input could match it before the child started. The hosted log proves there was no observed rejection. It does not establish the effective pipe capacity, the exact foreground process at that moment, or a production transport defect. The original test passed in an independent local run.
+
+The replacement starts a real ConPTY producer and waits for its output marker, pauses reads from the native helper's actual stdout, and releases up to 4 MiB of producer output through a file signal. It observes a filled readable buffer and confirms out-of-band that the producer has not completed. Two 64 KiB writes exhaust the pending input budget, another write is rejected, and the independent PowerShell session still responds. Resuming the helper pipe drains the producer output and the acknowledgements that the helper sends after ConPTY writes. The same native session then acknowledges a resize and new input. The test requires verified termination within five seconds with another input frame pending. On failure it resumes stdout, including when the helper has exited with buffered output, then cleans up the helper, PowerShell session, and fixture files. Native runtime code, transport queues, and admission limits were preserved.
+
+### Local correction verification
+
+Node 22.23.5 passed nine focused directory, discovery, picker, and executable-precedence checks. Six additional checks passed with `TEMP` and `TMP` set to a real, test-owned Windows 8.3 ancestor alias. After the final cleanup changes, the terminal pressure test passed eight independent repetitions and the terminal suite passed all nine tests. An in-memory failure probe after the native pipe was paused reached the intended error and left no fixture directory or additional terminal helper.
+
+| Regression suite | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Persistence unit | 23 | 0 | 0 |
+| Daemon and native Windows | 256 | 0 | 0 |
+| PostgreSQL integration | 15 | 0 | 0 |
+| Total | 294 | 0 | 0 |
+
+The new aliased-ancestor launch test accounts for the increase from 293. Final review reran all 294 tests, Prisma validation and generation, both typechecks, lint, and the four x64 native helper checks. All five migrations were applied and current on both isolated local PostgreSQL 18.3 databases. The earlier correction run also passed both production builds and the runtime smoke checks. The production runtime rejected unauthenticated daemon requests, reported authenticated database readiness, and recovered delivery in both TCP backpressure cycles. Headless Edge passed terminal deletion at 1440×900 and 375×667 in Light, Dark, and System.
+
+The local cluster and credential file, short-name and pressure fixtures, browser profiles, and runtime processes were cleaned up. The completed run reported no new native helpers, and the verification PostgreSQL port had no listener. Local `.env` and lockfile hashes matched their pre-run values. Hosted acceptance requires a fresh `synchronize` run for the correction on the existing GitHub PR #30.
+
+### Correction inventory
+
+| File | Change |
+| --- | --- |
+| `tests/daemon/project-fixture.ts` | Shared canonical temporary project fixture creation |
+| `tests/daemon/discovery.test.ts` | Canonical discovery fixture root |
+| `tests/daemon/filesystem.test.ts` | Canonical project roots and listing expectations |
+| `tests/daemon/folder-picker.test.ts` | Canonical persisted-root stand-in for native selection |
+| `tests/daemon/process-manager.test.ts` | Canonical fixture roots and aliased-ancestor launch regression |
+| `tests/daemon/service-environment-native.test.ts` | Canonical root in direct PostgreSQL fixture setup |
+| `tests/daemon/terminal-manager.test.ts` | Native pipe pause, bounded pressure, recovery, and cleanup verification |
+| `docs/prs/PR-29-github-workflows.md` | Hosted failure analysis and correction evidence |
 
 ## Reviewed file inventory
 

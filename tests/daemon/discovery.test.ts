@@ -4,7 +4,6 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
-  mkdtemp,
   mkdir,
   writeFile,
   rm,
@@ -14,10 +13,10 @@ import {
   rename,
   unlink,
 } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import path from "node:path"
 import { performance } from "node:perf_hooks"
 import { test } from "node:test"
+import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 import { setTimeout as delay } from "node:timers/promises"
 import { createDaemonApp } from "../../daemon/src/app.ts"
 import { validateDaemonEnvironment } from "../../daemon/src/config/environment.ts"
@@ -161,7 +160,7 @@ async function fixture(
   files: Record<string, string>,
   callback: (root: string) => Promise<void>
 ) {
-  const root = await mkdtemp(path.join(tmpdir(), "devstation-discovery-"))
+  const root = await createTemporaryProjectDirectory("devstation-discovery-")
   try {
     for (const [name, data] of Object.entries(files)) {
       const target = path.join(root, name)
