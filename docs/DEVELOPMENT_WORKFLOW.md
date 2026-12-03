@@ -1,5 +1,7 @@
 # DevStation Development Workflow
 
+Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
+
 ## Repository baseline
 
 The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.
@@ -111,3 +113,5 @@ When an ancestor changes, rebase or otherwise update descendants deliberately, v
 - Merge in dependency order after explicit review.
 - After an ancestor merges, update the next pull request base/branch carefully so its diff contains only its own phase.
 - Delete branches only after their work is merged and no descendant still depends on them.
+
+For PR-09 terminal verification on Windows, run `node scripts/verify-logs-browser.mjs --terminal-final` against the compiled daemon and production web build; set `DEVSTATION_NEXT_MODE=dev` for the supported development entry point. This fixture uses a visible Microsoft Edge window and the actual Windows clipboard. It restores the original text clipboard value at cleanup when Edge remains available. Run daemon tests with `npx.cmd tsx --test --test-concurrency=2 tests/daemon/*.test.ts` to keep the inherited paused SSE timing fixture isolated from concurrent browser pressure. The terminal fixture creates only isolated test sessions and uses `devstation_test`.

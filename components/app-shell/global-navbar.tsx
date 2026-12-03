@@ -9,6 +9,7 @@ import { ThemeSelector } from "@/components/app-shell/theme-selector"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import { TerminalDrawer } from "@/components/terminals/project-terminal-drawer"
 
 const destinations = [
   { href: "/projects", label: "Projects", icon: FolderOpen },
@@ -58,6 +59,7 @@ export function GlobalNavbar() {
         <div className="col-start-2 row-start-1 ml-auto flex items-center gap-1.5">
           <TooltipProvider delayDuration={350}>
             <KillPortDialog />
+            <TerminalDrawer />
             <ThemeSelector />
             <Tooltip>
               <TooltipTrigger asChild>

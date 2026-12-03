@@ -1,5 +1,7 @@
 # Daemon development
 
+Interactive sessions use the daemon terminal manager and an x64 Windows terminal helper built by the existing supervisor build command. The shell registry is in memory and independent of managed services. See [terminal ownership and transport](prs/PR-09-powershell-terminals.md).
+
 DevStation's independent Node.js daemon provides authenticated health, readiness, project registration, bounded directory browsing, managed service lifecycle control, and local listener inspection and termination.
 
 ## Local configuration
@@ -185,3 +187,5 @@ The browser verifier requires a completed Next.js production build, the configur
 - Generated Prisma imports are missing after checkout: run `npm.cmd run db:generate`, then rebuild the daemon.
 
 The readiness deadline bounds the HTTP result but cannot cancel an already-started Prisma driver operation. Shutdown still disconnects the process client; cancellable database probes can be revisited if later endpoints need stricter resource cancellation.
+
+The terminal helper has its own bounded control queue: at most 64 input frames and 128 KiB, counting the native write in progress. Its reader can observe daemon control-pipe EOF while the write worker blocks. Explicit termination proceeds on the ownership thread; Node forces helper closure after two seconds if needed. The unnamed kill-on-close Job Object then reclaims the shell and ordinary descendants. The helper's input receipt means `WriteFile` completed, not that PowerShell processed the text. Run `npm.cmd run daemon:build:supervisor` after changing `daemon/windows/TerminalSupervisor.cs`; compiled x64 .NET Framework helpers must accompany a production daemon deployment.

@@ -34,6 +34,7 @@ import {
   portInventoryResponseSchema,
   portTerminationResponseSchema,
 } from "../contracts/ports.ts"
+import { terminalListResponseSchema, terminalRemovalResponseSchema, terminalResponseSchema, type TerminalCreateInput } from "../contracts/terminals.ts"
 
 export type DaemonFetch = (
   input: string | URL | Request,
@@ -117,6 +118,12 @@ export class DaemonClient {
     }
     return parsed.data
   }
+
+  getTerminals(signal?: AbortSignal) { return this.request("/terminals", terminalListResponseSchema, "GET", undefined, signal) }
+  createTerminal(input: TerminalCreateInput, signal?: AbortSignal) { return this.request("/terminals", terminalResponseSchema, "POST", input, signal) }
+  getTerminal(id: string, signal?: AbortSignal) { return this.request(`/terminals/${encodeURIComponent(id)}`, terminalResponseSchema, "GET", undefined, signal) }
+  renameTerminal(id: string, name: string, signal?: AbortSignal) { return this.request(`/terminals/${encodeURIComponent(id)}`, terminalResponseSchema, "PATCH", { name }, signal) }
+  terminateTerminal(id: string, signal?: AbortSignal) { return this.request(`/terminals/${encodeURIComponent(id)}`, terminalRemovalResponseSchema, "DELETE", undefined, signal) }
 
   getLiveness() {
     return this.request("/health/live", livenessResponseSchema)

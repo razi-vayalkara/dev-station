@@ -1,8 +1,9 @@
 import "dotenv/config"
 import { createServer } from "node:http"
 import { parseArgs } from "node:util"
-import { once } from "node:events"
+import { EventEmitter, once } from "node:events"
 import { createLogHttpHandler } from "../lib/daemon/log-http-server.ts"
+import { createTerminalWebSocketGateway } from "../lib/daemon/terminal-websocket-server.ts"
 
 const { positionals: [mode], values } = parseArgs({
   allowPositionals: true,
@@ -19,19 +20,29 @@ if ((!dev && mode !== "start") || !["127.0.0.1", "::1"].includes(hostname) ||
 }
 process.env.NODE_ENV = dev ? "development" : "production"
 process.env.DEVSTATION_WEB_PORT = String(port)
+process.env.DEVSTATION_WEB_HOST = hostname === "::1" ? "[::1]" : hostname
 
 const { default: next } = await import("next")
 const server = createServer()
-const app = next({ dev, hostname, port, httpServer: server, ...(dev ? { webpack: true } : {}) })
+// The custom listener selects a single upgrade owner. Next registers its HMR
+// handler on this emitter when it receives its first ordinary request.
+const nextUpgrades = new EventEmitter()
+const app = next({ dev, hostname, port, httpServer: nextUpgrades, ...(dev ? { webpack: true } : {}) })
 await app.prepare()
 const nextRequest = app.getRequestHandler()
 const logs = createLogHttpHandler()
+const terminals = createTerminalWebSocketGateway(`${process.env.DEVSTATION_WEB_HOST}:${port}`)
 server.on("request", (request, response) => {
   if (logs.handle(request, response)) return
   void nextRequest(request, response).catch(() => {
     if (response.headersSent) response.destroy()
     else { response.statusCode = 500; response.end() }
   })
+})
+server.on("upgrade", (request, socket, head) => {
+  if (terminals.handle(request, socket, head)) return
+  if (!dev || !/^\/_next\/hmr(?:\?|$)/.test(request.url ?? "") ||
+      !nextUpgrades.emit("upgrade", request, socket, head)) socket.destroy()
 })
 server.listen(port, hostname)
 await once(server, "listening")
@@ -42,6 +53,7 @@ function shutdown() {
   if (stopping) return
   stopping = true
   logs.shutdown()
+  terminals.shutdown()
   const deadline = setTimeout(() => process.exit(1), 5_000)
   deadline.unref()
   server.close(() => {
