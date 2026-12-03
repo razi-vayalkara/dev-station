@@ -200,8 +200,9 @@ export function ServicesSection({
           <p className="text-sm text-muted-foreground">
             {query.data?.length ?? 0} configured · {summary?.running ?? 0}{" "}
             running
-            {summary && (summary.starting || summary.stopping)
-              ? ` · ${summary.starting + summary.stopping} transitioning`
+            {summary &&
+            (summary.preparing || summary.starting || summary.stopping)
+              ? ` · ${summary.preparing + summary.starting + summary.stopping} transitioning`
               : ""}
             {summary?.failed ? ` · ${summary.failed} failed` : ""}
           </p>
@@ -243,7 +244,11 @@ export function ServicesSection({
               runtimeQuery.isError ||
               projectMutation.isPending ||
               !summary ||
-              summary.running + summary.starting + summary.stopping === 0
+              summary.running +
+                summary.preparing +
+                summary.starting +
+                summary.stopping ===
+                0
             }
             onClick={() => projectMutation.mutate("stop")}
           >

@@ -973,7 +973,12 @@ async function verifySmartService(id, projectPath, dialog, manual) {
     ...dragPoints[1],
   })
   assert.deepEqual(await rowKeys(), [keys[2], keys[1], keys[0]])
-  await see("Pre-command execution is not available yet.", dialog)
+  assert.equal(
+    await evaluate(
+      "document.body.innerText.includes('Pre-command execution is not available yet.')"
+    ),
+    false
+  )
   assert.equal(
     await evaluate(
       selector('[aria-label="Pre-command order"]') + ".children.length"
@@ -1018,25 +1023,144 @@ async function verifySmartService(id, projectPath, dialog, manual) {
   )
   await navigate(detailWithPreCommands)
   await see("Pre-commands")
-  await waitFor(
-    () =>
-      evaluate(
-        `(${control("Start", overview)})?.disabled && (${control("Restart", overview)})?.disabled`
-      ),
-    "Overview startup actions disabled"
-  )
   const runtimeOperation = (url) =>
     fetch(url, { method: "POST", headers: { "X-DevStation-CSRF": "1" } })
-  for (const operation of ["start", "restart"]) {
-    const response = await runtimeOperation(
-      new URL(savedUrl.href + "/" + operation)
+  const runtime = async () =>
+    (await json(new URL(savedUrl.href + "/runtime")))?.data
+  const currentExecution = () =>
+    waitFor(
+      async () => (await runtime())?.executionId,
+      "current execution identity"
     )
-    assert.equal(response.status, 409)
-    assert.equal(
-      (await response.json()).error.code,
-      "PRE_COMMAND_EXECUTION_UNAVAILABLE"
-    )
+  const output = '[aria-label="Service log output"]'
+  const patch = async (data) => {
+    const response = await fetch(savedUrl, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+      body: JSON.stringify(data),
+    })
+    assert.equal(response.status, 200)
   }
+  const release = join(serviceChild, "release-preparation")
+  const held = [
+    ["-e", "console.log('browser preparation first')"],
+    [
+      "-e",
+      "const fs=require('node:fs'); console.log('browser preparation ready'); const t=setInterval(()=>{if(fs.existsSync(process.argv[1]))clearInterval(t)},20)",
+      release,
+    ],
+    ["-e", "console.log('browser preparation third')"],
+  ].map((args, index) => ({
+    id: saved.preCommands[index].id,
+    executable: process.execPath,
+    arguments: args,
+  }))
+  await patch({
+    executable: process.execPath,
+    arguments: [
+      "-e",
+      "console.log('browser main ready'); setInterval(()=>{},1000)",
+    ],
+    preCommands: held,
+  })
+  await navigate(detailWithPreCommands)
+  await press("Start", overview)
+  await see("Pre-command 2 of 3 (1 complete)", overview)
+  const firstExecution = await currentExecution()
+  assert.ok(
+    await evaluate(
+      `["Start","Restart","Edit service","Remove service"].every(label => [...document.querySelectorAll(${literal(overview + " button")})].find(el => el.innerText === label)?.disabled)`
+    )
+  )
+  await press("Stop", overview)
+  await waitFor(
+    async () => (await runtime())?.status === "STOPPED",
+    "Stop during preparation"
+  )
+  await press("Start", overview)
+  await see("Pre-command 2 of 3 (1 complete)", overview)
+  const secondExecution = await currentExecution()
+  assert.notEqual(firstExecution, secondExecution)
+  await navigate(projectPath)
+  await see("Pre-command 2 of 3 (1 complete)", "main")
+  assert.equal(
+    (await json(new URL("/api/daemon/status", app)))?.data.state,
+    "connected"
+  )
+  const measureRuntimeStatus = async (status, state) => {
+    for (const theme of ["light", "dark", "system"]) {
+      await evaluate(`(() => {
+      localStorage.setItem('theme', ${literal(theme)})
+      window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: ${literal(theme)} }))
+    })()`)
+      await waitFor(
+        () =>
+          evaluate(
+            `document.documentElement.classList.contains(${literal(theme === "dark" ? "dark" : "light")})`
+          ),
+        theme + " preparation theme"
+      )
+      for (const [width, height] of viewportMatrix) {
+        await setViewport(width, height)
+        assert.equal(
+          await evaluate("document.documentElement.scrollWidth - innerWidth"),
+          0
+        )
+        const row = '[data-service-id="' + saved.id + '"]'
+        await see(status, row)
+        const contained = await evaluate(`(() => {
+        const row = document.querySelector(${literal(row)})
+        const status = row.querySelector('[role=status]')
+        const rect = row.getBoundingClientRect()
+        const bounds = status.getBoundingClientRect()
+        return bounds.left >= rect.left && bounds.right <= rect.right
+      })()`)
+        assert.equal(contained, true)
+        if (
+          (theme === "light" && width === 1440) ||
+          (theme === "dark" && width === 375)
+        ) {
+          await evaluate(selector(row) + ".scrollIntoView({block:'center'})")
+          await capture(`${state}-${theme}-${width}`)
+        }
+      }
+    }
+  }
+  await measureRuntimeStatus("Pre-command 2 of 3 (1 complete)", "preparation")
+  await setViewport(1440, 900)
+  await press("View logs for Browser UI service", "main")
+  await see("browser preparation first", output)
+  await see("browser preparation ready", output)
+  await writeFile(release, "")
+  await see("browser preparation third", output)
+  await see("browser main ready", output)
+  assert.equal(await currentExecution(), secondExecution)
+  await navigate(detailWithPreCommands)
+  await see("Running", overview)
+  await capture("preparation-running")
+  await rm(release)
+  await press("Restart", overview)
+  await see("Pre-command 2 of 3 (1 complete)", overview)
+  assert.notEqual(await currentExecution(), secondExecution)
+  await navigate(projectPath)
+  await press("Stop All", "main")
+  await waitFor(
+    async () => (await runtime())?.status === "STOPPED",
+    "Stop All during preparation"
+  )
+  await patch({
+    preCommands: [
+      held[0],
+      {
+        ...held[1],
+        arguments: [
+          "-e",
+          "console.error('browser preparation failure'); process.exitCode=27",
+        ],
+      },
+      held[2],
+    ],
+  })
   const eligible = await fetch(new URL(`/api/projects/${id}/services`, app), {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
@@ -1053,18 +1177,38 @@ async function verifySmartService(id, projectPath, dialog, manual) {
   const eligibleUrl = new URL(`/api/projects/${id}/services/${eligibleId}`, app)
   await navigate(projectPath)
   await see("Eligible service fixture")
-  assert.ok(
-    await evaluate(`(${control("Start Browser UI service", "main")})?.disabled`)
-  )
   await press("Start All", "main")
-  await see(
-    "Browser UI service — Pre-command execution is not available yet.",
-    "main"
-  )
+  await see("Pre-command 2 of 3 failed. Exited with code 27.", "main")
+  await measureRuntimeStatus("Failed", "preparation-failed")
+  await setViewport(1440, 900)
+  await capture("preparation-failed")
   await waitFor(async () => {
-    const runtime = await json(new URL(eligibleUrl.href + "/runtime"))
-    return runtime?.data.status === "RUNNING"
+    const ordinary = await json(new URL(eligibleUrl.href + "/runtime"))
+    return ordinary?.data.status === "RUNNING"
   }, "Start All started the eligible service")
+  await waitFor(
+    async () => (await runtime())?.status === "FAILED",
+    "failed runtime"
+  )
+  await press("View logs for Browser UI service", "main")
+  await see("browser preparation failure", output)
+  assert.equal(
+    await evaluate(
+      selector(output) + ".innerText.includes('browser main ready')"
+    ),
+    false
+  )
+  await patch({
+    executable: saved.executable,
+    arguments: saved.arguments,
+    preCommands: saved.preCommands.map(
+      ({ id, executable, arguments: args }) => ({
+        id,
+        executable,
+        arguments: args,
+      })
+    ),
+  })
   assert.equal(
     (await runtimeOperation(new URL(eligibleUrl.href + "/stop"))).status,
     200
@@ -1179,11 +1323,11 @@ async function verifyBrowser() {
   daemon = startDaemon()
   start(
     process.execPath,
-    nextMode === "dev"
+    nextMode === "dev" || smartServiceOnly
       ? [
           "--experimental-transform-types",
           "scripts/web-server.mjs",
-          "dev",
+          nextMode,
           "--hostname",
           "127.0.0.1",
           "--port",

@@ -36,7 +36,9 @@ export async function assertPortAvailable(
   if (port === null) return
   if (protectedPorts.has(port)) throw new ProcessControlError("PORT_CONFLICT", "The configured port is reserved by DevStation.")
   const conflict = registry.values().find((entry) =>
-    entry.serviceId !== serviceId && entry.configuredPort === port &&
+    entry.serviceId !== serviceId &&
+    entry.configuredPort === port &&
+    !entry.preparation &&
     ["STARTING", "RUNNING", "STOPPING", "UNKNOWN"].includes(entry.status)
   )
   if (conflict) throw new ProcessControlError("PORT_CONFLICT", "Another active managed service has reserved this configured port.")

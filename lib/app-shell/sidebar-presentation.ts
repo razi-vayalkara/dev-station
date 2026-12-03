@@ -78,7 +78,7 @@ export function aggregateProjectRuntime({
     return { state: "failed", label: "One or more services failed" }
   if (summary.unknown > 0)
     return { state: "unavailable", label: "Service ownership unknown" }
-  if (summary.starting > 0 || summary.stopping > 0)
+  if (summary.preparing > 0 || summary.starting > 0 || summary.stopping > 0)
     return { state: "transitioning", label: "Services transitioning" }
   if (summary.running === summary.total)
     return { state: "running", label: "All services running" }

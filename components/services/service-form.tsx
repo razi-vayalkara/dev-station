@@ -23,7 +23,6 @@ import {
 import { Input } from "@/components/ui/input"
 import {
   executableSchema,
-  PRE_COMMAND_START_BLOCKED,
   preCommandsUpdateSchema,
   serviceCreateSchema,
   type PreCommandInput,
@@ -490,11 +489,6 @@ export function ServiceFormDialog({
                 </p>
               </div>
             </div>
-            {rows.length > 0 && (
-              <p role="status" className="text-xs text-muted-foreground">
-                {PRE_COMMAND_START_BLOCKED}
-              </p>
-            )}
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}

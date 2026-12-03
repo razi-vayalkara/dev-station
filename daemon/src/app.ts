@@ -161,7 +161,7 @@ export function createDaemonApp(
     app,
     dependencies.discovery ?? new DiscoveryService(config.requestTimeoutMs)
   )
-  registerServiceRoutes(app, processManager)
+  registerServiceRoutes(app, processManager, config.requestTimeoutMs)
   registerServiceEnvironmentRoutes(app)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app, terminalManager)

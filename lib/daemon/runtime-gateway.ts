@@ -2,10 +2,7 @@ import type { z } from "zod"
 import { z as zod } from "zod"
 
 import { projectIdSchema } from "../contracts/projects.ts"
-import {
-  PRE_COMMAND_START_BLOCKED,
-  serviceIdSchema,
-} from "../contracts/services.ts"
+import { serviceIdSchema } from "../contracts/services.ts"
 import { serviceEnvironmentSchema } from "../contracts/service-environments.ts"
 import { hasRequestBody } from "../contracts/empty-request.ts"
 import { parseBoundedJson } from "./request-body.ts"
@@ -183,13 +180,14 @@ export async function handleRuntimeGateway(
               "SERVICE_BUSY",
               "PORT_CONFLICT",
               "ACTIVE_SERVICE_CONFIGURATION_LOCKED",
-              "PRE_COMMAND_EXECUTION_UNAVAILABLE",
               "PROCESS_TERMINATION_UNVERIFIED",
             ].includes(code)
           ? 409
-          : code === "DAEMON_SHUTTING_DOWN"
+          : ["DAEMON_SHUTTING_DOWN", "PREPARATION_CAPACITY"].includes(code)
             ? 503
-            : 400
+            : code === "START_ADMISSION_TIMEOUT"
+              ? 504
+              : 400
       const messages: Record<string, string> = {
         PROJECT_NOT_FOUND: "Project not found.",
         SERVICE_NOT_FOUND: "Service not found.",
@@ -202,7 +200,9 @@ export async function handleRuntimeGateway(
         UNSUPPORTED_EXECUTABLE:
           "Configure a supported native executable or recognized package-manager wrapper. General Windows batch launchers are unsupported.",
         PROCESS_START_FAILED: "The service could not be started.",
-        PRE_COMMAND_EXECUTION_UNAVAILABLE: PRE_COMMAND_START_BLOCKED,
+        PREPARATION_CAPACITY:
+          "Too many managed services are active or preparing. Try again shortly.",
+        START_ADMISSION_TIMEOUT: "Service startup admission expired.",
         PROCESS_STOP_FAILED: "The service could not be stopped.",
         PROCESS_TERMINATION_UNVERIFIED:
           "Process termination could not be verified.",

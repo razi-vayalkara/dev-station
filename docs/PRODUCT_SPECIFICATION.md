@@ -4,7 +4,7 @@
 
 Add and Edit Service can discover technology from an accessible directory in the registered project. Available launchers and declared project commands can be searched independently. Add suggests a run command when discovery provides a compatible startup choice. Edit keeps the saved command until the user changes it or applies a recommendation.
 
-Services can store an ordered list of optional pre-commands and preview it with the main run command. Start and Restart are unavailable while pre-commands are configured. Start All reports those services individually and continues starting eligible services.
+Services can store an ordered list of optional pre-commands and preview it with the main run command. Start executes the saved steps sequentially with the selected environment profile before launching the service. Preparing shows completed steps, offers Stop and View logs, and keeps configuration changes locked. A failed step ends the attempt and leaves its output in Service Logs. Restart of a running service runs the steps again. Start All reports admission per service, and Stop All includes preparing services.
 
 ## Development Ports workspace
 

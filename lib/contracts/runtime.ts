@@ -2,11 +2,16 @@ import { z } from "zod"
 
 import { successEnvelopeSchema } from "./api.ts"
 import { projectIdSchema } from "./projects.ts"
-import { configuredPortSchema, serviceIdSchema } from "./services.ts"
+import {
+  configuredPortSchema,
+  MAX_PRE_COMMANDS,
+  serviceIdSchema,
+} from "./services.ts"
 import { serviceEnvironmentSchema } from "./service-environments.ts"
 
 export const serviceRuntimeStatusSchema = z.enum([
   "STOPPED",
+  "PREPARING",
   "STARTING",
   "RUNNING",
   "STOPPING",
@@ -30,6 +35,7 @@ export const serviceRuntimeSchema = z.object({
       "EXITED",
       "CRASHED",
       "START_FAILED",
+      "PREPARATION_FAILED",
       "TERMINATION_UNVERIFIED",
       "DAEMON_SHUTDOWN",
     ])
@@ -38,11 +44,19 @@ export const serviceRuntimeSchema = z.object({
   resolvedExecutable: z.string().max(32_767).nullable(),
   configuredPort: configuredPortSchema,
   launchEnvironment: serviceEnvironmentSchema.nullable().optional(),
+  preparation: z
+    .object({
+      completedSteps: z.number().int().min(0).max(MAX_PRE_COMMANDS),
+      totalSteps: z.number().int().min(1).max(MAX_PRE_COMMANDS),
+      startedAt: z.iso.datetime(),
+    })
+    .optional(),
 })
 
 export const projectRuntimeSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   stopped: z.number().int().nonnegative(),
+  preparing: z.number().int().nonnegative(),
   starting: z.number().int().nonnegative(),
   running: z.number().int().nonnegative(),
   stopping: z.number().int().nonnegative(),

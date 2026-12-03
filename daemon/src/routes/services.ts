@@ -91,12 +91,16 @@ function processStatus(error: ProcessControlError) {
       "SERVICE_BUSY",
       "PORT_CONFLICT",
       "ACTIVE_SERVICE_CONFIGURATION_LOCKED",
-      "PRE_COMMAND_EXECUTION_UNAVAILABLE",
       "PROCESS_TERMINATION_UNVERIFIED",
     ].includes(error.code)
   )
     return 409 as const
-  if (error.code === "DAEMON_SHUTTING_DOWN") return 503 as const
+  if (
+    error.code === "DAEMON_SHUTTING_DOWN" ||
+    error.code === "PREPARATION_CAPACITY"
+  )
+    return 503 as const
+  if (error.code === "START_ADMISSION_TIMEOUT") return 504 as const
   return 400 as const
 }
 
@@ -140,8 +144,14 @@ function configurationFields(service: Awaited<ReturnType<typeof getService>>) {
 
 export function registerServiceRoutes(
   app: Hono,
-  processManager: ProcessManager
+  processManager: ProcessManager,
+  requestTimeoutMs: number
 ) {
+  const startupAdmission = (request: Request) =>
+    AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(Math.max(1, requestTimeoutMs - 100)),
+    ])
   app.get("/projects/:projectId/services/runtime", async (context) => {
     const ids = identifiers(context.req.param("projectId"))
     if (!ids)
@@ -248,9 +258,16 @@ export function registerServiceRoutes(
                 ? await processManager.start(
                     ids.projectId,
                     ids.serviceId,
-                    environment
+                    environment,
+                    startupAdmission(context.req.raw)
                   )
-                : await processManager[operation](ids.projectId, ids.serviceId),
+                : operation === "restart"
+                  ? await processManager.restart(
+                      ids.projectId,
+                      ids.serviceId,
+                      startupAdmission(context.req.raw)
+                    )
+                  : await processManager.stop(ids.projectId, ids.serviceId),
           })
         } catch (error) {
           if (error instanceof ProcessControlError)
@@ -304,7 +321,10 @@ export function registerServiceRoutes(
           data: await processManager.operateProject(
             ids.projectId,
             operation,
-            environment
+            environment,
+            operation === "start"
+              ? startupAdmission(context.req.raw)
+              : undefined
           ),
         })
       } catch (error) {

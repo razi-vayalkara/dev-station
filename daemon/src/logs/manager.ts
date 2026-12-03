@@ -289,10 +289,7 @@ export class LogManager {
       projectId, serviceId, executionId, startedAt: capturedAt.toISOString(), completedAt: null,
       nextSequence: 1, records: [], retainedBytes: 0, truncated: false, decoders: null,
     }
-    execution.decoders = {
-      stdout: new OutputDecoder(this.limits.maxRecordBytes, (text) => this.append(execution, "stdout", text)),
-      stderr: new OutputDecoder(this.limits.maxRecordBytes, (text) => this.append(execution, "stderr", text)),
-    }
+    execution.decoders = this.createDecoders(execution)
     this.active++
     executions.push(execution)
     this.services.set(serviceId, executions)
@@ -309,6 +306,25 @@ export class LogManager {
     if (!execution?.decoders || this.latest(execution.projectId, serviceId) !== execution) return false
     execution.decoders[source].write(chunk)
     return true
+  }
+
+  private createDecoders(execution: ExecutionLog) {
+    return {
+      stdout: new OutputDecoder(this.limits.maxRecordBytes, (text) =>
+        this.append(execution, "stdout", text)
+      ),
+      stderr: new OutputDecoder(this.limits.maxRecordBytes, (text) =>
+        this.append(execution, "stderr", text)
+      ),
+    }
+  }
+
+  finishProcess(serviceId: string, executionId: string): void {
+    const execution = this.find(serviceId, executionId)
+    if (!execution?.decoders) return
+    execution.decoders.stdout.flush()
+    execution.decoders.stderr.flush()
+    execution.decoders = this.createDecoders(execution)
   }
 
   system(projectId: string, serviceId: string, executionId: string, text: string, capturedAt = new Date()): boolean {

@@ -73,8 +73,6 @@ export const executableSchema = z
   })
 
 export const MAX_PRE_COMMANDS = 12
-export const PRE_COMMAND_START_BLOCKED =
-  "Pre-command execution is not available yet. Services with configured pre-commands cannot start."
 
 const preCommandFields = {
   executable: executableSchema,

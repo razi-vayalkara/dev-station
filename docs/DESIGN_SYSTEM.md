@@ -6,6 +6,10 @@ Keep technology evidence compact below the working directory. Use searchable pop
 
 Use one outer border for the pre-command editor. Space the rows without dividers, header tint or individual row fills. Keep the ghost drag handle on the left, the ghost removal action on the right and the ghost Add pre-command action centered. Stack selectors within each row at narrow widths. Support arrow-key reordering from the drag handle and restore focus after removal.
 
+## Preparation status
+
+Show Preparing with the existing amber transition style in compact service rows and the Service Overview. Keep progress in the status text, for example "Pre-command 2 of 3 (1 complete)." Advance the completed count after the job has exited successfully. Keep Stop and View logs available while preparing. Keep failure text near the existing actions and let it wrap within the row. Use the existing runtime rows and Service Logs workspace for preparation output.
+
 ## Development Ports
 
 The Ports sidebar shares the 256 px desktop width, right border and temporary mobile drawer of Projects. Each row has a listening indicator, monospace port number and truncated owner label. Search filters visible rows while the selected context stays in place. The compact header spans the available main width and keeps ghost actions labeled and wrapped. The existing Port Details dialog primitives bound endpoint lists and restore focus to Details. Kill port uses a labeled ghost button in the Ports navbar.
