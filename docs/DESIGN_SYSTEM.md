@@ -1,5 +1,11 @@
 # DevStation Design System
 
+## Service Overview actions
+
+The service heading uses a ghost-styled link for Back to project services. It keeps the arrow icon, visible label, and keyboard focus treatment.
+
+Service Overview uses the same semantic border, radius, and padding as Root Directory. The working directory follows the existing runtime metadata. One semantic divider sits directly above the left-aligned action group. Start, Stop, Restart, View logs, Environment variables, Edit service, and Remove service use default-size shadcn ghost buttons with icons and visible sentence-case labels. The buttons wrap in the available workspace at a consistent gap and retain the shared ghost hover and focus-visible styles. Compact service rows keep their icon buttons, service-specific accessible names, and tooltips. See [PR-24 Service Overview Action Refinements](prs/PR-24-service-overview-actions.md).
+
 ## Service discovery sections (PR-21)
 
 The flat service details workspace places Technology Stack, Available Commands and Detected Files between Overview and Configuration. Keep version provenance and scan status visible, wrap long paths and task names, and use an explicit Copy action for accurate invocation previews. Use the existing button, input, color and typography tokens. See [PR-21 service discovery presentation](prs/PR-21-service-stack-discovery.md).

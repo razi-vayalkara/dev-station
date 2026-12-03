@@ -1,5 +1,11 @@
 # DevStation Product Specification
 
+## Service Overview actions (PR-24)
+
+Back to project services is a ghost-styled link that returns to the owning registered project's services page.
+
+The dedicated service page groups Start, Stop, Restart, View logs, Environment variables, Edit service, and Remove service in its bordered Overview, below the runtime metadata and working directory. Each action uses a labeled ghost button. On narrow screens the action group wraps with every label visible. Runtime state and operation progress govern availability. View logs opens contextual Service Logs in the integrated workspace, and Remove service requires confirmation. See [PR-24 Service Overview Action Refinements](prs/PR-24-service-overview-actions.md).
+
 ## Workspace UI refinements (PR-22)
 
 The project details page groups Edit Project and Remove Project in Root Directory, with an ellipsis menu at narrow container widths. Open Terminal and Copy Path sit below the registered path's status and timestamps. Copy Path copies the complete registered path. Services uses a matching container with a header divider and flat, individually separated rows.

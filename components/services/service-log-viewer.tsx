@@ -57,28 +57,28 @@ export function ServiceLogViewer({
   projectName,
   projectId,
   service,
-  compact = false,
+  compact,
   icon,
 }: {
   projectName: string
   projectId: string
   service: ServiceSummary
-  compact?: boolean
+  compact: boolean
   icon?: ReactNode
 }) {
   const panel = useTerminalPanel()
   const button = (
     <Button
       type="button"
-      size={compact ? "icon" : "sm"}
-      variant={compact ? "ghost" : "outline"}
+      size={compact ? "icon" : "default"}
+      variant="ghost"
       aria-label={compact ? `View logs for ${service.name}` : undefined}
       onClick={() =>
         panel.openLogs({ projectId, projectName, serviceId: service.id })
       }
     >
       {icon ?? <Eye />}
-      {!compact && "View Logs"}
+      {!compact && "View logs"}
     </Button>
   )
   return compact ? (
