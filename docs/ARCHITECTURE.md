@@ -14,7 +14,7 @@ The discovery coordinator uses a monotonic deadline. Python requirements use lin
 
 ## Home workspace
 
-The root route redirects to `/projects`, which renders Home. `/projects/new` renders Home behind the shared create dialog; direct-link dismissal returns to `/projects`. The fixed primary rail uses Home for the Projects module and stays active on individual project routes. The contextual sidebar owns full collection navigation, while Home's explicit Open Project selector queries the same `projectKeys.all` cache. Home does not maintain a second registry.
+The root route redirects to `/projects`, which renders Home. `/projects/new` renders Home behind the shared create dialog; direct-link dismissal returns to `/projects`. The fixed primary rail uses Home for the Projects module and stays active on individual project routes. The contextual sidebar owns full collection navigation, while Home resolves recent links from the same `projectKeys.all` cache. Home does not maintain a second registry.
 
 The browser-local validated `recentProjects` preference stores only a project UUID and last-opened timestamp. A successful detail-route query records an opening once per visit. Home resolves up to five entries against the authoritative collection and prunes missing registrations only after a successful collection query. Temporary query failures preserve stored history. No daemon or database schema participates in recent-history tracking. Home lives in the existing main scroll area; the integrated terminal and contextual Service Logs remain shell-owned siblings and retain session ownership across route changes.
 

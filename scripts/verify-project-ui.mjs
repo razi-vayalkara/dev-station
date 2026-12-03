@@ -46,6 +46,233 @@ let isolatedNextDir
 let originalClipboard
 let discardEnvironment = false
 const screenshots = process.env.DEVSTATION_WORKSPACE_SCREENSHOTS
+const welcome = "[data-home-workspace]"
+const recentLinks = "[aria-labelledby=home-recent-heading] a"
+const management = "[data-project-management-dialog]"
+const viewportMatrix = [
+  [320, 500],
+  [375, 667],
+  [768, 600],
+  [1023, 768],
+  [1024, 768],
+  [1440, 900],
+  [1920, 1080],
+]
+
+async function measureHome(label) {
+  const { actions, ...bounds } = await evaluate(`(() => {
+    const group = document.querySelector('${welcome}')
+    const main = group.closest('main')
+    const a = main.getBoundingClientRect(), b = group.getBoundingClientRect()
+    const style = getComputedStyle(main)
+    return {
+      workspace: a.height, content: b.height,
+      above: b.top - a.top, below: a.bottom - b.bottom,
+      left: b.left - a.left, right: a.left + main.clientWidth - b.right,
+      width: b.width, maxWidth: parseFloat(getComputedStyle(group).maxWidth),
+      availableWidth: main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      overflow: main.scrollHeight - main.clientHeight,
+      viewportOverflow: document.documentElement.scrollWidth - innerWidth,
+      actions: [...group.querySelectorAll('button')].map(button => button.textContent.trim()),
+    }
+  })()`)
+  assert.deepEqual(actions, ["Create Project...", "Add Existing Project..."])
+  assert.equal(bounds.viewportOverflow, 0, label)
+  assert.ok(
+    Math.abs(bounds.left - bounds.right) <= 1,
+    JSON.stringify({ label, ...bounds })
+  )
+  assert.ok(
+    Math.abs(bounds.width - Math.min(bounds.maxWidth, bounds.availableWidth)) <=
+      1,
+    label
+  )
+  if (bounds.overflow <= 1) {
+    assert.ok(
+      Math.abs(bounds.above - bounds.below) <= 1,
+      JSON.stringify({ label, ...bounds })
+    )
+  } else {
+    assert.ok(bounds.above >= 0, label)
+    const reachable = await evaluate(`(() => {
+      const group = document.querySelector('${welcome}')
+      const main = group.closest('main')
+      main.scrollTop = main.scrollHeight
+      const visible = main.scrollTop > 0 &&
+        group.getBoundingClientRect().bottom <= main.getBoundingClientRect().bottom + 1
+      main.scrollTop = 0
+      return visible
+    })()`)
+    assert.ok(reachable, label)
+  }
+  console.log("Home geometry " + label + " " + JSON.stringify(bounds))
+  return bounds
+}
+
+async function verifyBreadcrumb(labels, projectHref, expectTruncation = false) {
+  const crumbs = await waitFor(
+    async () => {
+      const info = await evaluate(`(() => {
+      const nav = document.querySelector('header nav[aria-label=breadcrumb]')
+      if (!nav) return null
+      const items = [...nav.querySelectorAll('[data-slot=breadcrumb-item]')].map(item => {
+        const el = item.querySelector('[data-slot=breadcrumb-link], [data-slot=breadcrumb-page]') ?? item
+        const style = getComputedStyle(el)
+        return { label: el.textContent.trim(), size: style.fontSize, weight: style.fontWeight,
+          href: el.getAttribute('href'), current: el.getAttribute('aria-current'),
+          color: style.color, truncated: el.scrollWidth > el.clientWidth && style.textOverflow === 'ellipsis' }
+      })
+      return { items, separators: [...nav.querySelectorAll('[data-slot=breadcrumb-separator]')].map(el => [el.textContent.trim(), el.getAttribute('aria-hidden')]) }
+    })()`)
+      return (
+        info &&
+        JSON.stringify(info.items.map((item) => item.label)) ===
+          JSON.stringify(labels) &&
+        info
+      )
+    },
+    "breadcrumb " + labels.join(" / ")
+  )
+  for (const item of crumbs.items) {
+    assert.equal(item.size, "14px")
+    assert.equal(item.weight, "400")
+  }
+  assert.deepEqual(
+    crumbs.items.map((item) => item.current),
+    labels.map((_, index) => (index === labels.length - 1 ? "page" : null))
+  )
+  assert.deepEqual(
+    crumbs.items.map((item) => item.href).filter(Boolean),
+    projectHref ? [projectHref] : []
+  )
+  assert.deepEqual(
+    crumbs.separators,
+    labels.slice(1).map(() => ["/", "true"])
+  )
+  if (labels.length > 1)
+    assert.notEqual(crumbs.items[0].color, crumbs.items.at(-1).color)
+  if (expectTruncation) assert.ok(crumbs.items.at(-1).truncated)
+  console.log(
+    "Breadcrumb " +
+      JSON.stringify(
+        crumbs.items.map(({ label, size, weight, truncated }) => ({
+          label,
+          size,
+          weight,
+          truncated,
+        }))
+      )
+  )
+}
+
+async function verifySidebar(mode) {
+  const scope = `[data-sidebar-mode=${mode}]`
+  const rows = await waitFor(
+    () =>
+      evaluate(`(() => {
+      const sidebar = document.querySelector(${literal(scope)})
+      const links = [...sidebar?.querySelectorAll('[data-project-navigation-item] > a') ?? []]
+      if (!links.length) return null
+      const animation = sidebar.closest('[role=dialog]')?.getAnimations()
+      if (animation?.some(item => item.playState === 'running')) return null
+      const scroller = sidebar.querySelector('[data-project-sidebar-scroll]')
+      const buttons = [...sidebar.querySelectorAll('button')].filter(button => ['Create Project', 'Add Project'].includes(button.textContent.trim()))
+      const measure = el => {
+        const style = getComputedStyle(el)
+        const icon = el.querySelector('svg').getBoundingClientRect()
+        return {
+          height: el.getBoundingClientRect().height,
+          icon: [icon.width, icon.height],
+          padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
+          text: [style.fontSize, style.fontWeight],
+          radius: style.borderRadius,
+        }
+      }
+      return {
+        labels: buttons.map(button => button.textContent.trim()),
+        links: links.map(measure),
+        actions: buttons.map(measure),
+        horizontalOverflow: scroller.scrollWidth - scroller.clientWidth,
+      }
+    })()`),
+    mode + " sidebar project rows"
+  )
+  assert.deepEqual(rows.labels, ["Create Project", "Add Project"])
+  assert.equal(rows.horizontalOverflow, 0)
+  assert.equal(rows.links[0].height, 36)
+  for (const row of [...rows.links, ...rows.actions])
+    assert.deepEqual(row, rows.links[0])
+  console.log(
+    mode + " sidebar project/Create/Add: " + JSON.stringify(rows.links[0])
+  )
+}
+
+async function verifyLongProjectAction(mode, name) {
+  const scope = `[data-sidebar-mode=${mode}]`
+  const geometry = await evaluate(`(() => {
+    const sidebar = document.querySelector(${literal(scope)})
+    const scroller = sidebar.querySelector('[data-project-sidebar-scroll]')
+    const link = [...scroller.querySelectorAll('[data-project-navigation-item] > a')]
+      .find(link => link.title === ${literal(name)})
+    const label = link.querySelector('.truncate')
+    const action = link.parentElement.querySelector('button').getBoundingClientRect()
+    const bounds = scroller.getBoundingClientRect()
+    return {
+      truncated: label.scrollWidth > label.clientWidth && label.textContent === link.title,
+      actionVisible: action.left >= bounds.left && action.right <= bounds.right + 1,
+      documentOverflow: document.documentElement.scrollWidth - innerWidth,
+    }
+  })()`)
+  assert.deepEqual(geometry, {
+    truncated: true,
+    actionVisible: true,
+    documentOverflow: 0,
+  })
+  await openMenu("Actions for " + name)
+  await see("Open Project", "[role=menu]")
+  await key("Escape", 27)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=menu]')"),
+    "long project menu closes"
+  )
+  console.log(mode + " long project action stayed in view")
+}
+
+async function waitForRecentVisit(projectPath) {
+  const projectId = projectPath.split("/").at(-1)
+  await waitFor(
+    () =>
+      evaluate(
+        `JSON.parse(localStorage.getItem("devstation.preferences.v1"))?.recentProjects?.[0]?.id === ${literal(projectId)}`
+      ),
+    "resolved project visit recorded"
+  )
+}
+
+async function verifyRegistrationAction(
+  label,
+  scope,
+  expectedFocus,
+  restoreFocus
+) {
+  await evaluate(control(label, scope) + ".focus()")
+  await key("Enter", 13)
+  await waitFor(
+    () =>
+      evaluate(
+        `document.activeElement.matches(${literal(expectedFocus)}) && !!document.querySelector('${management}')`
+      ),
+    label + " dialog initial focus"
+  )
+  await key("Escape", 27)
+  await waitFor(
+    () =>
+      evaluate(
+        `!document.querySelector('${management}') && document.activeElement === (${restoreFocus})`
+      ),
+    label + " dialog focus restoration"
+  )
+}
 
 async function waitFor(
   check,
@@ -54,7 +281,8 @@ async function waitFor(
 ) {
   const end = Date.now() + timeout
   while (Date.now() < end) {
-    if (await check()) return
+    const result = await check()
+    if (result) return result
     await delay(50)
   }
   throw new Error("Timed out waiting for " + label)
@@ -535,6 +763,9 @@ try {
     "initial loading state"
   )
   await see("No recently opened projects")
+  await measureHome("empty registry")
+  await verifyBreadcrumb(["Home"])
+  await capture("home-navigation-empty")
   await command("Network.emulateNetworkConditions", {
     offline: false,
     latency: 0,
@@ -547,6 +778,19 @@ try {
   assert.ok(await evaluate(selector("form button[type=submit]") + ".disabled"))
   await press("Cancel", "[data-project-management-dialog]")
   await see("No recently opened projects")
+  await waitFor(
+    () =>
+      evaluate(
+        `document.activeElement === (${control("Create Project...", "main")})`
+      ),
+    "Home create focus restored"
+  )
+  await verifyRegistrationAction(
+    "Add Existing Project...",
+    "main",
+    "#project-path",
+    control("Add Existing Project...", "main")
+  )
   await press("Create Project...", "main")
   await press("Browse")
   const dialog = '[role="dialog"]'
@@ -658,7 +902,7 @@ try {
   assert.equal(await valueOf("#project-name"), name)
   await fill("#project-description", "Persisted browser description")
   await fill("#project-path", join(fixture, "missing"))
-  await press("Create Project")
+  await press("Create Project", management)
   await see("The directory does not exist.", "[role=alert]")
   assert.equal(
     await valueOf("#project-description"),
@@ -671,7 +915,7 @@ try {
     downloadThroughput: -1,
     uploadThroughput: -1,
   })
-  await press("Create Project")
+  await press("Create Project", management)
   assert.ok(await evaluate(selector("form button[type=submit]") + ".disabled"))
   await key("Enter", 13)
   await see("Persisted browser description")
@@ -1150,6 +1394,7 @@ try {
     JSON.stringify(flatRows)
   )
   const detailPath = `/projects/${id}/services/${firstServiceId}`
+  const serviceTitle = (await json(new URL("/api" + detailPath, app))).data.name
   const populatedBounds = []
   for (const theme of ["Light", "Dark", "System"]) {
     await openMenu("Change theme")
@@ -1205,6 +1450,12 @@ try {
           `${theme} ${path} full width at ${width}`
         )
         assert.equal(bounds.sidebarWidth, width >= 1024 ? 256 : 0)
+        await verifyBreadcrumb(
+          path === projectPath
+            ? ["Projects", name]
+            : ["Projects", name, serviceTitle],
+          path === detailPath ? projectPath : undefined
+        )
         populatedBounds.push({
           theme,
           path: path === projectPath ? "project" : "service",
@@ -1214,6 +1465,31 @@ try {
       }
     }
   }
+  await setViewport(320, 500)
+  await navigate(`/projects/${id}/services/${secondServiceId}`)
+  await verifyBreadcrumb(["Projects", name, longServiceName], projectPath, true)
+  await capture("home-navigation-breadcrumb-320")
+  const parentCrumb = "[data-slot=breadcrumb-link]"
+  await evaluate(selector(parentCrumb) + ".focus()")
+  await key("Enter", 13)
+  await waitFor(
+    () => evaluate(`location.pathname === ${literal(projectPath)}`),
+    "breadcrumb linked project"
+  )
+  await setViewport(1440, 900)
+  await verifySidebar("desktop")
+  await verifyRegistrationAction(
+    "Create Project",
+    "[data-sidebar-mode=desktop]",
+    '[aria-label="Close create project dialog"]',
+    control("Create Project", "[data-sidebar-mode=desktop]")
+  )
+  await verifyRegistrationAction(
+    "Add Project",
+    "[data-sidebar-mode=desktop]",
+    "#project-path",
+    control("Add Project", "[data-sidebar-mode=desktop]")
+  )
   const rootSelector = "[aria-labelledby=project-root-directory]"
   const measureRoot = () =>
     evaluate(`(() => {
@@ -1529,12 +1805,12 @@ try {
   await navigate("/projects/new")
   await fill("#project-name", "Duplicate")
   await fill("#project-path", first)
-  await press("Create Project")
+  await press("Create Project", management)
   await see("That directory is already registered.", "[role=alert]")
   assert.equal(await valueOf("#project-name"), "Duplicate")
   await fill("#project-name", "Second browser project")
   await fill("#project-path", second)
-  await press("Create Project")
+  await press("Create Project", management)
   await see("Second browser project", "body")
   await waitFor(
     () =>
@@ -1544,6 +1820,7 @@ try {
     "second registration redirect"
   )
   const secondPath = await evaluate("location.pathname")
+  await waitForRecentVisit(secondPath)
   await click(
     selector("[data-primary-navigation-rail] a[aria-label='Home']"),
     "Home navigation"
@@ -1561,14 +1838,18 @@ try {
     ),
     [secondPath, projectPath]
   )
-  await press("Open Project...", "main")
-  await see("Choose a registered project.", "[data-project-selector]")
+  await measureHome("two recent projects")
+  await press("Search projects", "[data-sidebar-mode=desktop]")
   await fill('[aria-label="Search registered projects"]', name)
+  const filteredLink =
+    "[data-project-navigation-item] a[href=" + literal(projectPath) + "]"
+  await evaluate(selector(filteredLink) + ".focus()")
   await key("Enter", 13)
   await waitFor(
     () => evaluate("location.pathname===" + literal(projectPath)),
-    "Open Project selection"
+    "sidebar search keyboard navigation"
   )
+  await waitForRecentVisit(projectPath)
   await click(
     selector("[data-primary-navigation-rail] a[aria-label='Home']"),
     "Home navigation"
@@ -1602,6 +1883,13 @@ try {
     "No projects match this search.",
     "[data-projects-contextual-sidebar]"
   )
+  for (const label of ["Create Project", "Add Project"])
+    assert.ok(
+      await evaluate(
+        control(label, "[data-sidebar-mode=desktop]") +
+          ".getClientRects().length"
+      )
+    )
   await fill(
     'input[placeholder="Search projects"]',
     "Persisted browser description"
@@ -1730,7 +2018,7 @@ try {
     "PROJECT_NOT_FOUND"
   )
   console.log(
-    "Rendered Home, registration, selector keyboard, editing, and removal passed"
+    "Rendered Home, registration, sidebar keyboard navigation, editing, and removal passed"
   )
 
   for (const [label, expected] of [
@@ -1798,6 +2086,7 @@ try {
   await stop(daemon)
   await command("Page.reload", { ignoreCache: true })
   await see("Recent projects are temporarily unavailable")
+  await measureHome("daemon unavailable")
   assert.equal(await evaluate(hasText("No recently opened projects")), false)
   await see("Daemon disconnected", "footer")
   daemon = startDaemon()
@@ -1807,6 +2096,147 @@ try {
   )
   await press("Retry", "[data-projects-contextual-sidebar]")
   await see("No recently opened projects")
+  await measureHome("daemon recovery")
+
+  const layoutProjects = []
+  const longProjectSuffix = "x".repeat(108)
+  for (let index = 0; index < 6; index++) {
+    const rootPath = join(fixture, `Layout ${index} ` + "x".repeat(100))
+    await mkdir(rootPath)
+    const response = await fetch(new URL("/api/projects", app), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+      body: JSON.stringify({
+        name: `Layout ${index} ` + longProjectSuffix,
+        rootPath,
+      }),
+    })
+    assert.equal(response.status, 201)
+    layoutProjects.push((await response.json()).data.id)
+  }
+  await navigate("/projects")
+  await see("No recently opened projects")
+  await verifySidebar("desktop")
+  await measureHome("registered without history")
+  await navigate("/projects/" + layoutProjects[0])
+  await waitForRecentVisit("/projects/" + layoutProjects[0])
+  await navigate("/projects")
+  await waitFor(
+    () => evaluate(`document.querySelectorAll('${recentLinks}').length === 1`),
+    "one recent project"
+  )
+  await measureHome("one recent project")
+  await evaluate(`(() => {
+    const storageKey = 'devstation.preferences.v1'
+    const prefs = JSON.parse(localStorage.getItem(storageKey))
+    prefs.recentProjects = ${literal(layoutProjects)}.map((id, index) => ({ id, openedAt: index }))
+    localStorage.setItem(storageKey, JSON.stringify(prefs))
+  })()`)
+  await navigate("/projects")
+  await waitFor(
+    () => evaluate(`document.querySelectorAll('${recentLinks}').length === 5`),
+    "five of six recent projects"
+  )
+
+  const navigationControl = 'button[aria-label="Open projects navigation"]'
+  const drawerScope = "[data-sidebar-mode=drawer]"
+  for (const theme of ["Light", "Dark", "System"]) {
+    await openMenu("Change theme")
+    await chooseMenuItem(theme)
+    await waitFor(
+      () =>
+        evaluate(
+          `localStorage.getItem('theme') === ${literal(theme.toLowerCase())} && document.documentElement.classList.contains(${literal(theme === "Light" ? "light" : "dark")})`
+        ),
+      theme + " Home theme applied"
+    )
+    for (const [width, height] of viewportMatrix) {
+      await setViewport(width, height)
+      await measureHome(`${theme} ${width}x${height} five recent`)
+      await verifyBreadcrumb(["Home"])
+      if (width < 1024) {
+        await press("Open projects navigation")
+        await verifySidebar("drawer")
+        assert.equal(
+          await evaluate(
+            `[...document.querySelectorAll('[data-projects-contextual-sidebar] button')].filter(el => el.textContent.trim() === 'Create Project' && el.getClientRects().length).length`
+          ),
+          1
+        )
+        if (theme === "Dark" && width === 375) {
+          await verifyLongProjectAction(
+            "drawer",
+            "Layout 0 " + longProjectSuffix
+          )
+          await capture("home-navigation-drawer-dark-375")
+          await verifyRegistrationAction(
+            "Create Project",
+            drawerScope,
+            '[aria-label="Close create project dialog"]',
+            selector(navigationControl)
+          )
+          await press("Open projects navigation")
+          await verifyRegistrationAction(
+            "Add Project",
+            drawerScope,
+            "#project-path",
+            selector(navigationControl)
+          )
+        } else {
+          await press("Close projects navigation", drawerScope)
+        }
+      } else {
+        await verifySidebar("desktop")
+        if (theme === "Light" && width === 1440)
+          await verifyLongProjectAction(
+            "desktop",
+            "Layout 0 " + longProjectSuffix
+          )
+      }
+      if (
+        (theme === "Light" && width === 1440) ||
+        (theme === "Dark" && width === 320)
+      )
+        await capture("home-navigation-" + theme.toLowerCase() + "-" + width)
+    }
+  }
+  await setViewport(320, 500)
+  assert.ok(
+    await evaluate(
+      `[...document.querySelectorAll('${recentLinks} span.truncate')].every(el => el.scrollWidth > el.clientWidth)`
+    )
+  )
+  await setViewport(1440, 900)
+  const closed = await measureHome("terminal closed")
+  await press("Open terminal workspace")
+  const opened = await measureHome("terminal opened")
+  assert.ok(opened.workspace < closed.workspace)
+  const resizer = '[aria-label="Resize bottom workspace"]'
+  await evaluate(selector(resizer) + ".focus()")
+  await key("ArrowUp", 38)
+  const resized = await measureHome("terminal resized")
+  assert.ok(resized.workspace < opened.workspace)
+  await press("Maximize workspace")
+  assert.equal(
+    await evaluate(
+      "document.querySelector('main').getBoundingClientRect().height"
+    ),
+    0
+  )
+  await press("Restore workspace")
+  assert.equal(
+    (await measureHome("terminal restored")).workspace,
+    resized.workspace
+  )
+  await press("Collapse panel")
+  assert.equal(
+    (await measureHome("terminal closed again")).workspace,
+    closed.workspace
+  )
+  for (const label of ["Ports", "Settings"]) {
+    await navigate("/" + label.toLowerCase())
+    await verifyBreadcrumb([label])
+  }
   for (const [status, path, requestId] of responses) {
     if (path.startsWith("/api/")) {
       const response = await command("Network.getResponseBody", {
@@ -1824,7 +2254,7 @@ try {
   assert.deepEqual(failures, [])
   assert.deepEqual(errors, [])
   console.log(
-    "Rendered registration, selector, keyboard, Home, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
+    "Rendered registration, sidebar search, keyboard, Home, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
   )
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {

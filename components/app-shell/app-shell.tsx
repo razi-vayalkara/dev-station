@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { useCallback, useState } from "react"
+import { useCallback, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 
 import { MainWorkspaceHeader } from "@/components/app-shell/main-workspace-header"
@@ -9,10 +9,7 @@ import { MainScrollArea } from "@/components/app-shell/main-scroll-area"
 import { PrimaryNavigationRail } from "@/components/app-shell/primary-navigation-rail"
 import { StatusBar } from "@/components/app-shell/status-bar"
 import { ProjectsContextualSidebar } from "@/components/projects/projects-contextual-sidebar"
-import {
-  ProjectManagementDialogProvider,
-  useProjectManagementDialogs,
-} from "@/components/projects/project-management-dialogs"
+import { ProjectManagementDialogProvider } from "@/components/projects/project-management-dialogs"
 import {
   Dialog,
   DialogContent,
@@ -29,7 +26,8 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
   const activeModule = moduleFromPathname(pathname)
   const { preferences } = usePreferences()
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const { openCreateProject } = useProjectManagementDialogs()
+  const projectsNavigationButton = useRef<HTMLButtonElement>(null)
+  const afterDrawerClose = useRef<(() => void) | null>(null)
 
   const openProjectsNavigation = useCallback(() => {
     if (window.matchMedia("(min-width: 1024px)").matches) {
@@ -38,15 +36,6 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
     }
     setDrawerOpen(true)
   }, [])
-
-  const createProject = useCallback(() => {
-    if (drawerOpen) {
-      setDrawerOpen(false)
-      requestAnimationFrame(openCreateProject)
-      return
-    }
-    openCreateProject()
-  }, [drawerOpen, openCreateProject])
 
   return (
     <div className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden">
@@ -70,7 +59,14 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
               <div className="min-h-0 w-64 shrink-0 border-r">
                 <ProjectsContextualSidebar
                   mode="desktop"
-                  onCreateProject={createProject}
+                  onManageProject={(open, trigger) =>
+                    open(() =>
+                      (trigger.getClientRects().length
+                        ? trigger
+                        : projectsNavigationButton.current
+                      )?.focus()
+                    )
+                  }
                   onCollapse={() =>
                     setPreference("projectSidebarCollapsed", true)
                   }
@@ -83,6 +79,7 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
           className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         >
           <MainWorkspaceHeader
+            projectsNavigationButton={projectsNavigationButton}
             sidebarCollapsed={preferences.projectSidebarCollapsed}
             onOpenProjects={openProjectsNavigation}
           />
@@ -101,6 +98,13 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
         {drawerOpen && (
           <DialogContent
             showCloseButton={false}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault()
+              const nextAction = afterDrawerClose.current
+              afterDrawerClose.current = null
+              projectsNavigationButton.current?.focus()
+              nextAction?.()
+            }}
             className="top-0 bottom-0 left-14 h-dvh w-[min(20rem,calc(100vw-3.5rem))] max-w-none translate-x-0 translate-y-0 gap-0 rounded-none p-0 sm:max-w-none"
             data-projects-navigation-drawer
           >
@@ -110,7 +114,11 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
             </DialogDescription>
             <ProjectsContextualSidebar
               mode="drawer"
-              onCreateProject={createProject}
+              onManageProject={(open) => {
+                afterDrawerClose.current = () =>
+                  open(() => projectsNavigationButton.current?.focus())
+                setDrawerOpen(false)
+              }}
               onCollapse={() => setDrawerOpen(false)}
               onNavigate={() => setDrawerOpen(false)}
             />

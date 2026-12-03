@@ -24,7 +24,14 @@ test("all normal create project entry points use the shared modal", async () => 
     source("components/projects/home-workspace.tsx"),
   ])
 
-  assert.match(sidebar, /onCreateProject/)
+  assert.match(
+    sidebar,
+    /onManageProject\(openCreateProject, event\.currentTarget\)/
+  )
+  assert.match(
+    sidebar,
+    /onManageProject\(openAddExistingProject, event\.currentTarget\)/
+  )
   assert.match(home, /onClick={openCreateProject}/)
   assert.match(home, /onClick={openAddExistingProject}/)
   for (const entryPoint of [sidebar, home]) {

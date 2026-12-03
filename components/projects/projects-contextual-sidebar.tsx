@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Ellipsis,
   FolderOpen,
+  FolderPlus,
   LoaderCircle,
   PanelLeftClose,
   Pencil,
@@ -55,6 +56,9 @@ import {
   RuntimeApiError,
 } from "@/lib/services/runtime-browser-client"
 import { cn } from "@/lib/utils"
+
+const projectRowClass =
+  "flex h-9 min-w-0 items-center gap-2 rounded-md px-2 pr-9 text-sm outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
 
 const indicatorClass: Record<ProjectRuntimePresentation["state"], string> = {
   unavailable: "bg-muted-foreground/50",
@@ -148,7 +152,7 @@ function ProjectRow({
         title={project.name}
         onClick={onNavigate}
         className={cn(
-          "flex h-9 min-w-0 items-center gap-2 rounded-md px-2 pr-9 text-sm outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+          projectRowClass,
           selected && "bg-sidebar-accent text-sidebar-accent-foreground"
         )}
       >
@@ -238,14 +242,18 @@ export function ProjectsContextualSidebar({
   mode,
   onCollapse,
   onNavigate,
-  onCreateProject,
+  onManageProject,
 }: {
   mode: "desktop" | "drawer"
   onCollapse(): void
   onNavigate?(): void
-  onCreateProject(): void
+  onManageProject(
+    open: (restoreFocus?: () => void) => void,
+    trigger: HTMLButtonElement
+  ): void
 }) {
-  const { openEditProject } = useProjectManagementDialogs()
+  const { openCreateProject, openAddExistingProject, openEditProject } =
+    useProjectManagementDialogs()
   const pathname = usePathname()
   const selectedId = projectIdFromPathname(pathname)
   const searchRef = useRef<HTMLInputElement>(null)
@@ -363,15 +371,25 @@ export function ProjectsContextualSidebar({
             )}
           </div>
         )}
-        <Button
+        <button
           type="button"
-          variant="ghost"
-          size="sm"
-          className="w-full justify-start"
-          onClick={onCreateProject}
+          className={projectRowClass}
+          onClick={(event) =>
+            onManageProject(openCreateProject, event.currentTarget)
+          }
         >
-          <Plus /> Add Project
-        </Button>
+          <Plus aria-hidden="true" className="size-4 shrink-0" /> Create Project
+        </button>
+        <button
+          type="button"
+          className={projectRowClass}
+          onClick={(event) =>
+            onManageProject(openAddExistingProject, event.currentTarget)
+          }
+        >
+          <FolderPlus aria-hidden="true" className="size-4 shrink-0" /> Add
+          Project
+        </button>
       </div>
 
       <div
@@ -415,7 +433,7 @@ export function ProjectsContextualSidebar({
           </div>
         ) : (
           <nav aria-label="Registered projects">
-            <ul className="grid gap-0.5">
+            <ul className="grid grid-cols-1 gap-0.5">
               {filtered.map((project) => (
                 <ProjectRow
                   key={project.id}

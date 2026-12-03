@@ -15,7 +15,7 @@ test("Home keeps the existing routes and removes the duplicate overview", async 
   assert.match(route, /<HomeWorkspace \/>/)
   assert.match(legacy, /<HomeWorkspace \/>/)
   assert.doesNotMatch(route + legacy, /ProjectsList|ProjectsPageActions/)
-  assert.match(home, /Open Project\.\.\./)
+  assert.doesNotMatch(home, /Open Project\.\.\./)
   assert.match(home, /Create Project\.\.\./)
   assert.match(home, /Add Existing Project\.\.\./)
   assert.match(home, /No recently opened projects/)
@@ -34,7 +34,7 @@ test("Home is the first rail action and stays active on project routes", async (
   assert.match(header, /\? "Home"/)
 })
 
-test("the selector uses the authoritative collection and recent history is recorded on resolved detail", async () => {
+test("Home resolves recent links from the authoritative collection and records resolved visits", async () => {
   const [home, detail] = await Promise.all([
     source("components/projects/home-workspace.tsx"),
     source("components/projects/project-details.tsx"),
@@ -43,8 +43,7 @@ test("the selector uses the authoritative collection and recent history is recor
   assert.match(home, /reconcileRecentProjects/)
   assert.match(home, /projects\.isSuccess/)
   assert.match(home, /projects\.isError/)
-  assert.match(home, /role="listbox"/)
-  assert.match(home, /ArrowDown/)
+  assert.match(home, /href=.*projects.*project\.id/)
   assert.match(detail, /query\.isSuccess/)
   assert.match(detail, /query\.data\.id !== projectId/)
   assert.match(detail, /recordRecentProject/)
