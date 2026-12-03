@@ -162,6 +162,8 @@ try {
   await command("Runtime.enable")
   await command("Page.enable")
 
+  assert.equal((await fetch(new URL("/terminal", app))).status, 404)
+
   for (const [width, height] of viewports) {
     await command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
     for (const route of routes) {
@@ -241,8 +243,16 @@ try {
   overlays.push({ label: "theme menu", ...(await verifyOverlay("theme menu", "menu")) })
   await activateButton("Kill Port")
   overlays.push({ label: "kill port dialog", ...(await verifyOverlay("kill port dialog", "dialog")) })
-  await activateButton("Open terminal drawer")
-  overlays.push({ label: "terminal drawer", ...(await verifyOverlay("terminal drawer", "dialog")) })
+  await activateButton("Open terminal workspace")
+  const terminalPanel = await evaluate(`(() => {
+    const panel = document.querySelector('[data-terminal-panel]').getBoundingClientRect()
+    return { left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom,
+      viewportWidth: innerWidth, viewportHeight: innerHeight, documentX: scrollX, documentY: scrollY }
+  })()`)
+  assert.ok(terminalPanel.left >= -1 && terminalPanel.right <= terminalPanel.viewportWidth + 1)
+  assert.ok(terminalPanel.top >= -1 && terminalPanel.bottom <= terminalPanel.viewportHeight + 1)
+  assert.deepEqual([terminalPanel.documentX, terminalPanel.documentY], [0, 0])
+  overlays.push({ label: "integrated terminal workspace", ...terminalPanel })
 
   console.log(JSON.stringify({ browser: "Microsoft Edge", url: app.href, measurements, overlays }, null, 2))
 } finally {

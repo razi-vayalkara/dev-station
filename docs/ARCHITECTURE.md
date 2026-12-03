@@ -12,15 +12,15 @@ Presentation preferences are browser-local and schema bounded. Terminal font siz
 
 The terminal is an in-flow sibling of route content inside the viewport-constrained application workspace. A client presentation controller owns panel visibility, bounded normal height, maximize/restore state, bounded session-list width and visibility, selected session, and explicit project context. Visibility and session-list preferences are browser-local and schema validated; panel height is an open-lifecycle value that begins at 320 px and resets after explicit hide/reopen. Legacy stored heights are ignored. None of this state competes with the daemon's authoritative terminal registry.
 
-Global terminal access is consolidated in a single compact status-bar control. It reads and updates the shared presentation controller, so project actions, panel toolbar actions, and the status bar always report the same visibility state. The control never navigates or creates a shell. On `/terminal`, it indicates the active full workspace and is intentionally non-interactive while the integrated panel remains suppressed.
+Global terminal access is consolidated in a single compact status-bar control. It reads and updates the shared presentation controller, so project actions, panel toolbar actions, and the status bar always report the same visibility state. The control never navigates or creates a shell and behaves consistently on every supported application page. The former standalone `/terminal` page has been removed and resolves through the standard application not-found response.
 
 The same in-flow presentation provides Terminal and contextual Service Logs surfaces. One controller owns visibility, active tab, shared height/maximize state, independent terminal and service selection, terminal-list preferences, and the service-list width. A global or project terminal opening has a Terminal-only header. An explicit project-service View Logs action establishes temporary service-log context and exposes keyboard-navigable Terminal and Service Logs tabs. Switching tabs or selected services never resets height. Explicit collapse clears that temporary log context, resets the next opening to 320 px, and preserves terminal selection and both list-width preferences.
 
 The Service Logs tab mounts exactly one existing `useServiceLogs` viewer for the selected stable project/service identity. Switching service, switching to Terminal, or collapsing unmounts that viewer and triggers its existing abort cleanup, so the browser never subscribes to every sidebar row. Client retention remains bounded at 5,000 records and 2 MiB. The status bar exposes only Terminal; log availability never derives from arbitrary running services.
 
-Project View Logs actions now select their service and open the shared workspace rather than a modal. The right service list obtains configuration and authoritative runtime status through the existing project queries, is independently scrollable/resizable, and becomes a selector below 640 px. Removed services produce an unavailable state and are never replaced with an unrelated selection. On `/terminal`, the integrated Terminal surface remains suppressed to preserve exclusive controlling attachment; an already established contextual Service Logs surface remains supported without mounting a second terminal surface.
+Project View Logs actions select their service and open the shared workspace rather than a modal. The right service list obtains configuration and authoritative runtime status through the existing project queries, is independently scrollable/resizable, and becomes a selector below 640 px. Removed services produce an unavailable state and are never replaced with an unrelated selection. Terminal and Service Logs switching remains inside the single integrated workspace.
 
-Opening the panel never creates a process. Project context affects only subsequent explicit creation through the existing terminal API. Hiding unmounts and detaches the controlling xterm surface without terminating the daemon session. The `/terminal` route suppresses the integrated panel and uses the same workspace components, preserving exclusive attachment semantics. Resize separators change container geometry; the existing debounced xterm fit observer converts that geometry into bounded native PTY dimensions.
+Opening the panel never creates a process. Project context affects only subsequent explicit creation through the existing terminal API. Hiding unmounts and detaches the controlling xterm surface without terminating the daemon session. Removing the standalone page eliminates competing frontend mounts without changing the daemon's exclusive controlling-attachment authorization and ownership checks. Resize separators change container geometry; the existing debounced xterm fit observer converts that geometry into bounded native PTY dimensions.
 
 ## Current baseline
 
@@ -73,6 +73,7 @@ app/
   loading.tsx
   ports/page.tsx
   projects/[projectId]/page.tsx
+  settings/page.tsx
 components/
   app-shell/
   projects/
@@ -89,6 +90,8 @@ lib/
 providers/
 types/
 ```
+
+The application route inventory intentionally excludes `/terminal`. Paths containing `terminals` under `/api` and the fixed terminal WebSocket transport remain runtime contracts, not application pages.
 
 Route-specific files should remain near their routes; reusable domain UI belongs under named component folders. `components/ui/` remains reserved for shadcn primitives and carefully reviewed wrappers. No permanent sidebar is planned.
 

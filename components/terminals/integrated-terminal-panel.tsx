@@ -1,7 +1,6 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { usePathname } from "next/navigation"
 
 import {
   PANEL_DEFAULT_HEIGHT,
@@ -14,7 +13,6 @@ import { TerminalWorkspace } from "./terminal-workspace"
 import { ServiceLogsWorkspace } from "@/components/services/service-logs-workspace"
 
 export function IntegratedTerminalPanel() {
-  const pathname = usePathname()
   const panel = useTerminalPanel()
   const root = useRef<HTMLDivElement>(null)
   const [availableHeight, setAvailableHeight] = useState(600)
@@ -27,7 +25,7 @@ export function IntegratedTerminalPanel() {
     observer.observe(workspace)
     update()
     return () => observer.disconnect()
-  }, [panel.open, pathname])
+  }, [panel.open])
 
   const maximum = Math.max(PANEL_MIN_HEIGHT, availableHeight - 120)
   const height = clampPanelHeight(panel.height, availableHeight)
@@ -47,11 +45,7 @@ export function IntegratedTerminalPanel() {
     if (!panel.maximized && height !== panel.height) panel.setHeight(height)
   }, [height, panel])
 
-  if (
-    !panel.open ||
-    (pathname === "/terminal" && panel.activeTab === "terminal")
-  )
-    return null
+  if (!panel.open) return null
 
   return (
     <div
@@ -74,11 +68,7 @@ export function IntegratedTerminalPanel() {
         />
       )}
       {panel.activeTab === "terminal" ? (
-        <TerminalWorkspace
-          mode="panel"
-          projectId={panel.project?.id}
-          projectName={panel.project?.name}
-        />
+        <TerminalWorkspace projectId={panel.project?.id} />
       ) : (
         <ServiceLogsWorkspace />
       )}

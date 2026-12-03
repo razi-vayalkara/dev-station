@@ -197,15 +197,7 @@ function SessionList({
   )
 }
 
-export function TerminalWorkspace({
-  projectId,
-  projectName,
-  mode = "page",
-}: {
-  projectId?: string
-  projectName?: string
-  mode?: "panel" | "page"
-}) {
+export function TerminalWorkspace({ projectId }: { projectId?: string }) {
   const panel = useTerminalPanel(),
     client = useQueryClient(),
     container = useRef<HTMLElement>(null)
@@ -270,21 +262,7 @@ export function TerminalWorkspace({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
         <div className="flex h-9 shrink-0 items-center gap-1 border-b px-2">
-          {mode === "panel" ? (
-            <WorkspaceTabs />
-          ) : (
-            <div className="mr-1 flex min-w-0 items-center gap-1.5 text-xs font-medium">
-              <SquareTerminal className="size-3.5" />
-              <span className="truncate">
-                {projectName ? `${projectName} Terminal` : "Terminal"}
-              </span>
-              {active && (
-                <span className="hidden truncate text-muted-foreground md:inline">
-                  · {active.name}
-                </span>
-              )}
-            </div>
-          )}
+          <WorkspaceTabs />
           <div className="ml-auto flex items-center gap-0.5">
             <Button
               size="sm"
@@ -355,7 +333,7 @@ export function TerminalWorkspace({
             >
               <List />
             </IconButton>
-            {mode === "panel" && <WorkspaceControls />}
+            <WorkspaceControls />
           </div>
         </div>
         <div className="flex min-h-0 min-w-0 flex-1">

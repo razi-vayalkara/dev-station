@@ -40,7 +40,7 @@ test("terminal session list width preserves a usable terminal viewport", () => {
   assert.equal(clampSessionListWidth(300, 360), SESSION_LIST_MIN_WIDTH)
 })
 
-test("integrated terminal is non-modal, route-aware, and uses accessible separators", async () => {
+test("integrated terminal is non-modal, route-independent, and uses accessible separators", async () => {
   const [
     shell,
     panel,
@@ -67,7 +67,7 @@ test("integrated terminal is non-modal, route-aware, and uses accessible separat
   assert.match(shell, /data-app-workspace/)
   assert.match(shell, /IntegratedTerminalPanel/)
   assert.doesNotMatch(panel, /Dialog|fixed|Overlay/)
-  assert.match(panel, /pathname === "\/terminal"/)
+  assert.doesNotMatch(panel, /usePathname|pathname === "\/terminal"/)
   assert.match(panel, /PANEL_DEFAULT_HEIGHT/)
   assert.match(panel, /onReset=\{reset\}/)
   assert.match(provider, /updateSize\(\{ type: "reset" \}\)/)
@@ -86,9 +86,12 @@ test("integrated terminal is non-modal, route-aware, and uses accessible separat
   assert.doesNotMatch(navbar, /TerminalPanelToggle/)
   assert.match(status, /data-terminal-panel-toggle/)
   assert.match(status, /panel\.toggleTerminal/)
-  assert.match(status, /aria-pressed=\{terminalActive\}/)
+  assert.match(status, /aria-pressed=\{terminalVisible\}/)
   assert.match(status, /aria-expanded=\{terminalVisible\}/)
-  assert.match(status, /pathname === "\/terminal"/)
+  assert.doesNotMatch(
+    status,
+    /usePathname|pathname === "\/terminal"|aria-disabled|aria-current/
+  )
   assert.doesNotMatch(status, /data-service-logs-toggle|ScrollText|>Logs</)
   assert.doesNotMatch(status, /Local control plane|LayoutGrid/)
   assert.match(
@@ -112,7 +115,20 @@ test("integrated terminal is non-modal, route-aware, and uses accessible separat
     /disconnected:[\s\S]*className: "text-destructive"/
   )
   assert.match(daemonStatus, /data-daemon-state=\{status\.state\}/)
-  assert.match(main, /panelRendered && panel\.maximized && "hidden"/)
+  assert.match(main, /panel\.open && panel\.maximized && "hidden"/)
+  assert.doesNotMatch(main, /pathname === "\/terminal"/)
+})
+
+test("standalone terminal route is removed while terminal APIs remain", async () => {
+  const { access } = await import("node:fs/promises")
+  await assert.rejects(access("app/terminal/page.tsx"))
+
+  const routes = await Promise.all([
+    readFile("app/api/terminals/route.ts", "utf8"),
+    readFile("app/api/terminals/[terminalId]/route.ts", "utf8"),
+    readFile("app/api/terminals/[terminalId]/attach/route.ts", "utf8"),
+  ])
+  assert.ok(routes.every((route) => route.length > 0))
 })
 
 test("terminal and service logs share one bounded bottom workspace", async () => {

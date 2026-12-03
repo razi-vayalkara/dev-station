@@ -71,7 +71,7 @@ The `/ports` route lists listening ports visible to DevStation, owning process d
 
 ### Terminal workspace
 
-The global terminal is a resizable drawer available from application routes. It supports multiple named sessions, creation/closure, session switching, resize events, connection recovery, and explicit exit state. Project pages can create project-specific terminal sessions. PowerShell input/output is streamed over an authenticated WebSocket; terminal rendering and keyboard behavior must support common PowerShell workflows and accessibility fallbacks.
+The primary terminal experience is the resizable integrated bottom workspace available from supported application pages through the right-aligned status-bar Terminal control and project-specific actions. There is no standalone `/terminal` application page. The workspace supports multiple named sessions, creation/closure, session switching, resize events, connection recovery, and explicit exit state. Project pages can create project-specific terminal sessions. PowerShell input/output is streamed over an authenticated WebSocket; terminal rendering and keyboard behavior must support common PowerShell workflows and accessibility fallbacks.
 
 ### Real-time logs
 
@@ -81,7 +81,7 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 
 - Horizontal global navigation; no permanent sidebar.
 - Global destinations: Projects and Ports.
-- Global actions: Kill Port, terminal drawer toggle, and theme selection.
+- Global actions: Kill Port, integrated terminal workspace toggle, and theme selection.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
 - Contextual project navigation remains within the project page rather than becoming a global sidebar.
 - Settings distinguish editable browser presentation preferences from read-only runtime diagnostics and environment-managed endpoint configuration. Presentation values apply without restart; daemon/web/database changes remain deployment configuration and require an appropriate runtime restart.
