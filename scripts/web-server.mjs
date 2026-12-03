@@ -28,7 +28,12 @@ const server = createWebHttpListener()
 // handler on this emitter when it receives its first ordinary request.
 const nextUpgrades = new EventEmitter()
 const app = next({ dev, hostname, port, httpServer: nextUpgrades, ...(dev ? { webpack: true } : {}) })
-await app.prepare()
+try {
+  await app.prepare()
+} catch (error) {
+  process.exitCode = 1
+  throw error
+}
 const nextRequest = app.getRequestHandler()
 const logs = createLogHttpHandler()
 const terminals = createTerminalWebSocketGateway(`${process.env.DEVSTATION_WEB_HOST}:${port}`)
@@ -44,8 +49,14 @@ server.on("upgrade", (request, socket, head) => {
   if (!dev || !/^\/_next\/hmr(?:\?|$)/.test(request.url ?? "") ||
       !nextUpgrades.emit("upgrade", request, socket, head)) socket.destroy()
 })
-server.listen(port, hostname)
-await once(server, "listening")
+try {
+  server.listen(port, hostname)
+  await once(server, "listening")
+} catch (error) {
+  process.exitCode = 1
+  await app.close().catch(() => undefined)
+  throw error
+}
 console.log(`DevStation web server listening on port ${port} (${mode}).`)
 
 let stopping = false

@@ -34,7 +34,8 @@ Sequence describes dependencies, not calendar promises. PR-01 through PR-28 were
 | PR-26       | `feat/smart-service-configuration`    | `feat/development-ports-workspace`    | Smart Service Configuration                                                                                                    | PR-25                |
 | PR-27       | `feat/service-pre-command-execution`  | `feat/smart-service-configuration`    | Service Pre-Command Execution Pipeline                                                                                         | PR-26                |
 | PR-28       | `fix/terminal-session-delete-action`  | `feat/service-pre-command-execution`  | [Terminal Session Delete Action](prs/PR-28-terminal-session-delete-action.md)                                                  | PR-27                |
-| PR-29       | `ci/github-workflows`                 | `main`                                | [GitHub Actions CI Foundation](prs/PR-29-github-workflows.md)                                                                   | PR-28                |
+| PR-29       | `ci/github-workflows`                 | `main`                                | [GitHub Actions CI Foundation](prs/PR-29-github-workflows.md)                                                                  | PR-28                |
+| PR-30       | `feat/production-build`               | `main`                                | [Production Build and Runtime Packaging, Final Review](prs/PR-30-production-build.md)                                          | PR-29                |
 
 PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
 

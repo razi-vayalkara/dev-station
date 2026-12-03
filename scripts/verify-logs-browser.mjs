@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import pg from "pg"
 import { WebSocket as NodeWebSocket } from "ws"
@@ -40,6 +40,19 @@ const browserPath =
 const token = randomBytes(32).toString("base64url")
 if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${token}`)
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
+const packaged = process.argv.includes("--packaged")
+const desktopAccount = packaged
+  ? JSON.parse(process.env.DEVSTATION_VERIFY_DESKTOP_ACCOUNT ?? "{}")
+  : {}
+delete process.env.DEVSTATION_VERIFY_DESKTOP_ACCOUNT
+if (packaged) {
+  assert.equal(nextMode, "start")
+  assert.equal(
+    process.execPath.toLowerCase(),
+    resolve("node/node.exe").toLowerCase()
+  )
+  await readFile("runtime-manifest.json")
+}
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalDelete = process.argv.includes("--terminal-delete")
@@ -114,7 +127,7 @@ function startNext(environment) {
     process.execPath,
     [
       "--experimental-transform-types",
-      "scripts/web-server.mjs",
+      packaged ? resolve("scripts/web-server.mjs") : "scripts/web-server.mjs",
       nextMode,
       "--hostname",
       "127.0.0.1",
@@ -122,7 +135,7 @@ function startNext(environment) {
       app.port,
     ],
     environment,
-    nextMode === "dev" ? "inherit" : "ignore"
+    nextMode === "dev" || packaged ? "inherit" : "ignore"
   )
 }
 
@@ -286,7 +299,7 @@ async function see(text, scope = "body") {
   }
 }
 async function openBrowser(profile) {
-  const browserEnvironment = { ...process.env }
+  const browserEnvironment = { ...process.env, ...desktopAccount }
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
@@ -641,17 +654,27 @@ try {
   if (terminalsOnly || terminalDelete)
     await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   const startFixtureDaemon = () =>
-    start(process.execPath, ["dist/daemon/src/index.js"], {
-      ...environment,
-      NODE_ENV: "test",
-      ...(terminalsOnly || terminalDelete
-        ? {
-            USERPROFILE: terminalHome,
-            APPDATA: join(terminalHome, "AppData", "Roaming"),
-            PSREADLINE_HISTORY_SAVE: "0",
-          }
-        : {}),
-    })
+    start(
+      process.execPath,
+      [
+        packaged
+          ? resolve("dist/daemon/src/index.js")
+          : "dist/daemon/src/index.js",
+      ],
+      {
+        ...environment,
+        ...(nativePickerOnly ? desktopAccount : {}),
+        NODE_ENV: "test",
+        ...(terminalsOnly || terminalDelete
+          ? {
+              USERPROFILE: terminalHome,
+              APPDATA: join(terminalHome, "AppData", "Roaming"),
+              PSREADLINE_HISTORY_SAVE: "0",
+            }
+          : {}),
+      },
+      packaged ? "inherit" : "ignore"
+    )
   daemon = startFixtureDaemon()
   next = startNext(environment)
   await waitFor(
@@ -1721,6 +1744,22 @@ try {
             `Number(${separator}.getAttribute('aria-valuenow')) === ${initial + 10}`
           ),
         label
+      )
+    }
+    if (packaged) {
+      const columns = async () =>
+        (await api(`/api/terminals/${newest.id}`)).body.data.dimensions.columns
+      const wide = await columns()
+      await size(1080, 900)
+      await waitFor(
+        async () => (await columns()) < wide,
+        "native resize acknowledgement"
+      )
+      const narrow = await columns()
+      await size(1440, 900)
+      await waitFor(
+        async () => (await columns()) > narrow,
+        "restored native terminal width"
       )
     }
     await press("Maximize workspace", panel)

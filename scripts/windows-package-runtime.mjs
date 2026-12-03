@@ -1,0 +1,311 @@
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { createReadStream } from "node:fs"
+import { lstat, open, readdir, readFile, writeFile } from "node:fs/promises"
+import { isAbsolute, join, win32 } from "node:path"
+
+export const nodeRelease = {
+  version: "22.23.5",
+  platform: "win32",
+  architecture: "x64",
+  archive: "node-v22.23.5-win-x64.zip",
+  url: "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip",
+  expectedSha256:
+    "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
+  executableSha256:
+    "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a",
+  checksumSource: "https://nodejs.org/en/blog/release/v22.23.5/",
+  license: "node/LICENSE",
+}
+
+export const entryPoints = {
+  node: "node/node.exe",
+  web: {
+    path: "scripts/web-server.mjs",
+    args: ["--experimental-transform-types", "{entry}", "start"],
+  },
+  daemon: { path: "dist/daemon/src/index.js", args: ["{entry}"] },
+  migrate: {
+    path: "node_modules/prisma/build/index.js",
+    args: ["{entry}", "migrate"],
+    config: "prisma7.config.ts",
+  },
+}
+
+export const helpers = [
+  "JobSupervisor",
+  "TerminalSupervisor",
+  "PortManager",
+  "FolderPicker",
+].map((name) => `dist/daemon/windows/DevStation.${name}.exe`)
+export const manifestName = "runtime-manifest.json"
+export const embeddedPostgresPayload =
+  /^node_modules\/(?:@electric-sql\/pglite(?:-tools)?\/dist\/|@prisma\/dev\/dist\/runtime-assets\/).+\.(?:wasm|data|tar\.gz)$/i
+export const requiredFiles = [
+  entryPoints.node,
+  entryPoints.web.path,
+  entryPoints.daemon.path,
+  entryPoints.migrate.path,
+  entryPoints.migrate.config,
+  nodeRelease.license,
+  ...helpers,
+  "package.json",
+  "build-info.json",
+  "third-party.json",
+  "runtime.env.example",
+  "prisma/schema.prisma",
+  "prisma/migrations/migration_lock.toml",
+  ".next/BUILD_ID",
+  ".next/required-server-files.json",
+  ".next/server/app-paths-manifest.json",
+  "next.config.ts",
+  "scripts/web-http-listener.mjs",
+  "generated/prisma/client.ts",
+  "dist/generated/prisma/client.js",
+  "dist/package.json",
+  "node_modules/next/package.json",
+  "node_modules/@next/swc-win32-x64-msvc/package.json",
+  "node_modules/@prisma/client/package.json",
+  "node_modules/@prisma/adapter-pg/package.json",
+  "node_modules/@prisma/engines/schema-engine-windows.exe",
+  "node_modules/pg/package.json",
+  "node_modules/ws/package.json",
+]
+
+export function runtimePath(root, relative) {
+  assert.equal(typeof relative, "string", "Runtime path must be a string")
+  assert(
+    !isAbsolute(relative) && !win32.isAbsolute(relative),
+    `Absolute runtime path: ${relative}`
+  )
+  for (const part of relative.split("/")) {
+    assert(
+      part && !/[\\:<>"|?*\x00-\x1f]/.test(part) && !/[. ]$/.test(part),
+      `Invalid runtime path: ${relative}`
+    )
+    assert(
+      !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part),
+      `Reserved runtime path: ${relative}`
+    )
+  }
+  return join(root, ...relative.split("/"))
+}
+
+export async function fileList(root, prefix = "") {
+  const directory = prefix ? runtimePath(root, prefix) : root
+  const names = await readdir(directory, { withFileTypes: true })
+  const files = []
+  const caseInsensitive = new Set()
+  for (const entry of names.sort((left, right) =>
+    left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+  )) {
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+    runtimePath(root, relative)
+    const key = entry.name.toLowerCase()
+    assert(!caseInsensitive.has(key), `Case collision at ${relative}`)
+    caseInsensitive.add(key)
+    if (entry.isDirectory()) files.push(...(await fileList(root, relative)))
+    else {
+      assert(entry.isFile(), `Unsupported file or link at ${relative}`)
+      files.push(relative)
+    }
+  }
+  return files
+}
+
+export async function sha256(path) {
+  const hash = createHash("sha256")
+  for await (const bytes of createReadStream(path)) hash.update(bytes)
+  return hash.digest("hex")
+}
+
+export async function verifyArchive(path) {
+  const actual = await sha256(path)
+  assert.equal(
+    actual,
+    nodeRelease.expectedSha256,
+    "Node.js archive SHA-256 mismatch"
+  )
+  return actual
+}
+
+export async function verifyNodeExecutable(path) {
+  assert.equal(
+    await sha256(path),
+    nodeRelease.executableSha256,
+    "Node.js executable SHA-256 mismatch"
+  )
+}
+
+export async function verifyX64Executable(path) {
+  const file = await open(path, "r")
+  try {
+    const dos = Buffer.alloc(64)
+    assert.equal(
+      (await file.read(dos, 0, dos.length, 0)).bytesRead,
+      dos.length,
+      `Incomplete DOS header: ${path}`
+    )
+    assert.equal(
+      dos.toString("ascii", 0, 2),
+      "MZ",
+      `Missing DOS header: ${path}`
+    )
+    const pe = Buffer.alloc(26)
+    assert.equal(
+      (await file.read(pe, 0, pe.length, dos.readUInt32LE(60))).bytesRead,
+      pe.length,
+      `Incomplete PE header: ${path}`
+    )
+    assert.equal(pe.readUInt32LE(0), 0x4550, `Invalid PE signature: ${path}`)
+    assert.equal(pe.readUInt16LE(4), 0x8664, `Expected x64 binary: ${path}`)
+    assert.equal(pe.readUInt16LE(24), 0x20b, `Expected PE32+ binary: ${path}`)
+  } finally {
+    await file.close()
+  }
+}
+
+export async function readJson(path) {
+  return JSON.parse(await readFile(path, "utf8"))
+}
+
+export async function writeJson(path, value) {
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+async function describeFile(root, relative) {
+  const path = runtimePath(root, relative)
+  const { size } = await lstat(path)
+  return { path: relative, size, sha256: await sha256(path) }
+}
+
+export async function createManifest(root, build, node, dependencies) {
+  const files = []
+  for (const relative of await fileList(root))
+    files.push(await describeFile(root, relative))
+  return {
+    formatVersion: 1,
+    build,
+    node,
+    entryPoints,
+    inventory: "third-party.json",
+    dependencyCount: dependencies.length,
+    files,
+  }
+}
+
+export async function verifyManifest(root) {
+  const rootStat = await lstat(root)
+  assert(
+    rootStat.isDirectory() && !rootStat.isSymbolicLink(),
+    "Expected a real runtime directory"
+  )
+  const actual = await fileList(root)
+  assert(
+    !actual.some(
+      (path) =>
+        embeddedPostgresPayload.test(path) ||
+        /(?:^|\/)(?:postgres|pg_ctl|initdb|psql)\.exe$/i.test(path)
+    ),
+    "Embedded PostgreSQL payload is outside the runtime contract"
+  )
+  assert(actual.includes(manifestName), "Missing runtime manifest")
+  const manifest = await readJson(join(root, manifestName))
+  assert.equal(manifest.formatVersion, 1)
+  assert.deepEqual(
+    manifest.entryPoints,
+    entryPoints,
+    "Invalid runtime entry points"
+  )
+  assert.equal(manifest.inventory, "third-party.json")
+  const expected = new Map()
+  for (const file of manifest.files) {
+    runtimePath(root, file.path)
+    assert(
+      file.path !== manifestName && !expected.has(file.path),
+      `Duplicate or self-referential entry: ${file.path}`
+    )
+    expected.set(file.path, file)
+  }
+  for (const file of requiredFiles)
+    assert(expected.has(file), `Missing required file: ${file}`)
+  assert(
+    actual.some(
+      (path) => path.startsWith(".next/static/") && path.endsWith(".js")
+    ),
+    "Missing Next.js static assets"
+  )
+  assert.deepEqual(
+    actual.filter((path) => path !== manifestName).sort(),
+    [...expected.keys()].sort(),
+    "Runtime files differ from manifest"
+  )
+  for (const path of actual) {
+    if (path === manifestName) continue
+    assert.deepEqual(
+      await describeFile(root, path),
+      expected.get(path),
+      `Integrity mismatch: ${path}`
+    )
+  }
+
+  const build = await readJson(join(root, "build-info.json"))
+  const application = await readJson(join(root, "package.json"))
+  const daemon = await readJson(join(root, "dist", "package.json"))
+  const inventory = await readJson(join(root, manifest.inventory))
+  assert.deepEqual(build, manifest.build, "Inconsistent build metadata")
+  assert.equal(
+    application.version,
+    build.version,
+    "Inconsistent application version"
+  )
+  assert.equal(daemon.version, build.version, "Inconsistent daemon version")
+  assert.equal(application.type, "module")
+  assert.equal(daemon.type, "module")
+  assert.match(build.sourceCommit, /^[0-9a-f]{40}$/)
+  assert.equal(typeof build.dirty, "boolean")
+  assert.equal(build.nodeVersion, nodeRelease.version)
+  assert.equal(build.platform, nodeRelease.platform)
+  assert.equal(build.architecture, nodeRelease.architecture)
+  assert.deepEqual(build.helpers, helpers)
+  assert.deepEqual(
+    build.migrations,
+    actual.filter((path) =>
+      /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(path)
+    )
+  )
+  assert(build.migrations.length > 0, "Missing migrations")
+  for (const path of build.migrations)
+    assert(expected.has(path), `Missing migration: ${path}`)
+  const { verifiedSha256, authenticodePublisher, ...release } = manifest.node
+  assert.deepEqual(
+    release,
+    nodeRelease,
+    "Inconsistent Node.js distribution metadata"
+  )
+  assert.equal(verifiedSha256, nodeRelease.expectedSha256)
+  assert.equal(authenticodePublisher, "OpenJS Foundation")
+  assert.equal(inventory.dependencies.length, manifest.dependencyCount)
+  for (const packageName of [
+    "prisma",
+    "@prisma/client",
+    "@prisma/adapter-pg",
+  ]) {
+    const metadata = await readJson(
+      join(root, "node_modules", packageName, "package.json")
+    )
+    assert.equal(
+      metadata.version,
+      build.prismaVersion,
+      `Incorrect ${packageName} version`
+    )
+  }
+  for (const path of [
+    entryPoints.node,
+    ...helpers,
+    "node_modules/@prisma/engines/schema-engine-windows.exe",
+  ]) {
+    await verifyX64Executable(runtimePath(root, path))
+  }
+  return manifest
+}

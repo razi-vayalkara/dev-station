@@ -6,6 +6,10 @@ const distDir =
     ? requestedDistDir
     : undefined
 
-const nextConfig: NextConfig = { ...(distDir ? { distDir } : {}) }
+const nextConfig: NextConfig = {
+  outputFileTracingRoot: process.cwd(),
+  turbopack: { root: process.cwd() },
+  ...(distDir ? { distDir } : {}),
+}
 
 export default nextConfig

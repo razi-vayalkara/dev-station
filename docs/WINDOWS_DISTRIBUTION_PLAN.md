@@ -210,6 +210,8 @@ Numbers below are **implementation phase labels** from the brief. GitHub allocat
 
 #### PR-30 · Production Build and Runtime Packaging · `feat/production-build`
 
+The [PR-30 final review](prs/PR-30-production-build.md) records the Windows x64 staging layout, integrity checks, measured package size, local verification, and launcher and installer handover contracts. Clean-machine and hosted feature-branch verification remain follow-up gates.
+
 - **Objective and reuse.** Produce an installable staging tree preserving custom Next startup, Hono build output, generated Prisma code and native helper paths.
 - **Changes and files.** Add manifest-driven runtime packaging and smoke scripts under `scripts/`, a version metadata generator in the same tooling, and targeted updates to `package.json`, `lib/daemon`, daemon version config or server entry points as required. Keep Next compile-only configuration changes bounded to verified needs.
 - **Dependencies and risks.** PR-29 green, version-matched Node, Windows libraries, Prisma CLI/client separation, third-party notices. Staging mistakes can silently restrict transports, preload modules or fonts.
