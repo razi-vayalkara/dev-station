@@ -2,6 +2,12 @@
 
 Interactive PowerShell sessions are daemon-owned and ephemeral. The custom Next.js listener routes the fixed terminal WebSocket to the authenticated local daemon and owns the fixed service-log SSE route. The terminal helper uses Windows ConPTY and a kill-on-close Job Object. See [interactive PowerShell terminals](prs/PR-09-powershell-terminals.md).
 
+Both startup modes use the same Node listener configuration. A 500 ms sweep enforces incomplete HTTP reception thresholds of five seconds for headers and ten seconds for the complete request. Once receipt completes, SSE write progress, terminal WebSocket heartbeats and native picker admission each follow their existing transport deadlines.
+
+PR-10 adds a fixed authenticated `/system/diagnostics` daemon contract and extends the existing status gateway with sanitized web/daemon runtime facts. Diagnostics expose instance identity, versions, architecture, uptime, and authoritative active managed-service/terminal counts; they never expose the bearer token, environment, database URL, terminal output, or process handles. The settings UI consumes this existing bounded status query rather than creating a new polling loop.
+
+Presentation preferences are browser-local and schema bounded. Terminal font size, cursor behavior, and client scrollback are applied when xterm is created; log timestamps and wrapping are shared across viewers. Client scrollback cannot exceed 5,000 lines and does not change daemon retention. Runtime endpoint configuration remains environment-managed and restart-required.
+
 ## Current baseline
 
 The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores configuration. Fixed Next.js gateways cover status, project and service controls, directory browsing, and local port management. The daemon owns service runtime state, listener inspection, and confirmed termination.
@@ -75,6 +81,8 @@ Route-specific files should remain near their routes; reusable domain UI belongs
 Project registration uses the existing Project table and process-scoped Prisma client. The daemon owns project CRUD orchestration because it must validate the local directory and persist one confirmed normalized path atomically from the caller's perspective. Persistence functions remain framework-independent. Lists are ordered by name, creation time, and identifier; service counts come from relational counts rather than runtime inference. Root relocation and registration removal are rejected while services exist.
 
 The filesystem service is daemon-only and read-only. It discovers accessible drive roots, validates one absolute path, or lists one immediate directory level with a 500-entry hard maximum. It does not return files, recurse, mutate, execute a shell, or follow directory-listing reparse entries. Registration resolves the selected directory through `realpath` before storing it.
+
+Project registration, project editing, and service working directories share the `FolderBrowse` control. Its browser-local preference chooses the existing Explorer or the fixed native folder selection operation. The operation validates its initial and selected paths and resolves a service's project root from its registered ID. Save and launch still apply their existing path and lifecycle checks. The service executable field accepts typed names and paths.
 
 Browser traffic uses explicit `/api/projects`, `/api/projects/[projectId]`, and `/api/filesystem/{roots,directories,validate}` mappings. The server-only client builds authenticated upstream requests and validates responses. Browser-facing handlers accept local loopback Host values, reject cross-origin requests, require `X-DevStation-CSRF: 1` for POST/PATCH/DELETE operations, validate bodies/query/identifiers, and never forward browser-selected routes or headers.
 

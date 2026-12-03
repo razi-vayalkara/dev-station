@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import pg from "pg"
 import { WebSocket as NodeWebSocket } from "ws"
 import { pressureProgram, verifyTcp } from "./verify-logs-tcp.mjs"
+import { measureBodyDeadline, measureHeaderDeadlines, verifyKeepAlive } from "./verify-http-reception.mjs"
 
 const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
 assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
@@ -21,6 +22,7 @@ const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalFinal = process.argv.includes("--terminal-final")
+const nativeDesktop = process.argv.includes("--native-desktop")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
 const projectRoot = join(fixture, "Log Project Unicode")
 let daemon
@@ -40,6 +42,7 @@ let hmrConnected = false
 let originalClipboard
 let clipboardChanged = false
 let dialogChoice = true
+let isolatedNextDir
 const hmrSockets = new Set()
 
 async function waitFor(check, label, timeout = nextMode === "dev" ? 30_000 : 15_000, interval = 75) {
@@ -82,7 +85,7 @@ async function api(path, init = {}) {
   const response = await fetch(new URL(path, app), {
     ...init,
     headers: { Accept: "application/json", ...(mutation ? { "X-DevStation-CSRF": "1", Origin: app.origin } : {}), ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
-    signal: AbortSignal.timeout(5_000),
+    signal: AbortSignal.timeout(nextMode === "dev" ? 20_000 : 5_000),
   })
   return { response, body: await response.json() }
 }
@@ -112,13 +115,37 @@ const control = (label, scope = "body") => `([...document.querySelectorAll(${lit
 async function click(expression, label) {
   let point
   await waitFor(async () => {
-    point = await evaluate(`(()=>{const el=${expression};if(!el||el.disabled)return;el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    point = await evaluate(`(() => {
+      const element = ${expression}
+      if (!element || element.disabled) return
+      element.scrollIntoView({ block: 'center' })
+      const bounds = element.getBoundingClientRect()
+      const x = bounds.x + bounds.width / 2
+      const y = bounds.y + bounds.height / 2
+      if (element.contains(document.elementFromPoint(x, y))) return { x, y }
+    })()`)
     return point
   }, label)
   await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point })
   await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point })
 }
 const press = (label, scope) => click(control(label, scope), label)
+async function choose(trigger, label) {
+  const option = `[...document.querySelectorAll('[data-state=open] [role=option]')].find(item => item.textContent.trim() === ${literal(label)})`
+  await waitFor(async () => {
+    if (await evaluate(`Boolean(${option})`)) return true
+    if (!await evaluate(`(() => {
+      const element = ${trigger}
+      if (!element || element.disabled || !element.getClientRects().length) return false
+      element.focus()
+      return document.activeElement === element
+    })()`)) return false
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 })
+    return evaluate(`Boolean(${option})`)
+  }, `open ${label} selector`)
+  await click(option, label)
+}
 async function see(text, scope = "body") {
   try { await waitFor(() => evaluate(`document.querySelector(${literal(scope)})?.innerText.includes(${literal(text)})`), text) }
   catch (error) {
@@ -135,7 +162,7 @@ async function openBrowser(profile) {
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
-  browser = spawn(browserPath, [...(terminalFinal ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !terminalFinal, stdio: "ignore" })
+  browser = spawn(browserPath, [...(terminalFinal || nativeDesktop ? [] : ["--headless=new"]), "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { env: browserEnvironment, windowsHide: !(terminalFinal || nativeDesktop), stdio: "ignore" })
   browser.on("error", () => {})
   let target
   await waitFor(async () => {
@@ -184,13 +211,141 @@ function clipboard(commandText) {
 }
 function getClipboard() { return clipboard("Get-Clipboard -Raw") }
 
+async function invokeNativeFolderButton(buttonId, selectOutside = false) {
+  assert.ok(daemon?.pid && ["1", "2"].includes(buttonId))
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    try {
+      Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+      $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${daemon.pid} AND Name = 'DevStation.FolderPicker.exe'")
+      if ($children.Count -ne 1) { exit 4 }
+      $scope = [Windows.Automation.TreeScope]::Children
+      $process = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$children[0].ProcessId)
+      $dialogClass = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+      $dialog = [Windows.Automation.AndCondition]::new($process, $dialogClass)
+      $window = [Windows.Automation.AutomationElement]::RootElement.FindFirst($scope, $dialog)
+      if (!$window) { exit 5 }
+      Add-Type -Name DialogControls -Namespace DevStationVerification -MemberDefinition '
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetDlgItem(System.IntPtr dialog, int id);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool IsWindowEnabled(System.IntPtr window);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr window, uint message, System.IntPtr command, System.IntPtr button);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint message, System.IntPtr command, System.IntPtr detail, uint flags, uint timeout, out System.IntPtr result);
+      '
+      ${selectOutside ? `
+      # The fixture has an initial leaf inside the expanded project. Move to its
+      # parent, collapse the project's branch, and move to the adjacent sibling.
+      $treeClass = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ClassNameProperty, 'SysTreeView32')
+      $tree = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $treeClass)
+      if (!$tree -or $tree.Current.NativeWindowHandle -eq 0) { exit 9 }
+      $treeHandle = [IntPtr]$tree.Current.NativeWindowHandle
+      foreach ($key in @(0x25, 0x25, 0x28)) {
+        $reply = [IntPtr]::Zero
+        if ([DevStationVerification.DialogControls]::SendMessageTimeout($treeHandle, 0x0100, [IntPtr]$key, [IntPtr]1, 2, 500, [ref]$reply) -eq [IntPtr]::Zero) { exit 9 }
+      }
+      ` : ""}
+      $windowHandle = [IntPtr]$window.Current.NativeWindowHandle
+      $buttonHandle = [DevStationVerification.DialogControls]::GetDlgItem($windowHandle, ${buttonId})
+      if ($buttonHandle -eq [IntPtr]::Zero -or ![DevStationVerification.DialogControls]::IsWindowEnabled($buttonHandle)) { exit 6 }
+      if (![DevStationVerification.DialogControls]::PostMessage($windowHandle, 0x0111, [IntPtr]${buttonId}, $buttonHandle)) { exit 8 }
+    } catch {
+      Write-Output ($_.Exception.GetBaseException().GetType().FullName)
+      exit 7
+    }
+  `
+  const encoded = Buffer.from(script, "utf16le").toString("base64")
+  let status, reason
+  await waitFor(() => {
+    try {
+      execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded], { timeout: 3_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" })
+      return true
+    } catch (error) {
+      status = error.status
+      const detail = error.stdout?.trim()
+      reason = /^[A-Za-z.]+Exception$/.test(detail) ? detail : undefined
+      return false
+    }
+  }, "interactive Windows folder dialog button", 10_000).catch(() => {
+    throw new Error(`Could not automate the fixture's Windows dialog (UI Automation exit ${status}${reason ? `, ${reason}` : ""}).`)
+  })
+}
+
+function runtimeMemory(label) {
+  const ids = [next?.pid, daemon?.pid].filter(Boolean)
+  const command = `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-Process -Id ${ids.join(",")} | Select-Object Id,WorkingSet64,PrivateMemorySize64 | ConvertTo-Json -Compress`
+  const encoded = Buffer.from(command, "utf16le").toString("base64")
+  const output = execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded], { encoding: "utf8", timeout: 5_000, windowsHide: true })
+  console.log(`runtime_memory_${label}=${output.trim()}`)
+}
+
+async function verifyCombinedTerminalAndLogs(logsPath) {
+  const created = await api("/api/terminals", {
+    method: "POST",
+    body: JSON.stringify({ name: "Combined pressure shell", dimensions: { columns: 100, rows: 24 } }),
+  })
+  assert.equal(created.response.status, 201)
+  const terminalId = created.body.data.id
+  const ticket = await api(`/api/terminals/${terminalId}/attach`, { method: "POST", body: "{}" })
+  assert.equal(ticket.response.status, 200)
+  const before = (await api(logsPath)).body.data.execution.latestSequence
+  let markerSeen = false
+  let receptionMarkerSeen = false
+  let attachmentId
+  let terminalTail = ""
+  const terminal = new NodeWebSocket(
+    `ws://${app.host}/api/terminals/connect`,
+    ["devstation-terminal-v1", ticket.body.data.ticket],
+    { origin: app.origin }
+  )
+  terminal.on("error", () => undefined)
+  terminal.on("message", (raw) => {
+    const message = JSON.parse(String(raw))
+    if (message.type === "attached") {
+      attachmentId = message.attachmentId
+      terminal.send(JSON.stringify({
+        v: 1,
+        type: "input",
+        attachmentId: message.attachmentId,
+        data: Buffer.from("Write-Output COMBINED-TRANSPORT-OK\r", "utf8").toString("base64"),
+      }))
+    } else if (message.type === "output") {
+      const output = terminalTail + Buffer.from(message.data, "base64").toString("utf8")
+      markerSeen ||= output.includes("COMBINED-TRANSPORT-OK")
+      receptionMarkerSeen ||= output.includes("RECEPTION-SURVIVED")
+      terminalTail = output.slice(-64)
+      terminal.send(JSON.stringify({ v: 1, type: "ack", attachmentId: message.attachmentId, sequence: message.sequence }))
+    }
+  })
+  try {
+    await waitFor(() => markerSeen, "terminal output during live log streaming", 10_000)
+    const established = performance.now()
+    await delay(16_000)
+    assert.equal(terminal.readyState, NodeWebSocket.OPEN)
+    terminal.send(JSON.stringify({
+      v: 1,
+      type: "input",
+      attachmentId,
+      data: Buffer.from('Write-Output ("RECEPTION-" + "SURVIVED")\r', "utf8").toString("base64"),
+    }))
+    await waitFor(() => receptionMarkerSeen, "same terminal accepting input after HTTP reception deadlines", 10_000)
+    console.log(`established_terminal_idle_then_active_ms=${Math.round(performance.now() - established)}`)
+    await waitFor(async () => (await api(logsPath)).body.data.execution.latestSequence > before, "service output during terminal communication", 5_000)
+    const diagnostics = (await api("/api/daemon/status")).body.data.diagnostics
+    assert.ok(diagnostics.activeManagedServices >= 1)
+    assert.ok(diagnostics.activeTerminalSessions >= 1)
+  } finally {
+    terminal.close()
+    await api(`/api/terminals/${terminalId}`, { method: "DELETE" }).catch(() => undefined)
+  }
+}
+
 try {
   await database.connect()
   assert.equal((await database.query('SELECT COUNT(*)::int AS count FROM "Project"')).rows[0].count, 0, "Empty devstation_test database required")
   await mkdir(projectRoot)
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
-  const environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port }
+  isolatedNextDir = nextMode === "dev" ? `.next/verification-${app.port}` : undefined
+  const environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port, ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}) }
   const terminalHome = join(fixture, "terminal-profile")
   if (terminalsOnly) await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   daemon = start(process.execPath, ["dist/daemon/src/index.js"], {
@@ -199,6 +354,8 @@ try {
   })
   next = startNext(environment)
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "compiled runtimes", 20_000)
+  const verificationStartedAt = Date.now()
+  if (!tcpOnly && !terminalsOnly && !terminalFinal) runtimeMemory("baseline")
 
   const project = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "Log Fixture", rootPath: projectRoot }) })
   assert.equal(project.response.status, 201)
@@ -443,6 +600,7 @@ try {
       await new Promise((resolve, reject) => { paused.once("open", resolve); paused.once("error", reject) })
       paused.pause()
       await navigate("/terminal")
+      await see(projectTerminal.name, "[role=tablist]")
       await press("New Terminal", "main")
       await see("PS ", ".xterm-rows")
       const healthy = (await api("/api/terminals")).body.data.terminals.find((item) => item.id !== current.id && !item.projectId)
@@ -474,9 +632,135 @@ try {
     await verifyTcp({ app, upstream, token, base: `/api/projects/${projectId}/services/${serviceId}`, trigger, api, waitFor })
   } else {
 
+  const statusPath = "/api/daemon/status"
+  const validationPath = "/api/filesystem/validate"
+  const validBody = JSON.stringify({ path: projectRoot })
+  assert.equal((await api(validationPath, { method: "POST", body: validBody })).response.status, 200)
+  const [headers, bodyMs] = await Promise.all([
+    measureHeaderDeadlines(app, statusPath),
+    measureBodyDeadline(app, validationPath, validBody),
+  ])
+  await verifyKeepAlive(app, statusPath)
+  assert.equal((await api(validationPath, { method: "POST", body: validBody })).response.status, 200)
+  assert.equal((await api(validationPath, { method: "POST", body: JSON.stringify({ path: "x".repeat(16 * 1024) }) })).response.status, 400)
+  console.log(`http_reception_mode=${nextMode}; headers_ms=${JSON.stringify(headers)}; body_ms=${bodyMs}; keep_alive=true; body_limit_preserved=true`)
+
   await openBrowser(join(fixture, "edge-profile"))
+  await navigate("/settings")
+  await see("Runtime diagnostics", "main")
+  await see("Daemon and database are ready.", "main")
+  await see("Environment managed; credentials are never shown", "main")
+  if (nextMode === "dev") await waitFor(() => hmrConnected, "development HMR upgrade")
+  await choose("document.querySelector('#terminal-font-size')", "16px")
+  await evaluate(`[...document.querySelectorAll('label')].find(node=>node.textContent.includes('Wrap log output')).querySelector('[role=switch]').click()`)
+  await waitFor(() => evaluate("document.querySelector('#file-picker')?.textContent.includes('DevStation Explorer')"), "default picker")
+  await choose("document.querySelector('#file-picker')", "System Default")
+  await waitFor(() => evaluate(`(()=>{const value=JSON.parse(localStorage.getItem('devstation.preferences.v1'));return value.terminalFontSize===16&&value.logWordWrap===true})()`), "persisted settings")
+  await command("Page.reload")
+  await see("Runtime diagnostics", "main")
+  await waitFor(() => evaluate("document.querySelector('#terminal-font-size')?.textContent.includes('16px') && document.querySelector('#file-picker')?.textContent.includes('System Default')"), "restored settings")
+  for (const width of [320, 768, 1440]) {
+    await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true, `settings overflow at ${width}px`)
+  }
+  await navigate("/projects/new")
+  if (nativeDesktop) {
+    await waitFor(() => evaluate(`Boolean(${control("Browse", "main")} && !${control("Browse", "main")}.disabled)`), "hydrated registration form")
+    await evaluate("document.querySelector('#project-path').focus()")
+    await command("Input.insertText", { text: projectRoot.replaceAll("\\", "/") })
+    await waitFor(() => evaluate(`document.querySelector('#project-path').value === ${literal(projectRoot.replaceAll("\\", "/"))}`), "native initial directory")
+    await press("Browse", "main")
+    await waitFor(async () => (await api("/api/filesystem/select-folder", {
+      method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
+    })).body.data?.status === "busy", "Windows folder picker admission")
+    const pickerOpened = performance.now()
+    await delay(11_000)
+    await invokeNativeFolderButton("1")
+    await waitFor(() => evaluate(`document.querySelector('#project-path').value === ${literal(projectRoot)}`), "native canonical folder selection")
+    console.log(`native_picker_canonical_selection_ms=${Math.round(performance.now() - pickerOpened)}`)
+    await press("Browse", "main")
+    await invokeNativeFolderButton("2")
+    await waitFor(() => evaluate("!document.querySelector('main').innerText.includes('Waiting for Windows')"), "native dialog cancellation")
+    assert.equal(await evaluate("document.querySelector('#project-path').value"), projectRoot)
+    console.log("visible_windows_folder_selection_and_cancellation=true")
+    const inside = join(projectRoot, "Service picker fixture")
+    await mkdir(inside)
+    await mkdir(join(fixture, "Outside picker fixture"))
+    await navigate(`/projects/${projectId}`)
+    await see("View Logs", "main")
+    await press("Add Service", "main")
+    await see("Add service", "[role=dialog]")
+    await evaluate("document.querySelector('#service-directory').select()")
+    const draftPath = inside.replaceAll("\\", "/")
+    await command("Input.insertText", { text: draftPath })
+    await waitFor(() => evaluate(`document.querySelector('#service-directory').value === ${literal(draftPath)}`), "native service hint")
+    await press("Browse", "[role=dialog]")
+    await invokeNativeFolderButton("1")
+    await waitFor(() => evaluate(`document.querySelector('#service-directory').value === ${literal(inside)}`), "native contained service directory")
+    console.log("visible_windows_service_folder_selected=true")
+    await press("Browse", "[role=dialog]")
+    await invokeNativeFolderButton("1", true)
+    await see("The selected folder is inaccessible or outside the allowed project directory.", "[role=dialog]")
+    assert.equal(await evaluate("document.querySelector('#service-directory').value"), inside)
+    console.log("visible_windows_outside_service_folder_rejected=true")
+    await navigate("/projects/new")
+  }
+  await press("Browse", "main")
+  await waitFor(() => evaluate("document.querySelector('main')?.innerText.includes('Waiting for Windows') || document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"), "native picker request")
+  if (await evaluate("document.querySelector('main')?.innerText.includes('Waiting for Windows')")) {
+    const pending = await api("/api/filesystem/select-folder", {
+      method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
+    })
+    if (pending.body.data?.status === "busy") {
+      await press("Cancel selection", "main")
+      await waitFor(async () => (await api("/api/filesystem/select-folder", {
+        method: "POST", body: JSON.stringify({ initialDirectory: join(fixture, "missing-folder") }),
+      })).body.data?.status === "invalid_hint", "native picker admission recovery")
+      console.log("native_picker_busy_and_browser_cancellation=true")
+    } else {
+      await waitFor(() => evaluate("document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"), "native picker fallback")
+    }
+  }
+  assert.equal(await evaluate("document.querySelector('#project-path').value"), "")
+  await navigate("/settings")
+  await choose("document.querySelector('#file-picker')", "DevStation Explorer")
+  await navigate("/projects/new")
+  await press("Browse", "main")
+  await see("Select project folder", "[role=dialog]")
+  const fixturePath = JSON.stringify(projectRoot)
+  await evaluate(`(() => { const input=document.querySelector('[aria-label="Absolute directory path"]'); input.focus(); input.select() })()`)
+  await command("Input.insertText", { text: projectRoot })
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+  await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+  await press("Select Folder", "[role=dialog]")
+  await waitFor(() => evaluate(`document.querySelector('#project-path')?.value === ${fixturePath}`), "Explorer selected path")
+  await waitFor(() => evaluate("document.activeElement?.textContent.trim() === 'Browse'"), "Browse focus restoration")
+  assert.match(await evaluate("location.pathname"), /projects\/new$/)
   await navigate(`/projects/${projectId}`)
   await see("View Logs", "main")
+  await press("Edit Project", "main")
+  await see("Edit project", "[role=dialog]")
+  await press("Browse", "[role=dialog]")
+  await see("Select project folder")
+  await press("Select Folder", "[role=dialog]")
+  await waitFor(() => evaluate("document.querySelectorAll('[role=dialog]').length === 1"), "return to project edit")
+  await press("Cancel", "[role=dialog]")
+  await waitFor(() => evaluate("!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"), "project edit closed")
+  await press("Add Service", "main")
+  await see("Add service", "[role=dialog]")
+  await choose("document.querySelector('#service-category')", "Frontend")
+  await waitFor(() => evaluate("document.querySelector('#service-category').textContent.trim() === 'Frontend' && !document.querySelector('[data-slot=select-content]')"), "Service category applied")
+  await press("Browse", "[role=dialog]")
+  await see("Select project folder")
+  await press("Select Folder", "[role=dialog]")
+  await waitFor(() => evaluate("document.querySelectorAll('[role=dialog]').length === 1 && Boolean(document.querySelector('#service-category'))"), "return to service configuration").catch(async (error) => {
+    console.error("Service dialog state:", await evaluate("[...document.querySelectorAll('[role=dialog]')].map(dialog => dialog.querySelector('[data-slot=dialog-title]')?.textContent)"))
+    throw error
+  })
+  assert.equal(await evaluate("document.querySelector('#service-category').textContent.trim()"), "Frontend")
+  await press("Cancel", "[role=dialog]")
+  await waitFor(() => evaluate("!document.querySelector('[role=dialog]') && getComputedStyle(document.body).pointerEvents !== 'none'"), "service form closed")
+  console.log(`picker_rendering_mode=${nextMode}; settings_persistence=true; explorer_registration_edit_service=true`)
   await evaluate(`(() => {
     const original = window.fetch.bind(window)
     window.restoreFixtureFetch = () => { window.fetch = original }
@@ -556,6 +840,8 @@ try {
   await see("stderr <script>alert(1)</script>", "[role=dialog]")
   await see("red", "[role=dialog]")
   await see("tick 5", "[role=dialog]")
+  await verifyCombinedTerminalAndLogs(logsPath)
+  runtimeMemory("warm_combined")
   const reconnectCursors = await evaluate("window.logReplayRequests.slice(0, 4)")
   assert.equal(reconnectCursors[1].split(".").at(-1), "0", "metadata must not acknowledge replay")
   assert.equal(reconnectCursors[2].split(".").at(-1), "2", "partial replay must acknowledge exactly two records")
@@ -570,10 +856,11 @@ try {
     assert.equal(await evaluate("Boolean(document.activeElement.closest('[role=dialog]'))"), true)
   }
 
-  await evaluate(`(()=>{const select=document.querySelector('[role=dialog] select');select.value='stderr';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  await choose("document.querySelector('[aria-label=\"Output source\"]')", "stderr")
   await see("stderr <script>", "[role=dialog]")
   assert.equal(await evaluate("document.querySelector('[role=dialog]')?.innerText.includes('stdout Unicode')"), false)
-  await evaluate(`(()=>{const select=document.querySelector('[role=dialog] select');select.value='all';select.dispatchEvent(new Event('change',{bubbles:true}));const input=document.querySelector('[role=dialog] input[aria-label=\"Search log output\"]');input.focus();input.select()})()`)
+  await choose("document.querySelector('[aria-label=\"Output source\"]')", "All output")
+  await evaluate(`(()=>{const input=document.querySelector('[role=dialog] input[aria-label="Search log output"]');input.focus();input.select()})()`)
   await command("Input.insertText", { text: "NO MATCH" })
   await see("No visible output matches", "[role=dialog]")
   await evaluate(`(()=>{const input=document.querySelector('[role=dialog] input[aria-label=\"Search log output\"]');input.focus();input.select()})()`)
@@ -592,7 +879,6 @@ try {
   await press("Copy visible", "[role=dialog]")
   await see("Copied", "[role=dialog]")
   assert.match(await evaluate("navigator.clipboard.readText()"), /stdout Unicode|tick/)
-  await press("Wrap", "[role=dialog]")
   assert.equal(await evaluate(`${control("Wrap", "[role=dialog]")}.getAttribute('aria-pressed')`), "true")
   await press("Clear View", "[role=dialog]")
   await see("No visible output matches", "[role=dialog]")
@@ -661,6 +947,8 @@ try {
   await see("Reconnecting", "[role=dialog]")
   daemon = start(process.execPath, ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" })
   await see("The daemon restarted. Earlier in-memory log history is unavailable.", "[role=dialog]")
+  runtimeMemory("recovered")
+  console.log(`bounded_runtime_verification_ms=${Date.now() - verificationStartedAt}; combined_sse_websocket=true`)
   assert.equal(browserErrors.length, 0)
   assert.equal(tokenSeen, false)
   console.log(`next_mode=${nextMode}; streaming=true; actual_stdout_stderr=true; retained_replay=true; execution_isolation=true`)
@@ -669,15 +957,23 @@ try {
   console.log("refresh=true; retained_gap_visible=true; daemon_replacement_visible=true")
   }
 } finally {
+  const cleanupErrors = []
+  const cleanup = async (action) => {
+    try { await action() } catch (error) { cleanupErrors.push(error) }
+  }
   if (clipboardChanged && socket?.readyState === WebSocket.OPEN) {
     await evaluate(`navigator.clipboard.writeText(${literal(originalClipboard ?? "")})`).catch(() => undefined)
   }
   socket?.close()
-  await stop(browser)
+  await cleanup(() => stop(browser))
   if (serviceId && app) await api(`/api/projects/${projectId}/services/${serviceId}/stop`, { method: "POST" }).catch(() => undefined)
-  await stop(next)
-  await stop(daemon)
-  if (projectId) await database.query('DELETE FROM "Project" WHERE id = $1', [projectId]).catch(() => undefined)
-  await database.end().catch(() => undefined)
-  await rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  await Promise.all([cleanup(() => stop(next)), cleanup(() => stop(daemon))])
+  if (projectId) await cleanup(() => database.query('DELETE FROM "Project" WHERE id = $1', [projectId]))
+  await cleanup(() => database.end())
+  await cleanup(() => rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  if (isolatedNextDir) await cleanup(() => rm(join(process.cwd(), isolatedNextDir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+  if (cleanupErrors.length) {
+    console.error("Fixture cleanup errors:", cleanupErrors.map((error) => error.code ?? error.name))
+    process.exitCode = 1
+  }
 }

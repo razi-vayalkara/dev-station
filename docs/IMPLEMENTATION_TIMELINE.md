@@ -17,6 +17,8 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | PR-09 | `feat/powershell-terminals` | `feat/realtime-service-logs` | Multiple PTY sessions, project terminals, resizable global drawer, WebSocket terminal protocol | PR-08 |
 | PR-10 | `feat/runtime-hardening` | `feat/powershell-terminals` | Security hardening, recovery, Windows integration coverage, performance/accessibility polish | PR-09 |
 
+PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
+
 PR numbers are planning and pull-request metadata only. They must never appear in branch names, package names, database identifiers, protocol identifiers, runtime process names, log correlation prefixes, or other runtime identifiers.
 
 ## Phase gates

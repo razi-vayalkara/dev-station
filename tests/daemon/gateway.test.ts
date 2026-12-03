@@ -92,11 +92,13 @@ test("treats invalid upstream contracts as disconnected", async () => {
 test("gateway rejects cross-origin and parameterized target requests", async () => {
   const crossOrigin = await handleDaemonStatusRequest(
     new Request("http://127.0.0.1:7700/api/daemon/status", {
-      headers: { Origin: "http://malicious.example" },
+      headers: { Host: "127.0.0.1:7700", Origin: "http://malicious.example" },
     })
   )
   const parameterized = await handleDaemonStatusRequest(
-    new Request("http://127.0.0.1:7700/api/daemon/status?target=/system/info")
+    new Request("http://127.0.0.1:7700/api/daemon/status?target=/system/info", {
+      headers: { Host: "127.0.0.1:7700" },
+    })
   )
 
   assert.equal(crossOrigin.status, 403)
@@ -105,11 +107,20 @@ test("gateway rejects cross-origin and parameterized target requests", async () 
 
 test("gateway returns a no-store envelope without exposing credentials", async () => {
   const response = await handleDaemonStatusRequest(
-    new Request("http://127.0.0.1:7700/api/daemon/status"),
+    new Request("http://127.0.0.1:7700/api/daemon/status", {
+      headers: { Host: "127.0.0.1:7700" },
+    }),
     {}
   )
   const serialized = JSON.stringify(await response.json())
   assert.equal(response.status, 200)
   assert.equal(response.headers.get("cache-control"), "no-store")
   assert.doesNotMatch(serialized, /DAEMON_AUTH_TOKEN|Bearer/)
+})
+
+test("gateway rejects a missing Host header", async () => {
+  const response = await handleDaemonStatusRequest(
+    new Request("http://127.0.0.1:7700/api/daemon/status")
+  )
+  assert.equal(response.status, 400)
 })

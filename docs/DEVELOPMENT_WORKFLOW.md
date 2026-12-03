@@ -2,6 +2,12 @@
 
 Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
 
+## Runtime-hardening verification
+
+The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, test database rows, native processes, listeners, and temporary project directory during cleanup.
+
+Before final review run the complete unit/integration suites, Prisma validation/generation and both migration status commands, database connectivity, frontend and daemon TypeScript, ESLint, Next and daemon/native production builds, `npm.cmd audit --json`, and `git diff --check`. Do not stage generated Prisma output, native executables, browser profiles, terminal transcripts, or verification fixtures.
+
 ## Repository baseline
 
 The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.

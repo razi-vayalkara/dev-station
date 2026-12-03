@@ -27,6 +27,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import type {
   LocalListener,
   PortInspectionData,
@@ -302,22 +303,20 @@ export function KillPortDialog() {
         )}
         {owners.length > 0 && (
           <fieldset className="grid gap-2">
-            <legend className="mb-2 text-sm font-medium">
+            <legend id="port-owner-label" className="mb-2 text-sm font-medium">
               {owners.length > 1 ? "Select an owning process" : "Current owner"}
             </legend>
+            <RadioGroup aria-labelledby="port-owner-label" value={selectedKey ?? ""} onValueChange={setSelectedKey}>
             {owners.map((owner) => {
               const listener = owner.selected
               return (
                 <label
                   key={owner.key}
-                  className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[:checked]:border-ring"
+                  className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[[data-state=checked]]:border-ring"
                 >
-                  <input
-                    type="radio"
-                    name="port-owner"
+                  <RadioGroupItem
+                    value={owner.key}
                     className="mt-1"
-                    checked={selectedKey === owner.key}
-                    onChange={() => setSelectedKey(owner.key)}
                   />
                   <span className="grid min-w-0 flex-1 gap-1 text-sm">
                     <span>
@@ -352,6 +351,7 @@ export function KillPortDialog() {
                 </label>
               )
             })}
+            </RadioGroup>
           </fieldset>
         )}
         <AlertDialog

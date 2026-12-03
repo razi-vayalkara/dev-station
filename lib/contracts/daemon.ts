@@ -29,6 +29,18 @@ export const systemInfoDataSchema = z.object({
 
 export const systemInfoResponseSchema = successEnvelopeSchema(systemInfoDataSchema)
 
+export const runtimeDiagnosticsDataSchema = z.object({
+  instanceId: z.uuid(),
+  nodeVersion: z.string().min(1).max(64),
+  architecture: z.string().min(1).max(32),
+  activeManagedServices: z.number().int().nonnegative(),
+  activeTerminalSessions: z.number().int().nonnegative(),
+})
+
+export const runtimeDiagnosticsResponseSchema = successEnvelopeSchema(
+  runtimeDiagnosticsDataSchema
+)
+
 export const daemonConnectionStateSchema = z.enum([
   "not_configured",
   "connecting",
@@ -44,6 +56,19 @@ export const daemonStatusDataSchema = z.object({
   version: daemonVersionSchema.optional(),
   platform: systemInfoDataSchema.shape.platform.optional(),
   uptimeSeconds: z.number().nonnegative().finite().optional(),
+  connection: z.object({
+    host: z.enum(["127.0.0.1", "::1"]),
+    port: z.number().int().min(1).max(65_535),
+    managedBy: z.literal("environment"),
+  }).optional(),
+  diagnostics: runtimeDiagnosticsDataSchema.optional(),
+  webRuntime: z.object({
+    status: z.literal("available"),
+    nodeVersion: z.string().min(1).max(64),
+    platform: systemInfoDataSchema.shape.platform,
+    architecture: z.string().min(1).max(32),
+    uptimeSeconds: z.number().nonnegative().finite(),
+  }),
 })
 
 export const daemonStatusResponseSchema = successEnvelopeSchema(daemonStatusDataSchema)
@@ -51,5 +76,6 @@ export const daemonStatusResponseSchema = successEnvelopeSchema(daemonStatusData
 export type LivenessData = z.infer<typeof livenessDataSchema>
 export type ReadinessData = z.infer<typeof readinessDataSchema>
 export type SystemInfoData = z.infer<typeof systemInfoDataSchema>
+export type RuntimeDiagnosticsData = z.infer<typeof runtimeDiagnosticsDataSchema>
 export type DaemonConnectionState = z.infer<typeof daemonConnectionStateSchema>
 export type DaemonStatusData = z.infer<typeof daemonStatusDataSchema>

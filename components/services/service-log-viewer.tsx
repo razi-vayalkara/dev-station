@@ -1,7 +1,7 @@
 "use client"
 
 import {
-  Check, ChevronDown, Clipboard, Eraser, Eye, EyeOff, Pause, Play,
+  Check, Clipboard, Eraser, Eye, EyeOff, Pause, Play,
   RotateCw, Search, WrapText,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -11,10 +11,12 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
 import type { LogRecord, LogSource } from "@/lib/contracts/logs"
 import type { ServiceSummary } from "@/lib/contracts/services"
 import { useServiceLogs } from "@/lib/services/log-browser-client"
+import { setPreference, usePreferences } from "@/lib/preferences"
 
 type SourceFilter = "all" | LogSource
 
@@ -58,8 +60,9 @@ function LogViewerContent({
   const logs = useServiceLogs(projectId, service.id)
   const [source, setSource] = useState<SourceFilter>("all")
   const [search, setSearch] = useState("")
-  const [timestamps, setTimestamps] = useState(true)
-  const [wordWrap, setWordWrap] = useState(false)
+  const { preferences } = usePreferences()
+  const timestamps = preferences.logTimestamps
+  const wordWrap = preferences.logWordWrap
   const [autoScroll, setAutoScroll] = useState(true)
   const [paused, setPaused] = useState(false)
   const [pausedExecutionId, setPausedExecutionId] = useState<string | null>(null)
@@ -141,12 +144,20 @@ function LogViewerContent({
 
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <div className="relative min-w-44 flex-1 sm:max-w-xs"><Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search output" className="pl-8" aria-label="Search log output" /></div>
-        <label className="relative"><span className="sr-only">Output source</span><select className="h-9 appearance-none rounded-md border bg-background px-3 pr-8 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={source} onChange={(event) => setSource(event.target.value as SourceFilter)}><option value="all">All output</option><option value="stdout">stdout</option><option value="stderr">stderr</option><option value="system">System</option></select><ChevronDown className="pointer-events-none absolute right-2 top-1/2 size-4 -translate-y-1/2" /></label>
+        <Select value={source} onValueChange={(value) => setSource(value as SourceFilter)}>
+          <SelectTrigger aria-label="Output source"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All output</SelectItem>
+            <SelectItem value="stdout">stdout</SelectItem>
+            <SelectItem value="stderr">stderr</SelectItem>
+            <SelectItem value="system">System</SelectItem>
+          </SelectContent>
+        </Select>
         <Button type="button" size="sm" variant="outline" onClick={viewPaused ? resume : pause}>{viewPaused ? <Play /> : <Pause />}{viewPaused ? "Resume" : "Pause"}</Button>
         <Button type="button" size="sm" variant="outline" onClick={copy} disabled={!visible.length}>{copied ? <Check /> : <Clipboard />}{copied ? "Copied" : "Copy visible"}</Button>
         <Button type="button" size="sm" variant="outline" onClick={clear} disabled={!logs.records.length}><Eraser />Clear View</Button>
-        <Button type="button" size="sm" variant={wordWrap ? "secondary" : "outline"} aria-pressed={wordWrap} onClick={() => setWordWrap((value) => !value)}><WrapText />Wrap</Button>
-        <Button type="button" size="sm" variant={timestamps ? "secondary" : "outline"} aria-pressed={timestamps} onClick={() => setTimestamps((value) => !value)}>{timestamps ? <Eye /> : <EyeOff />}Time</Button>
+        <Button type="button" size="sm" variant={wordWrap ? "secondary" : "outline"} aria-pressed={wordWrap} onClick={() => setPreference("logWordWrap", !wordWrap)}><WrapText />Wrap</Button>
+        <Button type="button" size="sm" variant={timestamps ? "secondary" : "outline"} aria-pressed={timestamps} onClick={() => setPreference("logTimestamps", !timestamps)}>{timestamps ? <Eye /> : <EyeOff />}Time</Button>
       </div>
 
       <div

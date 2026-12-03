@@ -296,7 +296,7 @@ try {
   await see("Loading directories", dialog)
   await see("Only the first 200 directories", dialog)
   await command("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 })
-  assert.equal(await evaluate("document.querySelectorAll('[role=option]').length"), 200)
+  assert.equal(await evaluate("document.querySelectorAll('[aria-label=Directories] button').length"), 200)
   await press("Folder 199", dialog)
   await see("No child directories", dialog)
   await go(moved)

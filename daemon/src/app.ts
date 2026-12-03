@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Hono } from "hono"
 import { bodyLimit } from "hono/body-limit"
 import { HTTPException } from "hono/http-exception"
@@ -8,6 +9,8 @@ import type { DaemonConfig } from "./config/environment.ts"
 import { DAEMON_VERSION } from "./config/environment.ts"
 import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
+import { FolderPicker } from "./services/folder-picker.ts"
+import { FOLDER_PICKER_ROUTE, folderPickerRequestSchema } from "../../lib/contracts/folder-picker.ts"
 import { registerServiceRoutes } from "./routes/services.ts"
 import { ProcessManager } from "./process/manager.ts"
 import { PortManager } from "./ports/manager.ts"
@@ -27,6 +30,10 @@ export interface DaemonAppDependencies {
   processManager?: ProcessManager
   portManager?: PortManager
   terminalManager?: TerminalManager
+  folderPicker?: FolderPicker
+  instanceId?: string
+  nodeVersion?: () => string
+  architecture?: () => string
 }
 
 function errorBody(code: string, message: string) {
@@ -46,6 +53,10 @@ export function createDaemonApp(
   const processManager = dependencies.processManager ?? new ProcessManager({ protectedPorts: new Set([config.port]) })
   const portManager = dependencies.portManager ?? new PortManager(processManager, { protectedPorts: new Set([config.port, config.webPort ?? 7700]) })
   const terminalManager = dependencies.terminalManager ?? new TerminalManager()
+  const folderPicker = dependencies.folderPicker ?? new FolderPicker()
+  const instanceId = dependencies.instanceId ?? randomUUID()
+  const nodeVersion = dependencies.nodeVersion ?? (() => process.version)
+  const architecture = dependencies.architecture ?? (() => process.arch)
 
   app.use("*", secureHeaders())
   app.use("*", async (context, next) => {
@@ -56,8 +67,9 @@ export function createDaemonApp(
     config.requestTimeoutMs,
     new HTTPException(504, { message: "The request exceeded its deadline." })
   )
-  app.use("*", (context, next) => context.req.method === "GET" &&
-    /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(context.req.path)
+  app.use("*", (context, next) => (context.req.method === "GET" &&
+    /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(context.req.path)) ||
+    (context.req.method === "POST" && context.req.path === FOLDER_PICKER_ROUTE)
     ? next()
     : requestTimeout(context, next))
   app.use("*", securityMiddleware(config))
@@ -107,13 +119,37 @@ export function createDaemonApp(
     })
   )
 
+  app.get("/system/diagnostics", (context) =>
+    context.json({
+      ok: true,
+      data: {
+        instanceId,
+        nodeVersion: nodeVersion(),
+        architecture: architecture(),
+        activeManagedServices: processManager.activeCount(),
+        activeTerminalSessions: terminalManager.activeCount(),
+      },
+    })
+  )
+
   registerLogRoutes(app, processManager, config.requestTimeoutMs)
   registerTerminalRoutes(app, terminalManager)
   registerServiceRoutes(app, processManager)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app, terminalManager)
+  app.post(FOLDER_PICKER_ROUTE, async (context) => {
+    if (context.req.header("content-type")?.split(";", 1)[0] !== "application/json" ||
+      new URL(context.req.url).search) {
+      return context.json(errorBody("INVALID_REQUEST", "Folder picker input is invalid."), 400)
+    }
+    const input = folderPickerRequestSchema.safeParse(await context.req.json().catch(() => null))
+    if (!input.success) return context.json(errorBody("INVALID_REQUEST", "Folder picker input is invalid."), 400)
+    return context.json({ ok: true, data: await folderPicker.select(input.data, context.req.raw.signal) })
+  })
+  app.all(FOLDER_PICKER_ROUTE, (context) =>
+    context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405, { Allow: "POST" }))
 
-  for (const route of ["/health/live", "/health/ready", "/system/info"]) {
+  for (const route of ["/health/live", "/health/ready", "/system/info", "/system/diagnostics"]) {
     app.all(route, (context) =>
       context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405, {
         Allow: "GET",

@@ -5,6 +5,7 @@ import { AlertCircle, ClipboardPaste, Copy, Eraser } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { TerminalSession } from "@/lib/contracts/terminals"
 import { attachmentTicket } from "@/lib/terminals/browser-client"
+import { usePreferences } from "@/lib/preferences"
 
 function base64(bytes: Uint8Array) {
   let text = ""
@@ -29,6 +30,7 @@ export function TerminalSurface({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string>()
+  const { preferences: { terminalCursorBlink, terminalCursorStyle, terminalScrollback, terminalFontSize } } = usePreferences()
   const actions = useRef<{ copy(): void; paste(): void; clear(): void }>(
     undefined
   )
@@ -59,14 +61,15 @@ export function TerminalSurface({
       ([xterm, addon]) => {
         if (disposed || !container.current) return
         terminal = new xterm.Terminal({
-          cursorBlink: true,
+          cursorBlink: terminalCursorBlink,
+          cursorStyle: terminalCursorStyle,
           convertEol: false,
-          scrollback: 5_000,
+          scrollback: terminalScrollback,
           fontFamily:
             getComputedStyle(container.current)
               .getPropertyValue("--font-mono")
               .trim() || "Consolas, monospace",
-          fontSize: 14,
+          fontSize: terminalFontSize,
           theme: {
             background: "#0b0d10",
             foreground: "#e5e7eb",
@@ -285,7 +288,7 @@ export function TerminalSurface({
       for (const item of disposables) item.dispose()
       terminal?.dispose()
     }
-  }, [id, live, onExit])
+  }, [id, live, onExit, terminalCursorBlink, terminalCursorStyle, terminalScrollback, terminalFontSize])
   return (
     <>
       <div className="flex flex-wrap gap-1">

@@ -1,4 +1,5 @@
 import type { z } from "zod"
+import { folderPickerRequestSchema, folderPickerResponseSchema } from "../contracts/folder-picker.ts"
 
 import {
   directoryListingQuerySchema,
@@ -15,6 +16,7 @@ import {
 } from "../contracts/projects.ts"
 import { validateDaemonEnvironment, type Environment } from "../../daemon/src/config/environment.ts"
 import { DaemonClient, DaemonClientError, type DaemonFetch } from "./client.ts"
+import { parseBoundedJson } from "./request-body.ts"
 
 type Operation =
   | { kind: "project-list" }
@@ -25,14 +27,10 @@ type Operation =
   | { kind: "filesystem-roots" }
   | { kind: "filesystem-directories" }
   | { kind: "filesystem-validate" }
+  | { kind: "filesystem-select-folder" }
 
 function failure(code: string, message: string, status: number) {
   return Response.json({ ok: false, error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } })
-}
-
-async function jsonInput<T>(request: Request, schema: z.ZodType<T>) {
-  if (request.headers.get("content-type")?.split(";", 1)[0] !== "application/json") return null
-  try { return schema.safeParse(await request.json()) } catch { return null }
 }
 
 function validateRequest(request: Request, mutation: boolean): Response | undefined {
@@ -54,7 +52,14 @@ export async function handleProjectGateway(
   environment: Environment = process.env,
   fetchImplementation: DaemonFetch = fetch
 ): Promise<Response> {
-  const mutation = ["project-create", "project-update", "project-remove", "filesystem-validate"].includes(operation.kind)
+  const nativePicker = operation.kind === "filesystem-select-folder"
+  const mutation = nativePicker || ["project-create", "project-update", "project-remove", "filesystem-validate"].includes(operation.kind)
+  if (nativePicker) {
+    const host = `${environment.DEVSTATION_WEB_HOST ?? "127.0.0.1"}:${environment.DEVSTATION_WEB_PORT ?? "7700"}`
+    if (request.headers.get("host") !== host) return failure("INVALID_HOST", "The request Host is not allowed.", 400)
+    if (request.headers.get("origin") !== `http://${host}`) return failure("ORIGIN_NOT_ALLOWED", "The request origin is not allowed.", 403)
+    if (request.method !== "POST" || new URL(request.url).search) return failure("INVALID_REQUEST", "Folder picker request is invalid.", 400)
+  }
   const invalid = validateRequest(request, mutation)
   if (invalid) return invalid
 
@@ -65,11 +70,16 @@ export async function handleProjectGateway(
   try {
     let result: unknown
     let schema: z.ZodType
-    if (operation.kind === "project-list") {
+    if (nativePicker) {
+      const input = await parseBoundedJson(request, folderPickerRequestSchema)
+      if (!input?.success) return failure("INVALID_REQUEST", "Folder picker input is invalid.", 400)
+      result = await client.selectFolder(input.data, request.signal)
+      schema = folderPickerResponseSchema
+    } else if (operation.kind === "project-list") {
       if (new URL(request.url).search) return failure("INVALID_REQUEST", "Query parameters are not supported.", 400)
       result = await client.getProjects(); schema = projectListResponseSchema
     } else if (operation.kind === "project-create") {
-      const input = await jsonInput(request, projectCreateSchema)
+      const input = await parseBoundedJson(request, projectCreateSchema)
       if (!input?.success) return failure("INVALID_REQUEST", "Project input is invalid.", 400)
       result = await client.createProject(input.data); schema = projectResponseSchema
     } else if (operation.kind === "project-detail") {
@@ -78,7 +88,7 @@ export async function handleProjectGateway(
       result = await client.getProject(id.data); schema = projectResponseSchema
     } else if (operation.kind === "project-update") {
       const id = projectIdSchema.safeParse(operation.id)
-      const input = await jsonInput(request, projectUpdateSchema)
+      const input = await parseBoundedJson(request, projectUpdateSchema)
       if (!id.success || !input?.success) return failure("INVALID_REQUEST", "Project update is invalid.", 400)
       result = await client.updateProject(id.data, input.data); schema = projectResponseSchema
     } else if (operation.kind === "project-remove") {
@@ -93,7 +103,7 @@ export async function handleProjectGateway(
       if (!query.success || [...url.searchParams.keys()].some((key) => !["path", "limit"].includes(key))) return failure("INVALID_REQUEST", "Directory query is invalid.", 400)
       result = await client.getDirectories(query.data.path, query.data.limit); schema = directoryListingResponseSchema
     } else {
-      const input = await jsonInput(request, directoryValidationSchema)
+      const input = await parseBoundedJson(request, directoryValidationSchema)
       if (!input?.success) return failure("INVALID_REQUEST", "Directory path is invalid.", 400)
       result = await client.validateDirectory(input.data.path); schema = directoryValidationResponseSchema
     }

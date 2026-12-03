@@ -88,6 +88,10 @@ export class ProcessManager {
   private readonly forcedStopMs: number
   private shuttingDown = false
 
+  activeCount(): number {
+    return this.registry.values().filter((entry) => active(entry)).length
+  }
+
   constructor(dependencies: ProcessManagerDependencies = {}) {
     this.adapter = dependencies.adapter ?? new NodeProcessAdapter()
     this.projectProvider = dependencies.getProject ?? getProject

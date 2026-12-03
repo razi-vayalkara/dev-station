@@ -84,6 +84,7 @@ Service stdout and stderr are streamed from the daemon with service identity, ti
 - Global actions: Kill Port, terminal drawer toggle, and theme selection.
 - A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
 - Contextual project navigation remains within the project page rather than becoming a global sidebar.
+- Settings distinguish editable browser presentation preferences from read-only runtime diagnostics and environment-managed endpoint configuration. Presentation values apply without restart; daemon/web/database changes remain deployment configuration and require an appropriate runtime restart.
 
 ## Data requirements
 

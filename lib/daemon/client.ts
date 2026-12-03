@@ -1,9 +1,11 @@
 import type { z } from "zod"
+import { FOLDER_PICKER_LIFETIME_MS, FOLDER_PICKER_ROUTE, folderPickerResponseSchema, type FolderPickerRequest } from "../contracts/folder-picker.ts"
 
 import { errorEnvelopeSchema } from "../contracts/api.ts"
 import {
   livenessResponseSchema,
   readinessResponseSchema,
+  runtimeDiagnosticsResponseSchema,
   systemInfoResponseSchema,
 } from "../contracts/daemon.ts"
 import {
@@ -68,9 +70,10 @@ export class DaemonClient {
     schema: z.ZodType<T>,
     method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
     requestBody?: unknown,
-    requestSignal?: AbortSignal
+    requestSignal?: AbortSignal,
+    timeoutMs = this.config.requestTimeoutMs
   ): Promise<T> {
-    const timeout = AbortSignal.timeout(this.config.requestTimeoutMs)
+    const timeout = AbortSignal.timeout(timeoutMs)
     const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout
 
     let response: Response
@@ -135,6 +138,15 @@ export class DaemonClient {
 
   getSystemInfo() {
     return this.request("/system/info", systemInfoResponseSchema)
+  }
+
+  getRuntimeDiagnostics() {
+    return this.request("/system/diagnostics", runtimeDiagnosticsResponseSchema)
+  }
+
+  selectFolder(input: FolderPickerRequest, signal: AbortSignal) {
+    return this.request(FOLDER_PICKER_ROUTE, folderPickerResponseSchema, "POST", input, signal,
+      FOLDER_PICKER_LIFETIME_MS + this.config.requestTimeoutMs)
   }
 
   getProjects() {

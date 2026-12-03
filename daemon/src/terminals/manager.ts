@@ -61,6 +61,11 @@ export class TerminalManager extends EventEmitter {
       .map((runtime) => structuredClone(runtime.metadata))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
+  activeCount(): number {
+    return [...this.sessions.values()].filter((runtime) =>
+      this.reservesCapacity(runtime)
+    ).length
+  }
   get(id: string): TerminalSession {
     const runtime = this.required(id)
     return structuredClone(runtime.metadata)
