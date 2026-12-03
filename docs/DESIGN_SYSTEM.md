@@ -73,6 +73,8 @@ Shared product patterns include:
 - `ServiceCard` or compact service row for configuration and lifecycle controls.
 - `KillPortDialog` with ownership lookup, risk summary, and explicit confirmation.
 
+Multi-field project create and edit workflows use the shared shell-scoped management dialog and the same feature form. Project dialogs use a content-appropriate `sm:max-w-xl`, remain within `calc(100dvh - 2rem)`, and scroll internally when necessary. Outside-click dismissal is disabled; untouched forms close through Escape, Cancel, or the close button, while dirty forms require discard confirmation. Complex service configuration retains its wider existing dialog. Quick port edits, filters, lifecycle controls, and Settings preferences remain inline.
+
 Avoid abstracting a component before a real repeated pattern exists. Keep shadcn primitives in `components/ui/` and product compositions in domain or shared directories.
 
 ## Status language

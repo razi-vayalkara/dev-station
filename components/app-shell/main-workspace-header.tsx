@@ -42,13 +42,11 @@ export function MainWorkspaceHeader({
       ? "Ports"
       : activeModule === "settings"
         ? "Settings"
-        : pathname === "/projects/new"
-          ? "Add Project"
-          : projectId
-            ? (projectName ?? "Project")
-            : activeModule === "projects"
-              ? "Projects"
-              : "DevStation"
+        : projectId
+          ? (projectName ?? "Project")
+          : activeModule === "projects"
+            ? "Projects"
+            : "DevStation"
 
   return (
     <header

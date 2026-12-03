@@ -5,8 +5,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 
-const app = new URL(process.env.DEVSTATION_VERIFY_URL ?? "http://127.0.0.1:3000")
-const browserPath = process.env.DEVSTATION_BROWSER ?? "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+const app = new URL(
+  process.env.DEVSTATION_VERIFY_URL ?? "http://127.0.0.1:3000"
+)
+const browserPath =
+  process.env.DEVSTATION_BROWSER ??
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const profile = await mkdtemp(join(tmpdir(), "devstation-shell-edge-"))
 
 async function waitFor(check, label, timeout = 15_000) {
@@ -18,18 +22,23 @@ async function waitFor(check, label, timeout = 15_000) {
   throw new Error(`Timed out waiting for ${label}`)
 }
 
-const browser = spawn(browserPath, [
-  "--remote-debugging-port=0",
-  `--user-data-dir=${profile}`,
-  "--no-first-run",
-  "--no-default-browser-check",
-  "--disable-gpu",
-  "--disable-background-networking",
-  "--headless=new",
-  "about:blank",
-], { windowsHide: true, stdio: "ignore" })
+const browser = spawn(
+  browserPath,
+  [
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-gpu",
+    "--disable-background-networking",
+    "--headless=new",
+    "about:blank",
+  ],
+  { windowsHide: true, stdio: "ignore" }
+)
 browser.on("exit", (code, signal) => {
-  if (process.env.DEVSTATION_VERIFY_DEBUG) console.error("Edge exited", code, signal)
+  if (process.env.DEVSTATION_VERIFY_DEBUG)
+    console.error("Edge exited", code, signal)
 })
 
 let socket
@@ -65,37 +74,83 @@ async function evaluate(expression) {
 async function navigate(path) {
   await command("Page.navigate", { url: new URL(path, app).href })
   await waitFor(
-    () => evaluate(`location.pathname === ${JSON.stringify(path)} && !!document.querySelector('[data-app-scroll-container]')`).catch(() => false),
-    path,
+    () =>
+      evaluate(
+        `location.pathname === ${JSON.stringify(path)} && !!document.querySelector('[data-app-scroll-container]')`
+      ).catch(() => false),
+    path
   )
 }
 
 async function activateButton(label) {
   const expression = `(() => {
-    const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)})
+    const button = [...document.querySelectorAll('button')].find((item) => item.getClientRects().length && (item.textContent.trim() === ${JSON.stringify(label)} || item.getAttribute('aria-label') === ${JSON.stringify(label)}))
     if (!button || button.disabled) return
+    button.scrollIntoView({ block: 'nearest' })
     const rect = button.getBoundingClientRect()
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    const x = rect.x + rect.width / 2
+    const y = rect.y + rect.height / 2
+    if (!button.contains(document.elementFromPoint(x, y))) return
+    return { x, y }
   })()`
   let point
+  let previous
   await waitFor(async () => {
     point = await evaluate(expression)
-    return !!point
+    const stable =
+      point &&
+      previous &&
+      Math.abs(point.x - previous.x) < 0.5 &&
+      Math.abs(point.y - previous.y) < 0.5
+    previous = point
+    return stable
   }, `${label} button`)
   await command("Input.dispatchMouseEvent", { type: "mouseMoved", ...point })
-  await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point })
-  await command("Input.dispatchMouseEvent", { type: "mouseReleased", button: "left", clickCount: 1, ...point })
+  await command("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  })
+}
+
+async function fillInput(selector, value) {
+  await waitFor(
+    () =>
+      evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`),
+    `${selector} input`
+  )
+  await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`)
+  await command("Input.insertText", { text: value })
 }
 
 async function closeOverlay() {
   for (const type of ["keyDown", "keyUp"]) {
-    await command("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 })
+    await command("Input.dispatchKeyEvent", {
+      type,
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    })
   }
-  await waitFor(() => evaluate("!document.querySelector('[role=dialog],[role=menu]')"), "overlay closure")
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog],[role=menu]')"),
+    "overlay closure"
+  )
 }
 
 async function verifyOverlay(label, role) {
-  await waitFor(() => evaluate(`!!document.querySelector('[role=${JSON.stringify(role)}]')`), `${label} overlay`)
+  await waitFor(
+    () =>
+      evaluate(`!!document.querySelector('[role=${JSON.stringify(role)}]')`),
+    `${label} overlay`
+  )
   const result = await evaluate(`(() => {
     const overlay = document.querySelector('[role=${JSON.stringify(role)}]')
     const rect = overlay.getBoundingClientRect()
@@ -110,19 +165,33 @@ async function verifyOverlay(label, role) {
       documentY: scrollY,
     }
   })()`)
-  assert.ok(result.left >= -1 && result.right <= result.viewportWidth + 1, `${label} exceeded viewport width`)
-  assert.ok(result.top >= -1 && result.bottom <= result.viewportHeight + 1, `${label} exceeded viewport height`)
+  assert.ok(
+    result.left >= -1 && result.right <= result.viewportWidth + 1,
+    `${label} exceeded viewport width`
+  )
+  assert.ok(
+    result.top >= -1 && result.bottom <= result.viewportHeight + 1,
+    `${label} exceeded viewport height`
+  )
   assert.equal(result.documentX, 0, `${label} moved document horizontally`)
   assert.equal(result.documentY, 0, `${label} moved document vertically`)
   await closeOverlay()
   return result
 }
 
-const routes = ["/projects", "/projects/new", "/projects/layout-verification", "/terminal", "/ports", "/settings"]
+const routes = [
+  "/projects",
+  "/projects/new",
+  "/projects/layout-verification",
+  "/terminal",
+  "/ports",
+  "/settings",
+]
 const viewports = [
   [320, 500],
   [375, 667],
   [768, 600],
+  [1023, 768],
   [1024, 768],
   [1440, 900],
   [1920, 1080],
@@ -134,30 +203,42 @@ try {
   let target
   await waitFor(async () => {
     try {
-      const activePort = await readFile(join(profile, "DevToolsActivePort"), "utf8")
+      const activePort = await readFile(
+        join(profile, "DevToolsActivePort"),
+        "utf8"
+      )
       const debugPort = activePort.split(/\r?\n/)[0]
-      const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((response) => response.json())
+      const targets = await fetch(
+        `http://127.0.0.1:${debugPort}/json/list`
+      ).then((response) => response.json())
       target = targets.find((item) => item.type === "page")
       return !!target
     } catch {
       return false
     }
   }, "Edge DevTools target")
-  if (process.env.DEVSTATION_VERIFY_DEBUG) console.error("DevTools target", target.id, target.url)
+  if (process.env.DEVSTATION_VERIFY_DEBUG)
+    console.error("DevTools target", target.id, target.url)
 
   socket = new WebSocket(target.webSocketDebuggerUrl)
-  await waitFor(() => socket.readyState === WebSocket.OPEN, "DevTools connection")
+  await waitFor(
+    () => socket.readyState === WebSocket.OPEN,
+    "DevTools connection"
+  )
   socket.onmessage = ({ data }) => {
-    if (process.env.DEVSTATION_VERIFY_DEBUG) console.error("DevTools message", typeof data, String(data).slice(0, 120))
+    if (process.env.DEVSTATION_VERIFY_DEBUG)
+      console.error("DevTools message", typeof data, String(data).slice(0, 120))
     const message = JSON.parse(data)
     if (message.id && pending.has(message.id)) {
       pending.get(message.id)(message)
       pending.delete(message.id)
     }
   }
-  socket.onerror = (event) => console.error("DevTools socket error", event.message ?? "unknown error")
+  socket.onerror = (event) =>
+    console.error("DevTools socket error", event.message ?? "unknown error")
   socket.onclose = (event) => {
-    if (process.env.DEVSTATION_VERIFY_DEBUG) console.error("DevTools socket closed", event.code, event.reason)
+    if (process.env.DEVSTATION_VERIFY_DEBUG)
+      console.error("DevTools socket closed", event.code, event.reason)
   }
   await command("Runtime.enable")
   await command("Page.enable")
@@ -165,7 +246,12 @@ try {
   assert.equal((await fetch(new URL("/terminal", app))).status, 404)
 
   for (const [width, height] of viewports) {
-    await command("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
+    await command("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
     for (const route of routes) {
       await navigate(route)
       const before = await evaluate(`(() => {
@@ -190,17 +276,54 @@ try {
           footer: box(footer),
         }
       })()`)
-      assert.equal(before.documentX, 0, `${route} document x scroll at ${width}x${height}`)
-      assert.equal(before.documentY, 0, `${route} document y scroll at ${width}x${height}`)
-      assert.equal(before.documentWidth, before.viewportWidth, `${route} document width at ${width}x${height}`)
-      assert.equal(before.documentHeight, before.viewportHeight, `${route} document height at ${width}x${height}`)
-      assert.ok(before.mainScrollWidth <= before.mainClientWidth, `${route} clipped horizontal content at ${width}x${height}`)
-      const lockedDocument = await evaluate("window.scrollTo(100, 100); ({ x: scrollX, y: scrollY })")
-      assert.deepEqual(lockedDocument, { x: 0, y: 0 }, `${route} document accepted programmatic scroll at ${width}x${height}`)
-      assert.ok(Math.abs(before.header.top) < 1, `${route} header is not viewport-aligned`)
-      assert.ok(Math.abs(before.header.bottom - before.main.top) < 1, `${route} gap or overlap below header`)
-      assert.ok(Math.abs(before.main.bottom - before.footer.top) < 1, `${route} gap or overlap above footer`)
-      assert.ok(Math.abs(before.footer.bottom - height) < 1, `${route} footer is not viewport-aligned`)
+      assert.equal(
+        before.documentX,
+        0,
+        `${route} document x scroll at ${width}x${height}`
+      )
+      assert.equal(
+        before.documentY,
+        0,
+        `${route} document y scroll at ${width}x${height}`
+      )
+      assert.equal(
+        before.documentWidth,
+        before.viewportWidth,
+        `${route} document width at ${width}x${height}`
+      )
+      assert.equal(
+        before.documentHeight,
+        before.viewportHeight,
+        `${route} document height at ${width}x${height}`
+      )
+      assert.ok(
+        before.mainScrollWidth <= before.mainClientWidth,
+        `${route} clipped horizontal content at ${width}x${height}`
+      )
+      const lockedDocument = await evaluate(
+        "window.scrollTo(100, 100); ({ x: scrollX, y: scrollY })"
+      )
+      assert.deepEqual(
+        lockedDocument,
+        { x: 0, y: 0 },
+        `${route} document accepted programmatic scroll at ${width}x${height}`
+      )
+      assert.ok(
+        Math.abs(before.header.top) < 1,
+        `${route} header is not viewport-aligned`
+      )
+      assert.ok(
+        Math.abs(before.header.bottom - before.main.top) < 1,
+        `${route} gap or overlap below header`
+      )
+      assert.ok(
+        Math.abs(before.main.bottom - before.footer.top) < 1,
+        `${route} gap or overlap above footer`
+      )
+      assert.ok(
+        Math.abs(before.footer.bottom - height) < 1,
+        `${route} footer is not viewport-aligned`
+      )
 
       const naturalBottom = await evaluate(`(() => {
         const main = document.querySelector('[data-app-scroll-container]')
@@ -210,7 +333,10 @@ try {
         main.scrollTop = 0
         return { maximum, reached }
       })()`)
-      assert.ok(Math.abs(naturalBottom.reached - naturalBottom.maximum) < 1, `${route} natural scroll end is unreachable`)
+      assert.ok(
+        Math.abs(naturalBottom.reached - naturalBottom.maximum) < 1,
+        `${route} natural scroll end is unreachable`
+      )
 
       const after = await evaluate(`(() => {
         const main = document.querySelector('[data-app-scroll-container]')
@@ -225,36 +351,192 @@ try {
         const box = (element) => { const rect = element.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom } }
         return { documentX: scrollX, documentY: scrollY, mainScrollTop: main.scrollTop, header: box(header), footer: box(footer) }
       })()`)
-      assert.ok(after.mainScrollTop > 0, `${route} main did not become the scroll owner`)
-      assert.equal(after.documentX, 0, `${route} document x moved while main scrolled`)
-      assert.equal(after.documentY, 0, `${route} document y moved while main scrolled`)
-      assert.deepEqual(after.header, before.header, `${route} header moved while main scrolled`)
-      assert.deepEqual(after.footer, before.footer, `${route} footer moved while main scrolled`)
-      await evaluate(`document.querySelector('[data-shell-verification-spacer]')?.remove(); document.querySelector('[data-app-scroll-container]').scrollTop = 0`)
-      measurements.push({ route, width, height, documentWidth: before.documentWidth, documentHeight: before.documentHeight, naturalMainScrollable: naturalBottom.maximum > 0, naturalScrollEnd: naturalBottom.reached, mainTop: before.main.top, mainBottom: before.main.bottom, syntheticScrollTop: after.mainScrollTop })
+      assert.ok(
+        after.mainScrollTop > 0,
+        `${route} main did not become the scroll owner`
+      )
+      assert.equal(
+        after.documentX,
+        0,
+        `${route} document x moved while main scrolled`
+      )
+      assert.equal(
+        after.documentY,
+        0,
+        `${route} document y moved while main scrolled`
+      )
+      assert.deepEqual(
+        after.header,
+        before.header,
+        `${route} header moved while main scrolled`
+      )
+      assert.deepEqual(
+        after.footer,
+        before.footer,
+        `${route} footer moved while main scrolled`
+      )
+      await evaluate(
+        `document.querySelector('[data-shell-verification-spacer]')?.remove(); document.querySelector('[data-app-scroll-container]').scrollTop = 0`
+      )
+      measurements.push({
+        route,
+        width,
+        height,
+        documentWidth: before.documentWidth,
+        documentHeight: before.documentHeight,
+        naturalMainScrollable: naturalBottom.maximum > 0,
+        naturalScrollEnd: naturalBottom.reached,
+        mainTop: before.main.top,
+        mainBottom: before.main.bottom,
+        syntheticScrollTop: after.mainScrollTop,
+      })
     }
   }
 
-  await command("Emulation.setDeviceMetricsOverride", { width: 320, height: 500, deviceScaleFactor: 1, mobile: false })
+  await command("Emulation.setDeviceMetricsOverride", {
+    width: 320,
+    height: 500,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await navigate("/projects")
+  await waitFor(
+    () =>
+      evaluate(
+        `(() => { const button=[...document.querySelectorAll('main button')].find(el=>el.textContent.trim()==='Add Project'&&el.getClientRects().length);return !!button&&Object.keys(button).some(key=>key.startsWith('__reactProps$')&&typeof button[key].onClick==='function') })()`
+      ),
+    "hydrated overview Add Project action"
+  )
+  await activateButton("Add Project")
+  overlays.push({
+    label: "create project dialog",
+    ...(await verifyOverlay("create project dialog", "dialog")),
+  })
+  assert.equal(await evaluate("location.pathname"), "/projects")
+  await activateButton("Add Project")
+  await fillInput("#project-name", "Unsaved modal fixture")
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelector('[data-project-management-dialog]')?.dataset.projectDialogDirty === 'true'"
+      ),
+    "dirty project form state"
+  )
+  for (const type of ["keyDown", "keyUp"]) {
+    await command("Input.dispatchKeyEvent", {
+      type,
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    })
+  }
+  await waitFor(
+    () => evaluate("!!document.querySelector('[role=alertdialog]')"),
+    "dirty-form discard confirmation"
+  )
+  await activateButton("Keep editing")
+  await activateButton("Cancel")
+  await waitFor(
+    () => evaluate("!!document.querySelector('[role=alertdialog]')"),
+    "cancel discard confirmation"
+  )
+  await activateButton("Discard changes")
+  await waitFor(
+    () =>
+      evaluate("!document.querySelector('[role=dialog],[role=alertdialog]')"),
+    "discard closure"
+  )
+
   await navigate("/projects/new")
+  await waitFor(
+    () =>
+      evaluate("!!document.querySelector('[data-project-management-dialog]')"),
+    "legacy create dialog"
+  )
+  assert.ok(
+    await evaluate(
+      "document.querySelector('main')?.innerText.includes('Manage local development projects')"
+    )
+  )
   await activateButton("Browse")
-  overlays.push({ label: "directory picker", ...(await verifyOverlay("directory picker", "dialog")) })
+  await waitFor(
+    () =>
+      evaluate(
+        "!!document.querySelector('[role=dialog]:has([aria-label=\"Absolute directory path\"])')"
+      ),
+    "nested directory picker"
+  )
+  const pickerBounds = await evaluate(
+    `(() => { const rect = document.querySelector('[role=dialog]:has([aria-label="Absolute directory path"])').getBoundingClientRect(); return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, viewportWidth: innerWidth, viewportHeight: innerHeight, documentX: scrollX, documentY: scrollY } })()`
+  )
+  assert.ok(
+    pickerBounds.left >= -1 &&
+      pickerBounds.right <= pickerBounds.viewportWidth + 1
+  )
+  assert.ok(
+    pickerBounds.top >= -1 &&
+      pickerBounds.bottom <= pickerBounds.viewportHeight + 1
+  )
+  overlays.push({ label: "directory picker", ...pickerBounds })
+  for (const type of ["keyDown", "keyUp"]) {
+    await command("Input.dispatchKeyEvent", {
+      type,
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    })
+  }
+  await waitFor(
+    () =>
+      evaluate(
+        "!document.querySelector('[role=dialog]:has([aria-label=\"Absolute directory path\"])') && !!document.querySelector('[data-project-management-dialog]')"
+      ),
+    "nested picker closure"
+  )
+  await activateButton("Cancel")
+  await waitFor(
+    () =>
+      evaluate(
+        "location.pathname === '/projects' && !document.querySelector('[data-project-management-dialog]')"
+      ),
+    "legacy route dismissal"
+  )
   await activateButton("Change theme")
-  overlays.push({ label: "theme menu", ...(await verifyOverlay("theme menu", "menu")) })
+  overlays.push({
+    label: "theme menu",
+    ...(await verifyOverlay("theme menu", "menu")),
+  })
   await activateButton("Kill Port")
-  overlays.push({ label: "kill port dialog", ...(await verifyOverlay("kill port dialog", "dialog")) })
+  overlays.push({
+    label: "kill port dialog",
+    ...(await verifyOverlay("kill port dialog", "dialog")),
+  })
   await activateButton("Open terminal workspace")
   const terminalPanel = await evaluate(`(() => {
     const panel = document.querySelector('[data-terminal-panel]').getBoundingClientRect()
     return { left: panel.left, right: panel.right, top: panel.top, bottom: panel.bottom,
       viewportWidth: innerWidth, viewportHeight: innerHeight, documentX: scrollX, documentY: scrollY }
   })()`)
-  assert.ok(terminalPanel.left >= -1 && terminalPanel.right <= terminalPanel.viewportWidth + 1)
-  assert.ok(terminalPanel.top >= -1 && terminalPanel.bottom <= terminalPanel.viewportHeight + 1)
+  assert.ok(
+    terminalPanel.left >= -1 &&
+      terminalPanel.right <= terminalPanel.viewportWidth + 1
+  )
+  assert.ok(
+    terminalPanel.top >= -1 &&
+      terminalPanel.bottom <= terminalPanel.viewportHeight + 1
+  )
   assert.deepEqual([terminalPanel.documentX, terminalPanel.documentY], [0, 0])
   overlays.push({ label: "integrated terminal workspace", ...terminalPanel })
 
-  console.log(JSON.stringify({ browser: "Microsoft Edge", url: app.href, measurements, overlays }, null, 2))
+  const summary = {
+    browser: "Microsoft Edge",
+    url: app.href,
+    responsiveMeasurements: measurements.length,
+    verifiedViewports: viewports,
+    verifiedRoutes: routes,
+    overlays: overlays.map(({ label }) => label),
+  }
+  console.log(JSON.stringify(summary, null, 2))
 } finally {
   socket?.close()
   browser.kill()

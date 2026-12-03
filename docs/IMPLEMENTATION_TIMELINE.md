@@ -22,6 +22,7 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | PR-14       | `refactor/remove-standalone-terminal` | `feat/status-bar-terminal-access`     | Remove the redundant `/terminal` page and obsolete route-specific presentation logic                                           | PR-13                |
 | PR-15       | `fix/tooltip-interaction-behavior`    | `refactor/remove-standalone-terminal` | Make tooltip hover, activation, focus restoration, and keyboard behavior consistent application-wide                           | PR-14                |
 | PR-16       | `feat/dual-sidebar-workspace`         | `fix/tooltip-interaction-behavior`    | Replace horizontal navigation with a primary rail, fixed 256 px Projects sidebar, unified dark base, and main workspace header | PR-15                |
+| PR-17       | `feat/modal-management-workflows`     | `feat/dual-sidebar-workspace`         | Shared modal project creation/editing, direct entry points, and `/projects/new` compatibility                                  | PR-16                |
 
 PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
 

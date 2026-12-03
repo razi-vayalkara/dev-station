@@ -55,11 +55,11 @@ The `/` route is the default projects page. It shows registered projects, direct
 
 ### Project registration
 
-The user invokes a local directory picker, reviews the canonical path and proposed project name, and confirms registration. Browser sandboxing cannot provide an unrestricted native filesystem path by itself, so directory selection must be brokered by the trusted local daemon or a future desktop host. Registration validates accessibility and duplicate canonical paths. No startup command is executed during registration.
+The user opens the shared Create Project dialog from the Projects overview, empty state, or contextual navigation, invokes a local directory picker, reviews the canonical path and proposed project name, and confirms registration without leaving the current workspace. Browser sandboxing cannot provide an unrestricted native filesystem path by itself, so directory selection is brokered by the trusted local daemon. Registration validates accessibility and duplicate canonical paths. No startup command is executed during registration. Direct `/projects/new` links show the Projects overview with this same dialog open.
 
 ### Project management
 
-Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
+Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the overview or contextual sidebar without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
 
 ### Service configuration and control
 
