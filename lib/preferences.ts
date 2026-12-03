@@ -16,6 +16,7 @@ const preferencesSchema = z.object({
   terminalPanelOpen: z.boolean().catch(false),
   terminalSessionListWidth: z.number().int().min(160).max(420).catch(220),
   terminalSessionListVisible: z.boolean().catch(true),
+  serviceLogListWidth: z.number().int().min(160).max(420).catch(220),
 })
 
 export type Preferences = z.infer<typeof preferencesSchema>
@@ -31,6 +32,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   terminalPanelOpen: false,
   terminalSessionListWidth: 220,
   terminalSessionListVisible: true,
+  serviceLogListWidth: 220,
 })
 
 export function parsePreferences(value: unknown): Preferences {

@@ -1,12 +1,6 @@
 "use client"
 
-import {
-  FolderOpen,
-  Network,
-  Settings,
-  SquareTerminal,
-  Terminal,
-} from "lucide-react"
+import { FolderOpen, Network, Settings, Terminal } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
@@ -20,11 +14,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { TerminalPanelToggle } from "@/components/terminals/project-terminal-drawer"
 
 const destinations = [
   { href: "/projects", label: "Projects", icon: FolderOpen },
-  { href: "/terminal", label: "Terminal", icon: SquareTerminal },
   { href: "/ports", label: "Ports", icon: Network },
 ]
 
@@ -72,7 +64,6 @@ export function GlobalNavbar() {
         <div className="col-start-2 row-start-1 ml-auto flex items-center gap-1.5">
           <TooltipProvider delayDuration={350}>
             <KillPortDialog />
-            <TerminalPanelToggle />
             <ThemeSelector />
             <Tooltip>
               <TooltipTrigger asChild>

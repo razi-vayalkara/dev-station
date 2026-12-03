@@ -63,14 +63,17 @@ test("terminal panel preferences ignore legacy height and preserve list settings
   assert.equal("terminalPanelHeight" in upgraded, false)
   assert.equal(upgraded.terminalSessionListWidth, 220)
   assert.equal(upgraded.terminalSessionListVisible, true)
+  assert.equal(upgraded.serviceLogListWidth, 220)
 
   const bounded = parsePreferences({
     ...DEFAULT_PREFERENCES,
     terminalPanelOpen: true,
     terminalSessionListWidth: 300,
     terminalSessionListVisible: false,
+    serviceLogListWidth: 300,
   })
   assert.equal(bounded.terminalPanelOpen, true)
   assert.equal(bounded.terminalSessionListWidth, 300)
   assert.equal(bounded.terminalSessionListVisible, false)
+  assert.equal(bounded.serviceLogListWidth, 300)
 })
