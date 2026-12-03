@@ -1,0 +1,125 @@
+# DevStation Product Specification
+
+## Product summary
+
+DevStation is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
+
+The default landing page is the projects listing. A first-time user can select a local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
+
+## Goals
+
+- Make local multi-service projects easy to discover, start, stop, restart, and troubleshoot.
+- Put project state, service state, ports, logs, and terminals in one compact interface.
+- Keep destructive operations explicit and show their scope before execution.
+- Remain responsive when an individual service, terminal, daemon connection, or database operation fails.
+- Secure privileged local capabilities even though the product listens only on the local machine.
+- Treat Windows and PowerShell behavior as first-class product constraints.
+
+## Non-goals for the initial product
+
+- Remote project hosting, deployment, or collaboration.
+- Container orchestration or replacement of Docker/Kubernetes.
+- A general-purpose IDE or source editor.
+- Cross-machine terminal access.
+- Automatic discovery and execution of untrusted repository commands without confirmation.
+
+## Core concepts
+
+### Project
+
+A project is a registered local directory with user-managed metadata and one or more services. Registration stores the canonical directory path; it does not copy or upload project files. The product should detect missing or inaccessible directories and offer repair or removal without silently deleting configuration.
+
+### Service
+
+A service is a runnable process configuration belonging to a project. Built-in roles are `frontend` and `backend`; users may add any number of `custom` services. A service has at least a name, role, working directory relative to the project, startup command, optional port, environment configuration references, and lifecycle state.
+
+Service controls include start, stop, and restart. Commands and ports are editable while stopped. If edits are allowed while running, the UI must clearly state that they take effect on the next restart.
+
+### Process
+
+The independent Node.js daemon owns spawned process lifecycles. The web application displays daemon-reported state and sends explicit commands; it must not infer that a process is healthy merely because a request succeeded. Process states should distinguish at least stopped, starting, running, stopping, failed, and unknown/disconnected.
+
+### Port
+
+Ports may be configured for services or discovered from the machine. Before a service starts, DevStation checks whether its configured port is occupied and returns actionable conflict details. Port ownership can be incomplete because of permissions, short-lived processes, or operating-system limitations; unknown ownership must be represented honestly.
+
+### Terminal session
+
+A terminal session is an interactive PowerShell process with an independent working directory, dimensions, lifecycle, and scrollback stream. Users can create multiple global terminals and project-specific terminals. Project terminals begin in their project directory by default.
+
+## Primary experiences
+
+### Projects listing
+
+The `/` route is the default projects page. It shows registered projects, directory availability, service summary, active process count, and relevant status. It provides search/filtering when scale requires it and a prominent registration action. Empty, loading, error, and daemon-disconnected states are designed states rather than incidental messages.
+
+### Project registration
+
+The user invokes a local directory picker, reviews the canonical path and proposed project name, and confirms registration. Browser sandboxing cannot provide an unrestricted native filesystem path by itself, so directory selection must be brokered by the trusted local daemon or a future desktop host. Registration validates accessibility and duplicate canonical paths. No startup command is executed during registration.
+
+### Project management
+
+Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
+
+### Service configuration and control
+
+Users can add frontend, backend, and custom services; edit names, commands, working directories, and ports; and start, stop, or restart services. Starting performs validation and a port-conflict preflight. Control feedback is optimistic only where reconciliation with daemon events is reliable; otherwise the UI shows a pending state until the daemon acknowledges a lifecycle transition.
+
+### Port management
+
+The `/ports` route lists listening ports visible to DevStation, owning process details when available, and associations to registered services. The global navbar exposes a Kill Port action that opens a confirmation dialog. The dialog requires a port, resolves current ownership, explains impact, and obtains explicit confirmation before termination. The product must re-check ownership immediately before killing to reduce time-of-check/time-of-use risk.
+
+### Terminal workspace
+
+The global terminal is a resizable drawer available from application routes. It supports multiple named sessions, creation/closure, session switching, resize events, connection recovery, and explicit exit state. Project pages can create project-specific terminal sessions. PowerShell input/output is streamed over an authenticated WebSocket; terminal rendering and keyboard behavior must support common PowerShell workflows and accessibility fallbacks.
+
+### Real-time logs
+
+Service stdout and stderr are streamed from the daemon with service identity, timestamp/sequence metadata, and stream type. Logs support pause/follow, clear-view (without erasing source history unless explicitly defined), bounded client buffering, and disconnected/reconnecting states. Backpressure and retention limits prevent unbounded memory use.
+
+## Global application structure
+
+- Horizontal global navigation; no permanent sidebar.
+- Global destinations: Projects and Ports.
+- Global actions: Kill Port, terminal drawer toggle, and theme selection.
+- A compact global status bar reports daemon connectivity and relevant aggregate runtime status.
+- Contextual project navigation remains within the project page rather than becoming a global sidebar.
+
+## Data requirements
+
+PostgreSQL is the durable store and Prisma is the application data layer. Expected entities include Project, Service, service environment/configuration records, and product preferences. Runtime process handles, terminal streams, and ephemeral connection state belong to the daemon/in-memory runtime, not relational records. Stable daemon runtime identifiers must not contain pull request numbers.
+
+Schema design must define normalization of Windows paths, uniqueness behavior under case-insensitive filesystems, command storage, ordering of services, timestamps, and deletion semantics before migrations are created.
+
+## Security and trust boundaries
+
+- Bind HTTP and WebSocket listeners to loopback by default; never expose them on all interfaces implicitly.
+- Authenticate every privileged HTTP and WebSocket operation with a high-entropy local secret or equivalent session handshake.
+- Validate `Host` and `Origin`, use an explicit origin allowlist, and protect state-changing HTTP requests against cross-site request forgery.
+- Do not place reusable secrets in query strings or logs. Redact environment secrets and sensitive command content.
+- Validate all request payloads and authorize operations by capability, even on localhost.
+- Canonicalize and validate paths before filesystem or process operations; reject path traversal outside an explicitly selected project where scope requires it.
+- Model command execution and process termination as privileged actions with confirmations and audit-friendly structured events.
+- Re-check PID/port identity at execution time. Prefer terminating the intended process tree rather than an unrelated reused PID.
+- Bound WebSocket message sizes, terminal scrollback, log buffers, and reconnect rates.
+
+## Quality attributes
+
+- **Accessibility:** keyboard-operable controls, visible focus, semantic status announcements, labeled icon buttons, dialogs with focus management, and no color-only status meaning.
+- **Responsiveness:** compact desktop layouts that adapt to narrower windows; critical actions remain available without a permanent sidebar.
+- **Reliability:** idempotent lifecycle commands where possible, event sequence reconciliation, reconnect behavior, and stale-state indicators.
+- **Performance:** bounded streams, paginated or virtualized large collections, and isolated rerenders for live output.
+- **Observability:** structured daemon logs and correlation identifiers for control operations, without leaking secrets.
+
+## Success criteria
+
+A user can register a local Windows project, configure multiple services, detect and resolve port conflicts, manage processes, inspect real-time logs, and use multiple interactive PowerShell terminals. The interface clearly communicates when the daemon is unavailable, and no privileged local operation is exposed to an unauthenticated non-local caller.
+
+## Open product decisions
+
+- Distribution model: browser plus background service, packaged desktop host, or both.
+- Whether service environment values are stored directly, referenced from files, or delegated to the spawned shell.
+- Log persistence and retention versus session-only streaming.
+- Whether project registration offers optional manifest detection, and which files are trusted.
+- Exact semantics and permission escalation UX for killing processes not owned by the current user.
+- Supported Windows and PowerShell versions, with a later portability boundary for other operating systems.

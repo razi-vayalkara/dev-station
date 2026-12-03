@@ -1,0 +1,107 @@
+# DevStation Development Workflow
+
+## Repository baseline
+
+The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.
+
+## Stacked pull requests
+
+Every implementation phase uses a dedicated descriptive branch. The first branch is created from the latest `main`; every later branch is created from its immediate dependency branch. Each pull request targets its immediate dependency branch, not `main`, until it becomes the bottom of the stack.
+
+Example:
+
+```text
+main
+└── feat/frontend-foundation
+    └── feat/persistence-foundation
+        └── feat/daemon-foundation
+```
+
+For that stack:
+
+- `feat/frontend-foundation` targets `main`.
+- `feat/persistence-foundation` targets `feat/frontend-foundation`.
+- `feat/daemon-foundation` targets `feat/persistence-foundation`.
+
+Use pull request numbers only in planning documents and pull request metadata. Never put a PR number in a branch name or any runtime identifier. Branch names describe behavior, for example `feat/port-management` or `fix/terminal-resize`.
+
+Never merge pull requests automatically. Never push implementation changes directly to `main`. A maintainer explicitly reviews and merges each pull request in dependency order.
+
+## Starting a phase
+
+1. Confirm the repository root with `git rev-parse --show-toplevel`.
+2. Inspect `git status --short --branch` and report unexpected changes before switching branches.
+3. Fetch the relevant remote branch and verify the intended dependency is current.
+4. Switch to the immediate dependency branch.
+5. Create the descriptive phase branch from that exact commit.
+6. Confirm ancestry and the intended pull-request base before implementation.
+
+Do not discard, overwrite, stash, or absorb another contributor's work without explicit agreement.
+
+## Implementation discipline
+
+- Keep changes within the documented phase boundary.
+- Preserve the existing shadcn configuration, generated tokens, and typography unless a requirement justifies a reviewed change.
+- Prefer server components and introduce client boundaries only for actual interactivity or browser APIs.
+- Use Lucide React exclusively for interface icons.
+- Do not report placeholder data as live daemon, process, port, or database state.
+- Record consequential architectural decisions in documentation alongside code.
+- Review generated code and dependency changes rather than accepting them blindly.
+
+## Dependency changes
+
+Before installing a package, document the capability gap, compare it with installed dependencies and platform APIs, check maintenance and licensing, and identify client/server bundle impact. Use npm and keep the manifest and lockfile in the same reviewed change. Do not add speculative dependencies for future phases.
+
+## Staging and verification
+
+Never use `git add .`. Stage only explicitly reviewed files by path, for example:
+
+```powershell
+git add -- app/layout.tsx components/app-shell/app-shell.tsx
+```
+
+Before any commit, run all of the following and inspect their output:
+
+```powershell
+git status
+git diff --cached --stat
+git diff --cached --check
+```
+
+Also review the full staged patch with `git diff --cached`. If unrelated or generated files appear, unstage them by explicit path and investigate before proceeding.
+
+## Required quality checks
+
+Run checks appropriate to the phase. Frontend changes require at minimum:
+
+```powershell
+npm run typecheck
+npm run lint
+npm run build
+```
+
+Add focused tests as test infrastructure and behavior are introduced. Daemon and persistence phases require their own unit, contract, and integration checks. Windows-specific behavior must be verified on supported Windows environments rather than inferred from portable unit tests.
+
+Document any check that cannot run, including the exact blocker. A passing build does not replace interaction, accessibility, security, or failure-state review.
+
+## Pull request preparation
+
+A pull request description should state:
+
+- the immediate dependency/base branch;
+- scope and explicit non-goals;
+- key implementation decisions;
+- screenshots or recordings for visible UI changes in relevant themes/viewports;
+- verification commands and results;
+- migrations, security implications, risks, and unresolved follow-ups;
+- impact on descendant branches in the stack.
+
+When an ancestor changes, rebase or otherwise update descendants deliberately, verify the resulting diff against the new base, and rerun relevant checks. Do not change a stacked pull request to target `main` merely to simplify the graph.
+
+## Merge policy
+
+- No automatic merges.
+- No direct implementation pushes to `main`.
+- Merge in dependency order after explicit review.
+- After an ancestor merges, update the next pull request base/branch carefully so its diff contains only its own phase.
+- Delete branches only after their work is merged and no descendant still depends on them.

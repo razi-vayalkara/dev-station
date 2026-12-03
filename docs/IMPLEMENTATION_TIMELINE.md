@@ -1,0 +1,69 @@
+# DevStation Implementation Timeline
+
+## Delivery model
+
+Work is delivered as a stack of small pull requests. Sequence describes dependencies, not calendar promises. Each branch is created from the branch immediately above it in the stack, and each pull request targets that immediate dependency.
+
+| Planning PR | Branch | Target | Scope | Depends on |
+| --- | --- | --- | --- | --- |
+| PR-01 | `feat/frontend-foundation` | `main` | Providers, application shell, navigation/status, initial routes, shared states, Kill Port dialog foundation | Initial shadcn setup |
+| PR-02 | `feat/persistence-foundation` | `feat/frontend-foundation` | PostgreSQL/Prisma setup, initial Project and Service schema, migrations, repository/service boundaries | PR-01 |
+| PR-03 | `feat/daemon-foundation` | `feat/persistence-foundation` | Independent Node.js daemon, authenticated loopback HTTP/WebSocket protocol, health and connection lifecycle | PR-02 |
+| PR-04 | `feat/project-registration` | `feat/daemon-foundation` | Directory selection bridge, project registration/listing, missing-path handling | PR-03 |
+| PR-05 | `feat/service-configuration` | `feat/project-registration` | Frontend/backend/custom service CRUD, commands, working directories, editable ports | PR-04 |
+| PR-06 | `feat/service-process-controls` | `feat/service-configuration` | Start/stop/restart, process-tree ownership, lifecycle reconciliation | PR-05 |
+| PR-07 | `feat/port-management` | `feat/service-process-controls` | Conflict preflight, ports page, ownership lookup, Kill Port execution and safety checks | PR-06 |
+| PR-08 | `feat/realtime-service-logs` | `feat/port-management` | Structured stdout/stderr streaming, buffering, reconnect and log controls | PR-07 |
+| PR-09 | `feat/powershell-terminals` | `feat/realtime-service-logs` | Multiple PTY sessions, project terminals, resizable global drawer, WebSocket terminal protocol | PR-08 |
+| PR-10 | `feat/runtime-hardening` | `feat/powershell-terminals` | Security hardening, recovery, Windows integration coverage, performance/accessibility polish | PR-09 |
+
+PR numbers are planning and pull-request metadata only. They must never appear in branch names, package names, database identifiers, protocol identifiers, runtime process names, log correlation prefixes, or other runtime identifiers.
+
+## Phase gates
+
+### Frontend foundation gate
+
+The shell and routes render in all themes, daemon absence is an intentional state, shared status components are accessible, and TypeScript, lint, and production build checks pass. No process, port, persistence, or terminal behavior is faked as operational.
+
+### Persistence gate
+
+The schema captures project and service configuration with defined Windows path uniqueness and deletion semantics. Migrations are reproducible and data access is isolated from presentation code.
+
+### Daemon gate
+
+The daemon starts independently, binds only to loopback by default, authenticates HTTP and WebSocket clients, negotiates a protocol version, reports health, and shuts down predictably. Packaging/key distribution decisions must be resolved before this phase is considered complete.
+
+### Project and service gate
+
+Users can register an accessible directory without executing repository code, manage frontend/backend/custom service definitions, and understand missing paths or invalid commands. Stored commands are not interpolated unsafely.
+
+### Runtime control gate
+
+Lifecycle events reconcile UI state with real process state. Stop/restart behavior covers descendant processes on Windows. Port conflict information is actionable and a kill operation revalidates identity immediately before execution.
+
+### Streaming gate
+
+Logs and terminals survive normal reconnects without unbounded buffering. Multiple terminal sessions remain isolated. Resize, Ctrl+C, exit, session closure, and project working directories work in supported PowerShell versions.
+
+### Hardening/release gate
+
+Threat-model findings are addressed, privileged operations are capability checked, secrets are redacted, failure recovery is tested, accessibility issues are resolved, and supported Windows environments pass integration and end-to-end scenarios.
+
+## Cross-cutting work in every phase
+
+- Update product, architecture, and protocol documentation when decisions change.
+- Add tests proportional to the behavior and its risk.
+- Verify light, dark, and system theme behavior for UI changes.
+- Exercise daemon-disconnected and error paths, not only success paths.
+- Keep branch ancestry and pull-request targets correct as the stack evolves.
+- Rebase descendants deliberately when an ancestor changes; never merge the stack automatically.
+
+## Decisions required before later phases
+
+- Before PR-02: local PostgreSQL lifecycle/distribution and Windows path uniqueness policy.
+- Before PR-03: repository workspace layout, daemon packaging, endpoint discovery, and local authentication bootstrap.
+- Before PR-04: native directory-picker integration approach.
+- Before PR-06: Windows process-tree ownership/termination implementation.
+- Before PR-07: elevation UX and the definition of a safe kill target.
+- Before PR-08: log retention and backpressure limits.
+- Before PR-09: PowerShell/PTY library, browser terminal renderer, accessibility fallback, and session limits.
