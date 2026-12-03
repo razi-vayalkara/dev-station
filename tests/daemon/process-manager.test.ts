@@ -15,6 +15,7 @@ import { createChildEnvironment } from "../../daemon/src/process/environment.ts"
 import { ProcessControlError } from "../../daemon/src/process/errors.ts"
 import { resolveExecutable } from "../../daemon/src/process/executable.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
+import { PortManager } from "../../daemon/src/ports/manager.ts"
 import { BoundedOutput } from "../../daemon/src/process/output.ts"
 
 const projectId = "11111111-1111-4111-8111-111111111111"
@@ -117,11 +118,25 @@ test("a live descendant remains owned after root exit and across restart", async
     assert.equal((await processes.getRuntime(projectId, serviceId)).exitCode, 0)
     await assert.rejects(processes.start(projectId, serviceId), { code: "SERVICE_ALREADY_RUNNING" })
     await assert.rejects(processes.withConfigurationMutation(projectId, serviceId, async () => undefined), { code: "ACTIVE_SERVICE_CONFIGURATION_LOCKED" })
+    const ports = process.platform === "win32" ? new PortManager(processes) : undefined
+    const oldOwner = (await ports?.inspect(port))?.listeners.find((item) => item.process.pid === firstDescendant)
+    if (ports) {
+      assert.equal(oldOwner?.ownership.executionId, first.executionId)
+      assert.ok(oldOwner?.termination.confirmationId)
+    }
     const replacement = await processes.restart(projectId, serviceId)
     assert.notEqual(replacement.executionId, first.executionId)
     assert.ok(processGone(firstDescendant))
     const secondDescendant = await listenerPid(port)
     await eventually(async () => (await processes.getRuntime(projectId, serviceId)).pid === null)
+    if (ports) {
+      await assert.rejects(ports.terminate(oldOwner!.termination.confirmationId!), { code: "PROCESS_CHANGED" })
+      const current = (await ports.inspect(port)).listeners.find((item) => item.process.pid === secondDescendant)
+      assert.equal(current?.ownership.executionId, replacement.executionId)
+      assert.ok(current?.termination.confirmationId)
+      const stopped = await ports.terminate(current.termination.confirmationId)
+      assert.equal(stopped.processTerminated, true)
+    }
     assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")
     await assertListenerGone(port, secondDescendant)
     assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")

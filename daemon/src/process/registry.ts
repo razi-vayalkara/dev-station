@@ -6,6 +6,8 @@ import { BoundedOutput } from "./output.ts"
 export interface RuntimeEntry {
   serviceId: string
   projectId: string
+  projectName?: string
+  serviceName?: string
   status: ServiceRuntimeStatus
   executionId: string | null
   child: ManagedProcess | null

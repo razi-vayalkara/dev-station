@@ -102,6 +102,10 @@ internal static class JobSupervisor
     private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool IsProcessInJob(SafeFileHandle process, SafeFileHandle job, out bool member);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(SafeFileHandle process, out ulong creation, out ulong exit, out ulong kernel, out ulong user);
 
     private static void Check(bool success)
     {
@@ -147,16 +151,55 @@ internal static class JobSupervisor
         return thread;
     }
 
-    private static void WatchDaemon()
+    private static void Membership(SafeFileHandle job, string request, string pidText, string creationText)
+    {
+        uint pid;
+        ulong expectedCreation;
+        if (!Regex.IsMatch(request, "^[A-Za-z0-9-]{1,64}$") ||
+            !uint.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out pid) || pid == 0 ||
+            !ulong.TryParse(creationText, NumberStyles.None, CultureInfo.InvariantCulture, out expectedCreation))
+            return;
+        string result = "2";
+        using (var process = OpenProcess(0x101000, false, pid))
+        {
+            if (!process.IsInvalid)
+            {
+                bool member;
+                ulong creation, exit, kernel, user;
+                if (GetProcessTimes(process, out creation, out exit, out kernel, out user) &&
+                    (expectedCreation == 0 || creation == expectedCreation) &&
+                    IsProcessInJob(process, job, out member) && WaitForSingleObject(process, 0) == 258)
+                    result = member ? "1" : "0";
+            }
+        }
+        Send("M " + Convert.ToBase64String(Encoding.UTF8.GetBytes(request + "|" + result)));
+    }
+
+    private static void WatchDaemon(SafeFileHandle job)
     {
         var thread = new Thread(() =>
         {
             try
             {
                 var input = Console.OpenStandardInput();
-                int command;
-                while ((command = input.ReadByte()) != -1)
-                    if (command == 'S') stop = true;
+                var line = new StringBuilder();
+                int value;
+                while ((value = input.ReadByte()) != -1)
+                {
+                    if (value == '\n')
+                    {
+                        string command = line.ToString().TrimEnd('\r');
+                        line.Clear();
+                        if (command == "S") stop = true;
+                        else
+                        {
+                            string[] fields = command.Split(' ');
+                            if (fields.Length == 4 && fields[0] == "Q") Membership(job, fields[1], fields[2], fields[3]);
+                        }
+                    }
+                    else if (line.Length < 128) line.Append((char)value);
+                    else line.Clear();
+                }
             }
             catch (IOException) { }
             // The kernel closes this process's sole job handle, even if a relay is blocked.
@@ -247,7 +290,6 @@ internal static class JobSupervisor
         try
         {
             if (arguments.Length == 0) return 1;
-            WatchDaemon();
             using (var job = CreateJobObjectW(IntPtr.Zero, null))
             {
                 Check(!job.IsInvalid);
@@ -255,6 +297,7 @@ internal static class JobSupervisor
                 limits.Basic.Flags = KillOnJobClose;
                 Check(SetInformationJobObject(job, JobObjectExtendedLimitInformation,
                     ref limits, Marshal.SizeOf(typeof(ExtendedLimits))));
+                WatchDaemon(job);
                 var security = new Security { Size = Marshal.SizeOf(typeof(Security)), Inherit = 1 };
                 using (var input = CreateFileW("NUL", 0x80000000, 3, ref security, 3, 0, IntPtr.Zero))
                 {

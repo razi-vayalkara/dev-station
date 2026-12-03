@@ -13,6 +13,11 @@ const portSchema = z.coerce
   .int("DAEMON_PORT must be an integer.")
   .min(1, "DAEMON_PORT must be between 1 and 65535.")
   .max(65_535, "DAEMON_PORT must be between 1 and 65535.")
+const webPortSchema = z.coerce
+  .number()
+  .int("DEVSTATION_WEB_PORT must be an integer.")
+  .min(1, "DEVSTATION_WEB_PORT must be between 1 and 65535.")
+  .max(65_535, "DEVSTATION_WEB_PORT must be between 1 and 65535.")
 
 const tokenSchema = z
   .string({ error: "DAEMON_AUTH_TOKEN is required." })
@@ -28,6 +33,7 @@ export interface DaemonConfig {
   expectedHost: string
   requestTimeoutMs: number
   databaseTimeoutMs: number
+  webPort?: number
 }
 
 export class DaemonConfigurationError extends Error {
@@ -75,11 +81,13 @@ export function validateDaemonEnvironment(
       host: loopbackHostSchema.default(DEFAULT_DAEMON_HOST),
       port: portSchema.default(DEFAULT_DAEMON_PORT),
       authToken: tokenSchema,
+      webPort: webPortSchema.default(7700),
     })
     .safeParse({
       host: environment.DAEMON_HOST || undefined,
       port: environment.DAEMON_PORT || undefined,
       authToken: environment.DAEMON_AUTH_TOKEN,
+      webPort: environment.DEVSTATION_WEB_PORT || undefined,
     })
 
   if (!parsed.success) {

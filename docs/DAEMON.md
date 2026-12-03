@@ -1,6 +1,6 @@
 # Daemon development
 
-DevStation's daemon is an independent Node.js process. It owns no UI lifecycle and does not stop merely because Next.js stops. It provides authenticated health, readiness, project registration management, bounded read-only local directory browsing, and managed service lifecycle control. It does not expose file contents, filesystem mutation, arbitrary commands, global process/port termination, streaming logs, or terminals.
+DevStation's independent Node.js daemon provides authenticated health, readiness, project registration, bounded directory browsing, managed service lifecycle control, and local listener inspection and termination.
 
 ## Local configuration
 
@@ -11,6 +11,7 @@ DAEMON_HOST="127.0.0.1"
 DAEMON_PORT="7701"
 DAEMON_URL="http://127.0.0.1:7701"
 DAEMON_AUTH_TOKEN="<generated secret>"
+DEVSTATION_WEB_PORT="7700"
 ```
 
 Generate a 32-byte base64url token locally:
@@ -81,6 +82,9 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `POST /projects/:projectId/services/:serviceId/restart` | Confirm stop, reload configuration, launch a new generation | Refuses replacement after unverified termination |
 | `POST /projects/:projectId/start` | Start all configured services with per-service results | Partial failures are preserved |
 | `POST /projects/:projectId/stop` | Stop all owned project services with per-service results | Uses individual service locks |
+| `GET /ports` | Bounded TCP/UDP endpoint inventory | Truncation is explicit |
+| `GET /ports/inspect/:port` | All visible endpoints for a port and eligible confirmation IDs | Accepts integers from 1 to 65535 |
+| `POST /ports/terminate` | Verified stop with a separate endpoint observation | Accepts only a single-use confirmation ID |
 
 The browser never calls these endpoints. It calls the fixed same-origin `GET /api/daemon/status` gateway, which can report Not configured, Connected, Degraded, or Disconnected. Connecting is the browser's initial in-flight state.
 
@@ -103,6 +107,14 @@ An unexpected supervisor exit causes `UNKNOWN` when job emptiness was unverified
 Use x64 Windows 10/11 or Windows Server 2016+ with the .NET Framework 4.x runtime. The repository's build compiles `daemon/windows/JobSupervisor.cs` using the Windows .NET Framework x64 `csc.exe`. `npm.cmd run daemon:build:supervisor` builds just the supervisor. Development, production daemon builds, and the daemon test command invoke this build. Deploy `dist/daemon/windows/DevStation.JobSupervisor.exe` with the compiled daemon, retaining that relative location. The runtime does not compile or download a helper. If the executable is missing, service launch fails with a build instruction in runtime diagnostics. The implementation uses first-party Windows APIs and has no third-party native dependencies or separate license payload. ARM64, 32-bit host distributions, and application control policies that prohibit the locally built executable have not been verified.
 
 Configuration updates, quick-port changes, and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded memory; only sanitized lifecycle diagnostics reach HTTP responses. Persistent logs and streaming remain later work.
+
+## Windows listener inspection and termination
+
+The existing `daemon:build:supervisor` command builds both x64 helpers with .NET Framework 4.x `csc.exe`. Ship `dist/daemon/windows/DevStation.PortManager.exe` alongside the Job supervisor. Inspection uses IP Helper owner-PID tables. TCP reports LISTEN rows and UDP reports bound endpoints. Both support IPv4 and IPv6, including scoped IPv6 addresses. Handle access failures produce unresolved or protected rows. Ordinary inspection requires no elevation.
+
+Configure `DEVSTATION_WEB_PORT` for both runtimes to the actual Next.js listening port whenever it differs from 7700. The port gateway rejects requests when the loopback Host uses a different port. Owners of the configured application and daemon ports are protected across their listeners. The daemon PID, PostgreSQL and supervisor images, session-zero processes, and known Windows infrastructure have additional protection. Windows critical-process status and the user's SID, session, integrity level, and elevation must be verifiable and compatible for termination.
+
+The browser uses `GET /api/ports`, `GET /api/ports/:port`, and `POST /api/ports/terminate`. The last request requires the existing CSRF proof and a JSON confirmation ID. Confirmations expire after 30 seconds. The selected PID and creation time are checked again alongside the specific endpoint. Managed execution identity is rechecked under the lifecycle lock. External termination is forced and affects the one verified process. Inspect again after a timeout or stale result. Endpoint release describes one observation and another owner may bind immediately.
 
 ## Windows filesystem policy
 

@@ -25,6 +25,8 @@ let tokenSeen = false
 let daemon
 let next
 let browser
+let externalPortFixture
+let udpPortFixture
 let projectId
 let serviceId
 const registrations = new Map()
@@ -142,7 +144,7 @@ const control = (label, scope = "main") => `([...document.querySelectorAll(${lit
 async function click(expression, label) {
   let point
   await waitFor(async () => {
-    point = await evaluate(`(()=>{const el=${expression};if(!el||el.disabled)return;el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`)
+    point = await evaluate(`(()=>{const el=${expression};if(!el||el.disabled)return;el.scrollIntoView({block:'center'});const r=el.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;if(el.contains(document.elementFromPoint(x,y)))return {x,y}})()`)
     return point
   }, label)
   await command("Input.dispatchMouseEvent", { type: "mousePressed", button: "left", clickCount: 1, ...point })
@@ -195,7 +197,7 @@ try {
   await writeFile(join(projectRoot, "preserved.txt"), "unchanged")
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
-  environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token }
+  environment = { ...process.env, DATABASE_URL: databaseUrl.href, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: upstream.port, DAEMON_URL: upstream.origin, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: app.port }
   daemon = start(process.execPath, ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" })
   next = start(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", app.port], { ...environment, NODE_ENV: "production" })
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "compiled runtimes", 20_000)
@@ -273,6 +275,115 @@ try {
   next = start(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", app.port], { ...environment, NODE_ENV: "production" })
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "restarted Next frontend", 20_000)
   await navigate(`/projects/${projectId}`); await see("2 running")
+  await navigate("/ports")
+  await see("Unique ports")
+  await see("Root exit fixture")
+  const searchInput = "document.querySelector('input[aria-label=\"Search listeners\"]')"
+  async function searchPorts(value) {
+    await evaluate(`(()=>{const input=${searchInput};input.focus();input.select()})()`)
+    await command("Input.insertText", { text: value })
+  }
+  for (const value of [String(secondPort), String(secondPid), "node.exe", "Root exit fixture"]) {
+    await searchPorts(value)
+    await see("Root exit fixture")
+  }
+  await searchPorts("nonexistent-port-owner-fixture")
+  await see("No listeners match")
+  await evaluate(`${searchInput}.select()`)
+  await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 })
+  await press("Managed")
+  await see("Root exit fixture")
+  await press("All ownership")
+  await press("UDP")
+  await waitFor(() => evaluate("!document.querySelector('main')?.innerText.includes('Root exit fixture')"), "TCP row hidden by UDP filter")
+  await press("All protocols")
+  await press("Refresh")
+  for (const theme of ["Light", "Dark", "System"]) {
+    await click(control("Change theme", "header"), "theme selector")
+    const item = `([...document.querySelectorAll('[role=menuitemradio]')].find(item=>item.textContent.trim()===${literal(theme)}))`
+    await waitFor(() => evaluate(`Boolean(${item})`), `${theme} theme option`)
+    await evaluate(`${item}.focus()`)
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 })
+    await waitFor(() => evaluate(`localStorage.getItem('theme')===${literal(theme.toLowerCase())}`), theme)
+    await waitFor(() => evaluate("!document.querySelector('[role=menuitemradio]')"), "theme menu closed")
+  }
+  for (const width of [320, 768, 1440]) {
+    await command("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false })
+    assert.ok(await evaluate("document.documentElement.scrollWidth<=innerWidth"), `Ports overflow at ${width}px`)
+  }
+  const protectedInspection = await api(`/api/ports/${app.port}`)
+  assert.ok(protectedInspection.body.data.listeners.some((row) => row.ownership.kind === "PROTECTED" && !row.termination.confirmationId))
+  const protectedDaemon = await api(`/api/ports/${upstream.port}`)
+  assert.ok(protectedDaemon.body.data.listeners.some((row) => row.process.pid === daemon.pid && row.ownership.kind === "PROTECTED" && !row.termination.confirmationId))
+  const portDialog = "[role=dialog]"
+  const confirmDialog = "[role=alertdialog]"
+  async function inspectInBrowser(port) {
+    await click(control("Kill Port", "header"), "global Kill Port")
+    await waitFor(() => evaluate(`Boolean(document.querySelector('${portDialog} input[inputmode=numeric]'))`), "port input")
+    await evaluate(`document.querySelector('${portDialog} input[inputmode=numeric]').focus()`)
+    await command("Input.insertText", { text: String(port) })
+    await click(control("Inspect port", portDialog), "Inspect port")
+  }
+  async function verifyPortResult() {
+    try {
+      await waitFor(() => evaluate(`document.querySelector('${portDialog}')?.innerText.includes('Verified result')`), "port termination result")
+    } catch (error) {
+      console.error("Port dialog status:", await evaluate("document.querySelector('[role=dialog] [role=alert]')?.innerText ?? 'no error displayed'"))
+      throw error
+    }
+  }
+  await inspectInBrowser(app.port)
+  await waitFor(() => evaluate(`document.querySelector('${portDialog}')?.innerText.includes('PROTECTED')`), "protected frontend in dialog")
+  assert.ok(await evaluate(`Boolean(${control("Terminate process…", portDialog)}?.disabled)`))
+  for (let index = 0; index < 5; index++) {
+    await command("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 })
+    await command("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 })
+    assert.ok(await evaluate(`Boolean(document.activeElement.closest('${portDialog}'))`))
+  }
+  await click(control("Close", portDialog), "close protected inspection")
+  await waitFor(() => evaluate("document.activeElement?.textContent.trim()==='Kill Port'"), "navbar focus restoration")
+  await inspectInBrowser(await freePort())
+  await waitFor(() => evaluate(`document.querySelector('${portDialog}')?.innerText.includes('No current listeners')`), "empty specific-port inspection")
+  await evaluate(`(()=>{const input=document.querySelector('${portDialog} input[inputmode=numeric]');input.focus();input.select()})()`)
+  await command("Input.insertText", { text: "65536" })
+  assert.ok(await evaluate(`Boolean(${control("Inspect port", portDialog)}?.disabled)`))
+  await click(control("Close", portDialog), "close invalid port")
+  await inspectInBrowser(secondPort)
+  await waitFor(() => evaluate(`document.querySelector('${portDialog}')?.innerText.includes('PID ${secondPid}')`), "managed descendant inspection")
+  await click(control("Stop service…", portDialog), "managed confirmation")
+  await click(control("Cancel", confirmDialog), "cancel managed confirmation")
+  await waitFor(() => evaluate(`!document.querySelector('${confirmDialog}')`), "confirmation closed")
+  assert.equal(processGone(secondPid), false)
+  await click(control("Stop service…", portDialog), "reopen managed confirmation")
+  await click(control("Stop service", confirmDialog), "stop owned Job")
+  await verifyPortResult()
+  await assertReleased(secondPort, secondPid)
+  assert.equal((await daemonRuntime(secondId)).status, "STOPPED")
+  await click(control("Close", portDialog), "close managed dialog")
+  const externalPort = await freePort()
+  externalPortFixture = start(process.execPath, ["-e", listenSource, String(externalPort)], { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH })
+  assert.equal(await listenerPid(externalPort), externalPortFixture.pid)
+  const udpSource = "const d=require('node:dgram'),p=Number(process.argv[1]);d.createSocket('udp4').bind(p,'127.0.0.1');d.createSocket('udp6').bind(0,'::1')"
+  udpPortFixture = start(process.execPath, ["-e", udpSource, String(externalPort)], { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH })
+  await waitFor(async () => (await api("/api/ports")).body.data?.listeners.filter((row) => row.protocol === "UDP" && row.process.pid === udpPortFixture.pid).length === 2, "IPv4 and IPv6 UDP fixtures")
+  await press("Refresh")
+  await searchPorts(String(udpPortFixture.pid))
+  await see("UDP · IPv6")
+  await inspectInBrowser(externalPort)
+  await waitFor(() => evaluate(`document.querySelector('${portDialog}')?.innerText.includes('Select an owning process')`), "two owners on one port")
+  assert.ok(await evaluate(`document.querySelector('${portDialog}')?.innerText.includes('UDP IPv4')`))
+  assert.ok(await evaluate(`Boolean(${control("Terminate process…", portDialog)}?.disabled)`))
+  await click(`([...document.querySelectorAll('${portDialog} label')].find(item=>item.innerText.includes('PID ${externalPortFixture.pid}')))`, "select TCP fixture")
+  await click(control("Terminate process…", portDialog), "external confirmation")
+  await click(control("Terminate process", confirmDialog), "terminate external fixture")
+  await verifyPortResult()
+  await assertReleased(externalPort, externalPortFixture.pid)
+  assert.equal(processGone(udpPortFixture.pid), false)
+  assert.ok((await api(`/api/ports/${externalPort}`)).body.data.listeners.some((row) => row.process.pid === udpPortFixture.pid && row.protocol === "UDP"))
+  await stop(udpPortFixture)
+  await click(control("Close", portDialog), "close external dialog")
+  await navigate(`/projects/${projectId}`); await see("1 running")
   await press("Stop All"); await see("0 running")
   await waitFor(() => processGone(beforeNextRestart.pid), "Stop All service PID to exit")
   await assertReleased(port, bulkPid)
@@ -292,12 +403,22 @@ try {
   await see("Daemon unavailable")
   await waitFor(() => processGone(crashRoot) && processGone(otherPid), "all known root PIDs after forced daemon death")
   await Promise.all(fixturePorts.map((port, index) => assertReleased(port, crashListeners[index])))
+  await navigate("/ports")
+  await see("Daemon disconnected")
+  daemon = start(process.execPath, ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" })
+  await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected", "reconnected compiled daemon")
+  await press("Retry")
+  await see("Unique ports")
+  assert.equal(browserErrors.length, 0)
+  assert.equal(tokenSeen, false)
   console.log("runtime_ui_start_stop_restart=true; three_service_partial_bulk=true; unrelated_project_preserved=true")
   console.log("refresh_browser_reopen_next_restart=true; active_edit_remove_port_locked=true; responsive=true; daemon_token_exposed=false")
   console.log("forced_daemon_death_cleaned_root_and_descendant_pids=true; fixture_listeners_released=true")
+  console.log("ports_dashboard=true; managed_descendant_and_external_confirmation=true; cancel_preserves_fixture=true; protected_frontend=true")
+  console.log("ports_search_filters_refresh=true; themes=true; focus_restored=true; ports_same_page_recovery=true")
 } finally {
   socket?.close()
-  await stop(browser); await stop(next); await stop(daemon)
+  await stop(udpPortFixture); await stop(externalPortFixture); await stop(browser); await stop(next); await stop(daemon)
   for (const project of registrations.keys()) {
     await database.query('DELETE FROM "Project" WHERE id = $1', [project])
   }

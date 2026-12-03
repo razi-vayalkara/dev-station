@@ -1,0 +1,112 @@
+import { z } from "zod"
+
+import { successEnvelopeSchema } from "./api.ts"
+import { projectIdSchema } from "./projects.ts"
+import { serviceIdSchema } from "./services.ts"
+
+export const networkProtocolSchema = z.enum(["TCP", "UDP"])
+export const addressFamilySchema = z.enum(["IPV4", "IPV6"])
+export const listenerOwnershipKindSchema = z.enum([
+  "MANAGED",
+  "EXTERNAL",
+  "PROTECTED",
+  "UNKNOWN",
+])
+export const portNumberSchema = z.number().int().min(1).max(65_535)
+
+export const processIdentitySummarySchema = z.object({
+  pid: z.number().int().nonnegative(),
+  name: z.string().min(1).max(260).nullable(),
+  executablePath: z.string().min(1).max(32_767).nullable(),
+  creationTime: z.string().regex(/^\d+$/).nullable(),
+  sessionId: z.number().int().nonnegative().nullable(),
+})
+
+export const listenerOwnershipSchema = z.object({
+  kind: listenerOwnershipKindSchema,
+  projectId: projectIdSchema.optional(),
+  projectName: z.string().min(1).max(120).optional(),
+  serviceId: serviceIdSchema.optional(),
+  serviceName: z.string().min(1).max(120).optional(),
+  executionId: z.string().uuid().optional(),
+})
+
+export const terminationEligibilitySchema = z.object({
+  eligible: z.boolean(),
+  reasonCode: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
+  reason: z.string().min(1).max(512),
+  confirmationId: z.string().uuid().nullable(),
+  expiresAt: z.iso.datetime().nullable(),
+})
+
+export const localListenerSchema = z.object({
+  id: z.string().min(1).max(512),
+  protocol: networkProtocolSchema,
+  addressFamily: addressFamilySchema,
+  localAddress: z.string().min(1).max(128),
+  scopeId: z.number().int().nonnegative().nullable(),
+  localPort: portNumberSchema,
+  process: processIdentitySummarySchema,
+  ownership: listenerOwnershipSchema,
+  termination: terminationEligibilitySchema,
+  inspectedAt: z.iso.datetime(),
+})
+
+export const portInventoryDataSchema = z.object({
+  listeners: z.array(localListenerSchema).max(4_096),
+  inspectedAt: z.iso.datetime(),
+  truncated: z.boolean(),
+  warnings: z.array(z.string().min(1).max(512)).max(16),
+  summary: z.object({
+    listeners: z.number().int().nonnegative(),
+    uniquePorts: z.number().int().nonnegative(),
+    uniqueProcesses: z.number().int().nonnegative(),
+    tcp: z.number().int().nonnegative(),
+    udp: z.number().int().nonnegative(),
+  }),
+})
+
+export const portInspectionDataSchema = portInventoryDataSchema.extend({
+  port: portNumberSchema,
+})
+
+export const terminationConfirmationSchema = z
+  .object({
+    confirmationId: z.string().uuid(),
+  })
+  .strict()
+
+export const portTerminationResultSchema = z.object({
+  confirmationId: z.string().uuid(),
+  ownership: listenerOwnershipKindSchema,
+  processTerminated: z.boolean(),
+  listenerReleased: z.boolean(),
+  replacementDetected: z.boolean(),
+  verifiedAt: z.iso.datetime(),
+  message: z.string().min(1).max(512),
+  runtime: z
+    .object({ projectId: projectIdSchema, serviceId: serviceIdSchema })
+    .optional(),
+})
+
+export const portInventoryResponseSchema = successEnvelopeSchema(
+  portInventoryDataSchema
+)
+export const portInspectionResponseSchema = successEnvelopeSchema(
+  portInspectionDataSchema
+)
+export const portTerminationResponseSchema = successEnvelopeSchema(
+  portTerminationResultSchema
+)
+
+export type NetworkProtocol = z.infer<typeof networkProtocolSchema>
+export type AddressFamily = z.infer<typeof addressFamilySchema>
+export type ListenerOwnershipKind = z.infer<typeof listenerOwnershipKindSchema>
+export type ProcessIdentitySummary = z.infer<
+  typeof processIdentitySummarySchema
+>
+export type ListenerOwnership = z.infer<typeof listenerOwnershipSchema>
+export type LocalListener = z.infer<typeof localListenerSchema>
+export type PortInventoryData = z.infer<typeof portInventoryDataSchema>
+export type PortInspectionData = z.infer<typeof portInspectionDataSchema>
+export type PortTerminationResult = z.infer<typeof portTerminationResultSchema>
