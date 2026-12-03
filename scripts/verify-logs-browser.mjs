@@ -38,6 +38,7 @@ const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
+if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${token}`)
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
@@ -3774,6 +3775,20 @@ try {
       "Blank registration reopened the native picker and cancellation released admission."
     )
   } else if (tcpOnly) {
+    const liveness = await fetch(new URL("/health/live", upstream), {
+      signal: AbortSignal.timeout(5_000),
+    })
+    assert.equal(liveness.status, 401, "Unauthenticated daemon liveness")
+    const readiness = await fetch(new URL("/health/ready", upstream), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5_000),
+    })
+    assert.equal(readiness.status, 200, "Authenticated daemon readiness")
+    assert.equal((await readiness.json()).data.database.status, "available")
+    console.log(
+      "Daemon requires authentication and reports database readiness."
+    )
+
     await verifyTcp({
       app,
       upstream,

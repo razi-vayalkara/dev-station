@@ -2,7 +2,7 @@
 
 ## Delivery model
 
-Work is delivered as a stack of small pull requests. Sequence describes dependencies, not calendar promises. Each branch is created from the branch immediately above it in the stack, and each pull request targets that immediate dependency.
+Sequence describes dependencies, not calendar promises. PR-01 through PR-28 were developed as a stack. The distribution phases start from the integrated `main` branch and are tracked in the [Windows distribution plan](WINDOWS_DISTRIBUTION_PLAN.md).
 
 | Planning PR | Branch                                | Target                                | Scope                                                                                                                          | Depends on           |
 | ----------- | ------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
@@ -34,7 +34,7 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | PR-26       | `feat/smart-service-configuration`    | `feat/development-ports-workspace`    | Smart Service Configuration                                                                                                    | PR-25                |
 | PR-27       | `feat/service-pre-command-execution`  | `feat/smart-service-configuration`    | Service Pre-Command Execution Pipeline                                                                                         | PR-26                |
 | PR-28       | `fix/terminal-session-delete-action`  | `feat/service-pre-command-execution`  | [Terminal Session Delete Action](prs/PR-28-terminal-session-delete-action.md)                                                  | PR-27                |
-| PR-29       | Planned                               | `fix/terminal-session-delete-action`  | Integrated Discovered Command Execution                                                                                        | PR-28                |
+| PR-29       | `ci/github-workflows`                 | `main`                                | [GitHub Actions CI Foundation](prs/PR-29-github-workflows.md)                                                                   | PR-28                |
 
 PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
 
@@ -74,7 +74,7 @@ Threat-model findings are addressed, privileged operations are capability checke
 
 PR-19 refines the dual-sidebar workspace presentation: project details, Ports, and Settings fill the padded main column, while the Services listing uses flat rows and separators. Home and dialog width policies remain intentional. This is a frontend presentation change with no daemon, schema, dependency, or transport work.
 
-The PR-19 follow-up makes service rows compact and introduces a full-width service details route using existing queries and actions. PR-20 adds persistent Development and Testing service environments, encrypted values, modal editing, and actual process injection. PR-21 adds [read-only service stack, manifest and command discovery](prs/PR-21-service-stack-discovery.md). PR-22 refines the project workspace and Environment Variables editor. PR-23 centers Home in the available workspace and refines breadcrumbs and contextual project actions. PR-24 moves the existing service actions into Overview as labeled ghost buttons. Integrated Discovered Command Execution inside native PowerShell is planned for PR-29.
+The PR-19 follow-up makes service rows compact and introduces a full-width service details route using existing queries and actions. PR-20 adds persistent Development and Testing service environments, encrypted values, modal editing, and actual process injection. PR-21 adds [read-only service stack, manifest and command discovery](prs/PR-21-service-stack-discovery.md). PR-22 refines the project workspace and Environment Variables editor. PR-23 centers Home in the available workspace and refines breadcrumbs and contextual project actions. PR-24 moves the existing service actions into Overview as labeled ghost buttons. Integrated Discovered Command Execution inside native PowerShell follows the distribution and update phases.
 
 - Update product, architecture, and protocol documentation when decisions change.
 - Add tests proportional to the behavior and its risk.
