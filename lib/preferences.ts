@@ -5,6 +5,50 @@ import { z } from "zod"
 
 const STORAGE_KEY = "devstation.preferences.v1"
 
+export const MAX_RECENT_PROJECTS = 20
+export type RecentProject = { id: string; openedAt: number }
+const recentProjectSchema = z
+  .object({
+    id: z.uuid(),
+    openedAt: z.number().int().nonnegative().finite(),
+  })
+  .strict()
+
+export function normalizeRecentProjects(value: unknown): RecentProject[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  return value
+    .flatMap((entry) => {
+      const parsed = recentProjectSchema.safeParse(entry)
+      return parsed.success ? [parsed.data] : []
+    })
+    .sort((a, b) => b.openedAt - a.openedAt)
+    .filter((entry) => {
+      if (seen.has(entry.id)) return false
+      seen.add(entry.id)
+      return true
+    })
+    .slice(0, MAX_RECENT_PROJECTS)
+}
+
+export function recordRecentProject(
+  history: RecentProject[],
+  id: string,
+  openedAt: number
+): RecentProject[] {
+  return normalizeRecentProjects([
+    { id, openedAt },
+    ...history.filter((item) => item.id !== id),
+  ])
+}
+
+export function reconcileRecentProjects(
+  history: RecentProject[],
+  ids: ReadonlySet<string>
+): RecentProject[] {
+  return history.filter((item) => ids.has(item.id))
+}
+
 const preferencesSchema = z.object({
   terminalFontSize: z.number().int().min(11).max(20),
   terminalCursorStyle: z.enum(["block", "underline", "bar"]),
@@ -18,6 +62,7 @@ const preferencesSchema = z.object({
   terminalSessionListVisible: z.boolean().catch(true),
   serviceLogListWidth: z.number().int().min(160).max(420).catch(220),
   projectSidebarCollapsed: z.boolean().catch(false),
+  recentProjects: z.unknown().optional().transform(normalizeRecentProjects),
 })
 
 export type Preferences = z.infer<typeof preferencesSchema>
@@ -35,6 +80,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   terminalSessionListVisible: true,
   serviceLogListWidth: 220,
   projectSidebarCollapsed: false,
+  recentProjects: [],
 })
 
 export function parsePreferences(value: unknown): Preferences {

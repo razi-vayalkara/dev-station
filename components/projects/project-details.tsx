@@ -3,7 +3,12 @@
 import { useQuery } from "@tanstack/react-query"
 import { Copy, FolderOpen, Pencil, Trash2 } from "lucide-react"
 import Link from "next/link"
-import { useEffect } from "react"
+import { useEffect, useRef } from "react"
+import {
+  recordRecentProject,
+  setPreference,
+  usePreferences,
+} from "@/lib/preferences"
 import { EmptyState } from "@/components/shared/empty-state"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,6 +29,8 @@ export function ProjectDetailsView({
   initiallyEditing?: boolean
 }) {
   const { openEditProject } = useProjectManagementDialogs()
+  const { preferences, ready } = usePreferences()
+  const recordedProjectId = useRef<string | null>(null)
   useEffect(() => {
     if (initiallyEditing) openEditProject(projectId)
   }, [initiallyEditing, openEditProject, projectId])
@@ -35,6 +42,26 @@ export function ProjectDetailsView({
         error instanceof ProjectApiError && error.code === "PROJECT_NOT_FOUND"
       ) && count < 1,
   })
+  useEffect(() => {
+    if (
+      !ready ||
+      !query.isSuccess ||
+      query.data.id !== projectId ||
+      recordedProjectId.current === projectId
+    )
+      return
+    recordedProjectId.current = projectId
+    setPreference(
+      "recentProjects",
+      recordRecentProject(preferences.recentProjects, projectId, Date.now())
+    )
+  }, [
+    ready,
+    projectId,
+    query.isSuccess,
+    query.data,
+    preferences.recentProjects,
+  ])
   if (query.isLoading)
     return <div className="h-64 animate-pulse rounded-xl bg-muted" />
   if (query.isError || !query.data)
@@ -50,7 +77,7 @@ export function ProjectDetailsView({
         description="The project could not be loaded. Its registration has not been changed."
         actions={
           <Button asChild variant="outline">
-            <Link href="/projects">Back to Projects</Link>
+            <Link href="/projects">Back to Home</Link>
           </Button>
         }
       />

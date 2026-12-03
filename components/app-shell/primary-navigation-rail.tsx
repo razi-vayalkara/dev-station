@@ -1,6 +1,6 @@
 "use client"
 
-import { FolderOpen, Network, Settings, Terminal } from "lucide-react"
+import { House, Network, Settings } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
@@ -17,9 +17,9 @@ import { cn } from "@/lib/utils"
 const destinations = [
   {
     href: "/projects",
-    label: "Projects",
+    label: "Home",
     module: "projects",
-    icon: FolderOpen,
+    icon: House,
   },
   { href: "/ports", label: "Ports", module: "ports", icon: Network },
 ] as const
@@ -71,21 +71,6 @@ export function PrimaryNavigationRail() {
       data-primary-navigation-rail
       className="flex w-14 shrink-0 flex-col items-center border-r bg-sidebar py-2 text-sidebar-foreground"
     >
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Link
-            href="/projects"
-            aria-label="DevStation Projects"
-            className="mb-3 grid size-10 place-items-center rounded-md text-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
-          >
-            <Terminal aria-hidden="true" className="size-5" />
-          </Link>
-        </TooltipTrigger>
-        <TooltipContent side="right" sideOffset={7}>
-          DevStation
-        </TooltipContent>
-      </Tooltip>
-
       <nav aria-label="Primary navigation" className="grid gap-1">
         {destinations.map(({ href, label, module, icon: Icon }) => (
           <RailLink

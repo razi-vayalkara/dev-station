@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { DEFAULT_PREFERENCES, parsePreferences } from "../../lib/preferences.js"
+import {
+  DEFAULT_PREFERENCES,
+  normalizeRecentProjects,
+  parsePreferences,
+  recordRecentProject,
+  reconcileRecentProjects,
+} from "../../lib/preferences.js"
 
 test("accepts supported presentation preferences", () => {
   const preferences = parsePreferences({
@@ -43,6 +49,7 @@ test("folder picker settings round-trip and preserve existing presentation prefe
     assert.deepEqual(restored, {
       ...legacy,
       filePickerMode: mode === "native" ? "native" : "custom",
+      recentProjects: [],
     })
   }
 })
@@ -96,4 +103,39 @@ test("sidebar collapse defaults safely and obsolete widths are ignored", () => {
       DEFAULT_PREFERENCES
     )
   }
+})
+
+test("recent project history validates, deduplicates, orders, and bounds entries", () => {
+  const ids = Array.from(
+    { length: 25 },
+    (_, index) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`
+  )
+  const history = normalizeRecentProjects([
+    { id: ids[0], openedAt: 1 },
+    { id: ids[0], openedAt: 3 },
+    { id: "invalid", openedAt: 9 },
+    ...ids.slice(1).map((id, index) => ({ id, openedAt: index + 4 })),
+  ])
+  assert.equal(history.length, 20)
+  assert.equal(new Set(history.map((entry) => entry.id)).size, 20)
+  assert.equal(history[0].id, ids[24])
+  assert.deepEqual(normalizeRecentProjects("corrupt"), [])
+  assert.deepEqual(recordRecentProject(history, ids[0], 100)[0], {
+    id: ids[0],
+    openedAt: 100,
+  })
+  assert.equal(reconcileRecentProjects(history, new Set([ids[24]])).length, 1)
+  assert.deepEqual(
+    parsePreferences({ ...DEFAULT_PREFERENCES, recentProjects: "broken" })
+      .recentProjects,
+    []
+  )
+  assert.equal(
+    parsePreferences({
+      ...DEFAULT_PREFERENCES,
+      terminalFontSize: 16,
+      recentProjects: history,
+    }).terminalFontSize,
+    16
+  )
 })

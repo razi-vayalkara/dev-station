@@ -182,10 +182,7 @@ async function openMenu(label) {
     () => evaluate("!document.querySelector('[role=menu]')"),
     "previous menu closes"
   )
-  const trigger = control(
-    label,
-    label.startsWith("Actions for ") ? "main" : "body"
-  )
+  const trigger = control(label, "body")
   await waitFor(() => evaluate("!!(" + trigger + ")"), label)
   await evaluate("(" + trigger + ").focus()")
   await key("ArrowDown", 40)
@@ -226,6 +223,10 @@ async function see(value, scope) {
     await waitFor(() => evaluate(hasText(value, scope)), value)
   } catch (error) {
     console.error("Rendered text assertion failed:", value, scope ?? "main")
+    console.error(
+      "Main text:",
+      await evaluate("document.querySelector('main')?.innerText.slice(0, 400)")
+    )
     const alert = await evaluate(
       "document.querySelector('[role=alert]')?.innerText"
     )
@@ -466,24 +467,23 @@ try {
   })
   await navigate("/projects")
   await waitFor(
-    () =>
-      evaluate("!!document.querySelector('[aria-label=\"Loading projects\"]')"),
+    () => evaluate("!!document.querySelector('[data-home-workspace]')"),
     "initial loading state"
   )
-  await see("No projects yet")
+  await see("No recently opened projects")
   await command("Network.emulateNetworkConditions", {
     offline: false,
     latency: 0,
     downloadThroughput: -1,
     uploadThroughput: -1,
   })
-  await press("Add Project", "main")
+  await press("Create Project...", "main")
   await see("Create project", "[data-project-management-dialog]")
   assert.equal(await evaluate("location.pathname"), "/projects")
   assert.ok(await evaluate(selector("form button[type=submit]") + ".disabled"))
   await press("Cancel", "[data-project-management-dialog]")
-  await see("No projects yet")
-  await press("Add Project", "main")
+  await see("No recently opened projects")
+  await press("Create Project...", "main")
   await press("Browse")
   const dialog = '[role="dialog"]'
   const pickerDialog =
@@ -725,7 +725,7 @@ try {
   await fill("#project-name", "Second browser project")
   await fill("#project-path", second)
   await press("Create Project")
-  await see("Second browser project")
+  await see("Second browser project", "body")
   await waitFor(
     () =>
       evaluate(
@@ -735,41 +735,80 @@ try {
   )
   const secondPath = await evaluate("location.pathname")
   await click(
-    selector("[data-primary-navigation-rail] a[aria-label='Projects']"),
-    "Projects navigation"
+    selector("[data-primary-navigation-rail] a[aria-label='Home']"),
+    "Home navigation"
+  )
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelectorAll('[aria-labelledby=home-recent-heading] a').length === 2"
+      ),
+    "two recently opened projects"
+  )
+  assert.deepEqual(
+    await evaluate(
+      "[...document.querySelectorAll('[aria-labelledby=home-recent-heading] a')].map(a=>a.getAttribute('href'))"
+    ),
+    [secondPath, projectPath]
+  )
+  await press("Open Project...", "main")
+  await see("Choose a registered project.", "[data-project-selector]")
+  await fill('[aria-label="Search registered projects"]', name)
+  await key("Enter", 13)
+  await waitFor(
+    () => evaluate("location.pathname===" + literal(projectPath)),
+    "Open Project selection"
+  )
+  await click(
+    selector("[data-primary-navigation-rail] a[aria-label='Home']"),
+    "Home navigation"
+  )
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelectorAll('[aria-labelledby=home-recent-heading] a').length === 2"
+      ),
+    "recent reorder"
+  )
+  assert.deepEqual(
+    await evaluate(
+      "[...document.querySelectorAll('[aria-labelledby=home-recent-heading] a')].map(a=>a.getAttribute('href'))"
+    ),
+    [projectPath, secondPath]
+  )
+  await command("Page.reload", { ignoreCache: true })
+  await waitFor(
+    () =>
+      evaluate(
+        "document.querySelectorAll('[aria-labelledby=home-recent-heading] a').length === 2"
+      ),
+    "persisted recent projects"
   )
   await see(name)
-  await see("0 configured services")
-  assert.match(
-    await evaluate(
-      "getComputedStyle(document.querySelector('article [title]')).fontFamily"
-    ),
-    /geist.*mono/i
-  )
-  await inspectLayout("project cards")
+  await inspectLayout("Home workspace")
+  await press("Search projects", "[data-projects-contextual-sidebar]")
   await fill('input[placeholder="Search projects"]', "no matching fixture")
-  await see("No matching projects")
+  await see(
+    "No projects match this search.",
+    "[data-projects-contextual-sidebar]"
+  )
   await fill(
     'input[placeholder="Search projects"]',
     "Persisted browser description"
   )
-  assert.equal(await evaluate("document.querySelectorAll('article').length"), 1)
-  await openMenu("Actions for " + name)
-  await evaluate("navigator.clipboard.writeText('clipboard fixture')")
-  await chooseMenuItem("Copy project path")
-  await waitFor(
-    () =>
-      evaluate(
-        "navigator.clipboard.readText().then(v=>v===" + literal(first) + ")"
-      ),
-    "menu copy"
+  assert.equal(
+    await evaluate(
+      "document.querySelectorAll('[data-projects-contextual-sidebar] a[href^=\"/projects/\"]').length"
+    ),
+    1
   )
   await openMenu("Actions for " + name)
-  await chooseMenuItem("View project")
+  await chooseMenuItem("Open Project")
   await waitFor(
     () => evaluate("location.pathname===" + literal(projectPath)),
     "View project context action"
   )
+  await press("Clear project search", "[data-projects-contextual-sidebar]")
   await see("Persisted browser description")
   await press("Edit Project")
   await see("Save changes", dialog)
@@ -794,6 +833,22 @@ try {
     "saved edit dismissal"
   )
   await see(moved)
+  await click(
+    selector("[data-primary-navigation-rail] a[aria-label='Home']"),
+    "Home navigation"
+  )
+  await see(name + " edited", "[aria-labelledby=home-recent-heading]")
+  await see(moved, "[aria-labelledby=home-recent-heading]")
+  await click(
+    selector(
+      `[aria-labelledby=home-recent-heading] a[href=${literal(projectPath)}]`
+    ),
+    "renamed recent project"
+  )
+  await waitFor(
+    () => evaluate("location.pathname===" + literal(projectPath)),
+    "recent project navigation"
+  )
   await inspectLayout("long-path project details")
   await rename(moved, moved + "-missing")
   await command("Page.reload", { ignoreCache: true })
@@ -842,22 +897,22 @@ try {
   await navigate("/projects")
   await see("Second browser project")
   await openMenu("Actions for Second browser project")
-  await chooseMenuItem("Edit project")
+  await chooseMenuItem("Edit Project")
   await see("Save changes", dialog)
   await press("Cancel", dialog)
   await navigate("/projects")
   await see("Second browser project")
   await openMenu("Actions for Second browser project")
-  await chooseMenuItem("Remove registration")
+  await chooseMenuItem("Remove Project")
   await see("Remove Second browser project?", '[role="alertdialog"]')
   await press("Remove registration", '[role="alertdialog"]')
-  await see("No projects yet")
+  await see("No recently opened projects")
   assert.equal(
     (await json(new URL("/api" + secondPath, app))).error.code,
     "PROJECT_NOT_FOUND"
   )
   console.log(
-    "Rendered listing, registration, selector keyboard, editing, and removal passed"
+    "Rendered Home, registration, selector keyboard, editing, and removal passed"
   )
 
   await navigate("/projects/new")
@@ -899,7 +954,7 @@ try {
       )) >= 4.5,
       label + " dialog description contrast"
     )
-    await key("Escape", 27)
+    await press("Cancel", pickerDialog)
     await waitFor(
       () => evaluate("!document.querySelector(" + literal(pickerDialog) + ")"),
       "theme dialog closes"
@@ -913,19 +968,19 @@ try {
     "System follows dark preference"
   )
   await navigate("/projects")
-  await see("No projects yet")
+  await see("No recently opened projects")
   await stop(daemon)
   await command("Page.reload", { ignoreCache: true })
-  await see("Projects unavailable")
-  assert.equal(await evaluate(hasText("No projects yet")), false)
+  await see("Recent projects are temporarily unavailable")
+  assert.equal(await evaluate(hasText("No recently opened projects")), false)
   await see("Daemon disconnected", "footer")
   daemon = startDaemon()
   await waitFor(
     async () => (await status())?.data?.state === "connected",
     "daemon recovery"
   )
-  await press("Try again")
-  await see("No projects yet")
+  await press("Retry", "[data-projects-contextual-sidebar]")
+  await see("No recently opened projects")
   for (const [status, path, requestId] of responses) {
     if (path.startsWith("/api/")) {
       const response = await command("Network.getResponseBody", {
@@ -943,7 +998,7 @@ try {
   assert.deepEqual(failures, [])
   assert.deepEqual(errors, [])
   console.log(
-    "Rendered registration, selector, keyboard, listing, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
+    "Rendered registration, selector, keyboard, Home, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
   )
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {

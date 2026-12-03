@@ -23,12 +23,14 @@ export function ProjectForm({
   onCancel,
   onDirtyChange,
   onPendingChange,
+  focusDirectory = false,
 }: {
   project?: ProjectDetails
   onComplete?: (project: ProjectDetails) => void
   onCancel?: () => void
   onDirtyChange?: (dirty: boolean) => void
   onPendingChange?: (pending: boolean) => void
+  focusDirectory?: boolean
 }) {
   const router = useRouter()
   const client = useQueryClient()
@@ -113,6 +115,7 @@ export function ProjectForm({
           <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
             <Input
               id="project-path"
+              autoFocus={focusDirectory}
               value={rootPath}
               onChange={(event) => setRootPath(event.target.value)}
               required
