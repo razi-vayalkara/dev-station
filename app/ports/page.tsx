@@ -11,7 +11,7 @@ export default async function PortsPage({
   const initialSearch =
     port && /^[1-9]\d{0,4}$/.test(port) && Number(port) <= 65_535 ? port : ""
   return (
-    <div className="mx-auto grid max-w-6xl gap-6">
+    <div className="grid w-full min-w-0 gap-6">
       <p className="text-sm text-muted-foreground">
         Inspect actual local TCP listeners and UDP bound endpoints. Termination
         always targets a verified owning process.

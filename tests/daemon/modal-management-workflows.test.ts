@@ -73,13 +73,15 @@ test("project forms preserve mutation lifecycle and dirty dismissal safeguards",
   assert.match(dialogs, /if \(pending\) event\.preventDefault\(\)/)
 })
 
-test("service forms remain modal and quick port editing remains inline", async () => {
-  const [section, form] = await Promise.all([
+test("service forms remain modal and quick port editing moves to service details", async () => {
+  const [section, form, details] = await Promise.all([
     source("components/services/services-section.tsx"),
     source("components/services/service-form.tsx"),
+    source("components/services/service-details.tsx"),
   ])
 
   assert.match(section, /<ServiceFormDialog/)
-  assert.match(section, /<QuickPortEditor/)
-  assert.match(form, /<Dialog open={open}/)
+  assert.doesNotMatch(section, /<QuickPortEditor/)
+  assert.match(details, /<QuickPortEditor/)
+  assert.match(form, /<Dialog\s+open=\{open\}/)
 })

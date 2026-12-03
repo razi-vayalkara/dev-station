@@ -32,6 +32,9 @@ const browser = spawn(
     "--disable-gpu",
     "--disable-background-networking",
     "--headless=new",
+    ...(process.env.DEVSTATION_BROWSER_NO_SANDBOX === "1"
+      ? ["--no-sandbox"]
+      : []),
     "about:blank",
   ],
   { windowsHide: true, stdio: "ignore" }
@@ -259,6 +262,7 @@ try {
         const header = document.querySelector('header')
         const footer = document.querySelector('footer')
         const box = (element) => { const rect = element.getBoundingClientRect(); return { top: rect.top, bottom: rect.bottom } }
+        const horizontal = (element) => { const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right, width: rect.width } }
         return {
           documentX: scrollX,
           documentY: scrollY,
@@ -273,6 +277,10 @@ try {
           mainScrollTop: main.scrollTop,
           header: box(header),
           main: box(main),
+          mainHorizontal: horizontal(main),
+          content: horizontal(main.firstElementChild),
+          mainPaddingLeft: parseFloat(getComputedStyle(main).paddingLeft),
+          mainPaddingRight: parseFloat(getComputedStyle(main).paddingRight),
           footer: box(footer),
         }
       })()`)
@@ -300,6 +308,27 @@ try {
         before.mainScrollWidth <= before.mainClientWidth,
         `${route} clipped horizontal content at ${width}x${height}`
       )
+      if (
+        ["/projects/layout-verification", "/ports", "/settings"].includes(route)
+      ) {
+        assert.ok(
+          Math.abs(
+            before.content.left -
+              before.mainHorizontal.left -
+              before.mainPaddingLeft
+          ) < 1,
+          `${route} content left at ${width}x${height}`
+        )
+        assert.ok(
+          Math.abs(
+            before.mainHorizontal.left +
+              before.mainClientWidth -
+              before.mainPaddingRight -
+              before.content.right
+          ) < 1,
+          `${route} content right at ${width}x${height}: ${JSON.stringify({ main: before.mainHorizontal, content: before.content, padding: before.mainPaddingRight })}`
+        )
+      }
       const lockedDocument = await evaluate(
         "window.scrollTo(100, 100); ({ x: scrollX, y: scrollY })"
       )
@@ -388,10 +417,52 @@ try {
         naturalScrollEnd: naturalBottom.reached,
         mainTop: before.main.top,
         mainBottom: before.main.bottom,
+        mainLeft: before.mainHorizontal.left,
+        mainWidth: before.mainHorizontal.width,
+        contentLeft: before.content.left,
+        contentWidth: before.content.width,
         syntheticScrollTop: after.mainScrollTop,
       })
     }
   }
+
+  await command("Emulation.setDeviceMetricsOverride", {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await navigate("/projects/layout-verification")
+  await waitFor(
+    () =>
+      evaluate(
+        `(() => { const button = document.querySelector('button[aria-label="Collapse projects sidebar"]'); return !!button && Object.keys(button).some(key => key.startsWith('__reactProps$') && typeof button[key].onClick === 'function') })()`
+      ),
+    "hydrated collapse control"
+  )
+  await activateButton("Collapse projects sidebar")
+  await waitFor(
+    () => evaluate("!document.querySelector('[data-inline-projects-sidebar]')"),
+    "collapsed projects sidebar"
+  )
+  const collapsedBounds = await evaluate(`(() => {
+    const main = document.querySelector('[data-app-scroll-container]')
+    const content = main.firstElementChild
+    return { mainLeft: main.getBoundingClientRect().left, mainWidth: main.getBoundingClientRect().width, contentLeft: content.getBoundingClientRect().left, contentWidth: content.getBoundingClientRect().width }
+  })()`)
+  assert.equal(collapsedBounds.mainLeft, 56)
+  assert.ok(
+    Math.abs(collapsedBounds.contentLeft - collapsedBounds.mainLeft - 24) < 1
+  )
+  assert.ok(
+    Math.abs(collapsedBounds.contentWidth - collapsedBounds.mainWidth + 48) < 1
+  )
+  await activateButton("Open projects navigation")
+  await waitFor(
+    () =>
+      evaluate("!!document.querySelector('[data-inline-projects-sidebar]')"),
+    "expanded projects sidebar"
+  )
 
   await command("Emulation.setDeviceMetricsOverride", {
     width: 320,
@@ -552,6 +623,22 @@ try {
     verifiedViewports: viewports,
     verifiedRoutes: routes,
     overlays: overlays.map(({ label }) => label),
+    desktopBounds: measurements
+      .filter(
+        ({ width, route }) =>
+          width === 1920 &&
+          ["/projects/layout-verification", "/ports", "/settings"].includes(
+            route
+          )
+      )
+      .map(({ route, mainLeft, mainWidth, contentLeft, contentWidth }) => ({
+        route,
+        mainLeft,
+        mainWidth,
+        contentLeft,
+        contentWidth,
+      })),
+    collapsedBounds,
   }
   console.log(JSON.stringify(summary, null, 2))
 } finally {

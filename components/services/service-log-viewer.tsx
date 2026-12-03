@@ -13,8 +13,14 @@ import {
   WrapText,
 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import type { ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -51,24 +57,37 @@ export function ServiceLogViewer({
   projectName,
   projectId,
   service,
+  compact = false,
+  icon,
 }: {
   projectName: string
   projectId: string
   service: ServiceSummary
+  compact?: boolean
+  icon?: ReactNode
 }) {
   const panel = useTerminalPanel()
-  return (
+  const button = (
     <Button
       type="button"
-      size="sm"
-      variant="outline"
+      size={compact ? "icon" : "sm"}
+      variant={compact ? "ghost" : "outline"}
+      aria-label={compact ? `View logs for ${service.name}` : undefined}
       onClick={() =>
         panel.openLogs({ projectId, projectName, serviceId: service.id })
       }
     >
-      <Eye />
-      View Logs
+      {icon ?? <Eye />}
+      {!compact && "View Logs"}
     </Button>
+  )
+  return compact ? (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent>View logs for {service.name}</TooltipContent>
+    </Tooltip>
+  ) : (
+    button
   )
 }
 

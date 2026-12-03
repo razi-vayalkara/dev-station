@@ -61,6 +61,10 @@ Threat-model findings are addressed, privileged operations are capability checke
 
 ## Cross-cutting work in every phase
 
+PR-19 refines the dual-sidebar workspace presentation: project details, Ports, and Settings fill the padded main column, while the Services listing uses flat rows and separators. Home and dialog width policies remain intentional. This is a frontend presentation change with no daemon, schema, dependency, or transport work.
+
+The PR-19 follow-up makes service rows compact and introduces a full-width service details route using existing queries and actions. PR-20 is planned for read-only service stack, manifest, and command discovery. PR-21 is planned for reviewed integrated execution of discovered commands. Neither future capability is implemented by PR-19.
+
 - Update product, architecture, and protocol documentation when decisions change.
 - Add tests proportional to the behavior and its risk.
 - Verify light, dark, and system theme behavior for UI changes.

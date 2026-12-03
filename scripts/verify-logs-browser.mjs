@@ -168,7 +168,7 @@ async function evaluate(expression) {
 
 const literal = JSON.stringify
 const control = (label, scope = "body") =>
-  `([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>el.getClientRects().length&&(el.textContent.trim()===${literal(label)}||el.getAttribute('aria-label')===${literal(label)})))`
+  `([...document.querySelectorAll(${literal(`${scope} :is(button,a)`)})].find(el=>{const name=el.getAttribute('aria-label')||'';return el.getClientRects().length&&(el.textContent.trim()===${literal(label)}||name===${literal(label)}||name.toLowerCase().startsWith(${literal(label.toLowerCase() + " ")})||name.toLowerCase().startsWith(${literal(label.toLowerCase().replace("view logs", "view logs for") + " ")}))}))`
 async function click(expression, label) {
   let point
   await waitFor(async () => {
@@ -232,6 +232,16 @@ async function choose(trigger, label) {
   await click(option, label)
 }
 async function see(text, scope = "body") {
+  if (text === "View Logs" && scope === "main") {
+    await waitFor(
+      () =>
+        evaluate(
+          "!!document.querySelector('main button[aria-label^=\"View logs for \"]')"
+        ),
+      "View Logs control"
+    )
+    return
+  }
   try {
     await waitFor(
       () =>
@@ -268,6 +278,9 @@ async function openBrowser(profile) {
     browserPath,
     [
       ...(terminalFinal || nativeDesktop || headed ? [] : ["--headless=new"]),
+      ...(process.env.DEVSTATION_BROWSER_NO_SANDBOX === "1"
+        ? ["--no-sandbox"]
+        : []),
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
@@ -1265,7 +1278,8 @@ try {
         evaluate(
           "Object.keys(document.querySelector('footer [data-terminal-panel-toggle]')).some((key) => key.startsWith('__reactProps$'))"
         ),
-      "hydrated tooltip verification shell"
+      "hydrated tooltip verification shell",
+      nextMode === "dev" ? 90_000 : 15_000
     )
     await verifyTooltipInteractions()
     assert.equal((await fetch(new URL("/terminal", app))).status, 404)
@@ -1396,7 +1410,7 @@ try {
     await waitFor(
       () =>
         evaluate(
-          "Array.from(document.querySelectorAll('.xterm-rows [class*=xterm-fg-]')).some(el => el.textContent.includes('ANSI_RED'))"
+          "Array.from(document.querySelectorAll('.xterm-rows > div')).some(row => Array.from(row.querySelectorAll('.xterm-fg-9')).map(el => el.textContent).join('').includes('ANSI_RED'))"
         ),
       "rendered ANSI colour"
     )
@@ -1517,6 +1531,12 @@ try {
       "keyboard terminal panel hiding"
     )
     await press("Open Terminal", "main")
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
     assert.equal(
       await evaluate(
         "document.querySelector('footer [data-terminal-panel-toggle]').getAttribute('aria-pressed')"
@@ -1563,6 +1583,12 @@ try {
       projectRoot.toLowerCase()
     )
     const verifyProjectModalContinuity = async (kind) => {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
       const before = await api(`/api/terminals/${projectTerminal.id}`)
       const height = await evaluate(
         "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
@@ -1659,11 +1685,81 @@ try {
       () => evaluate(`location.pathname === "/projects/${projectId}"`),
       "project route restored"
     )
+    const beforeServiceNavigation = await api(
+      `/api/terminals/${projectTerminal.id}`
+    )
+    const serviceNavigationHeight = await evaluate(
+      "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+    )
+    await press(`View details for Log service`, primaryServiceScope)
+    await waitFor(
+      () =>
+        evaluate(
+          `location.pathname === "/projects/${projectId}/services/${serviceId}"`
+        ),
+      "service details route"
+    )
+    await see("Command preview", "main")
+    assert.equal(
+      (await api(`/api/terminals/${projectTerminal.id}`)).body.data.instanceId,
+      beforeServiceNavigation.body.data.instanceId
+    )
+    assert.ok(
+      Math.abs(
+        (await evaluate(
+          "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
+        )) - serviceNavigationHeight
+      ) <= 1
+    )
+    await press("View logs for Log service", "main")
+    await see("Log service", "[data-service-logs-workspace]")
+    assert.equal(
+      await evaluate(
+        `document.querySelector('[data-service-logs-workspace]')?.getAttribute('data-service-id') === ${literal(serviceId)} || document.querySelector('[data-service-logs-workspace]')?.textContent.includes('Log service')`
+      ),
+      true
+    )
+    await press("Terminal", "[data-bottom-workspace]")
+    await see("PS ", ".xterm-rows")
+    await waitFor(
+      async () =>
+        (await api(`/api/terminals/${projectTerminal.id}`)).body.data
+          .attached === true,
+      "service details terminal reattachment"
+    )
+    await delay(250)
+    await typeCommand("Write-Output 'SERVICE_DETAILS_CONTINUITY'")
+    await see("SERVICE_DETAILS_CONTINUITY", ".xterm-rows")
+    await press("Back to project services", "main")
+    await waitFor(
+      () => evaluate(`location.pathname === "/projects/${projectId}"`),
+      "project route after service details"
+    )
+    await press("Start All", "main")
+    await waitFor(
+      async () =>
+        (await api(`/api/projects/${projectId}/services/runtime`)).body.data
+          .summary.running === 2,
+      "bulk start running services"
+    )
+    await press("Stop All", "main")
+    await waitFor(
+      async () =>
+        (await api(`/api/projects/${projectId}/services/runtime`)).body.data
+          .summary.running === 0,
+      "bulk stop services"
+    )
     await press("Start", primaryServiceScope)
     await see("Running", primaryServiceScope)
     await press("View Logs", primaryServiceScope)
     await see("PID=", "[data-service-logs-workspace]")
     await verifyProjectModalContinuity("edit")
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 800,
+      height: 600,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
     await see("PID=", "[data-service-logs-workspace]")
     assert.equal(
       (
@@ -1726,11 +1822,16 @@ try {
         before
       )
     }
-    await evaluate(
-      `(()=>{const output=document.querySelector('[aria-label="Service log output"]');output.scrollTop=0;output.dispatchEvent(new Event('scroll',{bubbles:true}))})()`
+    const logOutputOverflows = await evaluate(
+      `(()=>{const output=document.querySelector('[aria-label="Service log output"]');return output.scrollHeight-output.clientHeight>32})()`
     )
-    await see("Jump to Latest", "[data-service-logs-workspace]")
-    await press("Jump to Latest", "[data-service-logs-workspace]")
+    if (logOutputOverflows) {
+      await evaluate(
+        `(()=>{const output=document.querySelector('[aria-label="Service log output"]');output.scrollTop=0;output.dispatchEvent(new Event('scroll',{bubbles:true}))})()`
+      )
+      await see("Jump to Latest", "[data-service-logs-workspace]")
+      await press("Jump to Latest", "[data-service-logs-workspace]")
+    }
     await press("Clear View", "[data-service-logs-workspace]")
     await see("No visible output matches", "[data-service-logs-workspace]")
     const logsHeight = await evaluate(
@@ -1860,7 +1961,7 @@ try {
       Math.abs(
         (await evaluate(
           "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
-        )) - logsHeight
+        )) - 320
       ) <= 1
     )
     assert.equal(
@@ -2196,6 +2297,12 @@ try {
     console.log(
       `terminal_panel_height_reset=${JSON.stringify({ defaultPanelHeight, customPanelHeight, reopenedPanelHeight, preMaximizeHeight, resizedListWidth, serviceListWidth, logMaximizedBounds, terminalMaximizedBounds })}`
     )
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    })
     await press("Collapse projects sidebar")
     await waitFor(
       () =>

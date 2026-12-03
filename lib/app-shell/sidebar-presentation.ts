@@ -33,9 +33,16 @@ export function moduleFromPathname(pathname: string): ApplicationModule {
 }
 
 export function projectIdFromPathname(pathname: string): string | undefined {
-  const match = /^\/projects\/([^/?#]+)\/?$/.exec(pathname)
+  const match = /^\/projects\/([^/?#]+)(?:\/services\/[^/?#]+)?\/?$/.exec(
+    pathname
+  )
   if (!match || match[1] === "new") return undefined
   return decodeURIComponent(match[1])
+}
+
+export function serviceIdFromPathname(pathname: string): string | undefined {
+  const match = /^\/projects\/[^/?#]+\/services\/([^/?#]+)\/?$/.exec(pathname)
+  return match ? decodeURIComponent(match[1]) : undefined
 }
 
 export function aggregateProjectRuntime({

@@ -59,6 +59,10 @@ The user opens the shared Create Project dialog from Home or contextual navigati
 
 ### Project management
 
+Project detail, Ports, and Settings pages use the full padded main workspace width. Service configurations appear as flat, multi-line rows with a subtle separator between adjacent services, retaining their information and controls. Home retains its centered welcome composition, and dialogs and form controls retain sensible width limits.
+
+The default Services list is a compact control center with name, category, configured port, runtime status, and accessible icon actions. Start All and Stop All remain in the section header. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where complete configuration and available runtime diagnostics, quick port editing, lifecycle actions, logs, and removal controls remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
+
 Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, configured ports, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
 
 ### Service configuration and control

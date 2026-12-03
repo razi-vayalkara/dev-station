@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 
 export default function ErrorPage({ retry }: { retry: () => void }) {
   return (
-    <div className="mx-auto grid max-w-5xl gap-6">
+    <div className="grid w-full min-w-0 gap-6">
       <PageHeader title="Page unavailable" />
       <EmptyState
         icon={<CircleAlert />}

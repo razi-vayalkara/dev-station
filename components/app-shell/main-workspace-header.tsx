@@ -3,6 +3,7 @@
 import { PanelLeftOpen } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import { usePathname } from "next/navigation"
+import Link from "next/link"
 
 import { KillPortDialog } from "@/components/ports/kill-port-dialog"
 import { Button } from "@/components/ui/button"
@@ -14,8 +15,10 @@ import {
 import {
   moduleFromPathname,
   projectIdFromPathname,
+  serviceIdFromPathname,
 } from "@/lib/app-shell/sidebar-presentation"
 import { fetchProjects, projectKeys } from "@/lib/projects/browser-client"
+import { fetchService, serviceKeys } from "@/lib/services/browser-client"
 
 export function MainWorkspaceHeader({
   sidebarCollapsed,
@@ -27,6 +30,7 @@ export function MainWorkspaceHeader({
   const pathname = usePathname()
   const activeModule = moduleFromPathname(pathname)
   const projectId = projectIdFromPathname(pathname)
+  const serviceId = serviceIdFromPathname(pathname)
   const projects = useQuery({
     queryKey: projectKeys.all,
     queryFn: ({ signal }) => fetchProjects(signal),
@@ -37,6 +41,12 @@ export function MainWorkspaceHeader({
   const projectName = projects.data?.find(
     (project) => project.id === projectId
   )?.name
+  const service = useQuery({
+    queryKey: serviceKeys.detail(projectId ?? "", serviceId ?? ""),
+    queryFn: ({ signal }) => fetchService(projectId!, serviceId!, signal),
+    enabled: !!projectId && !!serviceId,
+    retry: 1,
+  })
   const title =
     activeModule === "ports"
       ? "Ports"
@@ -71,10 +81,30 @@ export function MainWorkspaceHeader({
         </Tooltip>
       )}
       <div className="min-w-0">
-        {projectId && (
-          <span className="mr-1 text-xs text-muted-foreground">Projects /</span>
+        {serviceId && projectId ? (
+          <div className="flex min-w-0 items-center gap-1 text-sm">
+            <span className="text-muted-foreground">Projects /</span>
+            <Link
+              className="truncate text-muted-foreground hover:underline"
+              href={`/projects/${projectId}`}
+            >
+              {projectName ?? "Project"}
+            </Link>
+            <span className="text-muted-foreground">/</span>
+            <h1 className="truncate font-semibold">
+              {service.data?.name ?? "Service"}
+            </h1>
+          </div>
+        ) : (
+          <>
+            {projectId && (
+              <span className="mr-1 text-xs text-muted-foreground">
+                Projects /
+              </span>
+            )}
+            <h1 className="inline truncate text-sm font-semibold">{title}</h1>
+          </>
         )}
-        <h1 className="inline truncate text-sm font-semibold">{title}</h1>
       </div>
       <div className="ml-auto shrink-0">
         <KillPortDialog />
