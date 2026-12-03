@@ -17,6 +17,7 @@ import {
 } from "../../../lib/persistence/services.ts"
 import { loadServiceEnvironment } from "../../../lib/persistence/service-environments.ts"
 import type { ServiceEnvironment } from "../../../lib/contracts/service-environments.ts"
+import { PRE_COMMAND_START_BLOCKED } from "../../../lib/contracts/services.ts"
 import {
   resolveServiceArguments,
   parseServiceConfiguration,
@@ -40,9 +41,11 @@ import { BoundedOutput } from "./output.ts"
 import { LogManager } from "../logs/manager.ts"
 import { LogAdmission, LogAdmissionError } from "../../../lib/log-admission.ts"
 
+type RuntimeService = Service & { preCommands?: readonly unknown[] }
+
 export interface ProcessManagerDependencies {
   getProject?: (projectId: string) => Promise<ProjectRecord | null>
-  getService?: (projectId: string, serviceId: string) => Promise<Service>
+  getService?: (projectId: string, serviceId: string) => Promise<RuntimeService>
   listServices?: (projectId: string) => Promise<Service[]>
   loadEnvironment?: (
     projectId: string,
@@ -215,7 +218,7 @@ export class ProcessManager {
     projectId: string,
     serviceId: string,
     signal?: AbortSignal
-  ): Promise<{ project: ProjectRecord; service: Service }> {
+  ): Promise<{ project: ProjectRecord; service: RuntimeService }> {
     try {
       signal?.throwIfAborted()
       const project = await this.projectProvider(projectId)
@@ -405,12 +408,31 @@ export class ProcessManager {
     skipRunning = false,
     environment: ServiceEnvironment = "DEVELOPMENT"
   ): Promise<ServiceRuntime> {
+    const { project, service } = await this.loadForStartup(projectId, serviceId)
+    return this.launchWithPortLock(project, service, skipRunning, environment)
+  }
+
+  private async loadForStartup(projectId: string, serviceId: string) {
     if (this.shuttingDown)
       throw new ProcessControlError(
         "DAEMON_SHUTTING_DOWN",
         "The daemon is shutting down."
       )
-    const { project, service } = await this.load(projectId, serviceId)
+    const configuration = await this.load(projectId, serviceId)
+    if (configuration.service.preCommands?.length)
+      throw new ProcessControlError(
+        "PRE_COMMAND_EXECUTION_UNAVAILABLE",
+        PRE_COMMAND_START_BLOCKED
+      )
+    return configuration
+  }
+
+  private launchWithPortLock(
+    project: ProjectRecord,
+    service: Service,
+    skipRunning: boolean,
+    environment: ServiceEnvironment
+  ) {
     const port = service.configuredPort
     return port === null
       ? this.launch(project, service, skipRunning, environment)
@@ -781,13 +803,22 @@ export class ProcessManager {
 
   async restart(projectId: string, serviceId: string): Promise<ServiceRuntime> {
     return this.locks.run(serviceId, async () => {
+      const { project, service } = await this.loadForStartup(
+        projectId,
+        serviceId
+      )
       const existing = this.registry.get(serviceId)
       const environment = existing?.launchEnvironment ?? "DEVELOPMENT"
       if (active(existing)) await this.stopUnlocked(projectId, serviceId)
       try {
-        return await this.startUnlocked(
-          projectId,
-          serviceId,
+        if (this.shuttingDown)
+          throw new ProcessControlError(
+            "DAEMON_SHUTTING_DOWN",
+            "The daemon is shutting down."
+          )
+        return await this.launchWithPortLock(
+          project,
+          service,
           false,
           environment
         )

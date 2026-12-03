@@ -22,7 +22,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
-import type { ServiceSummary } from "@/lib/contracts/services"
+import {
+  PRE_COMMAND_START_BLOCKED,
+  type ServiceSummary,
+} from "@/lib/contracts/services"
 import {
   operateService,
   RuntimeApiError,
@@ -175,6 +178,7 @@ export function ServiceControls({
     status === "STARTING" ||
     status === "STOPPING"
   const configurationLocked = !runtime || disconnected || active
+  const startupBlocked = service.preCommands.length > 0
   const compact = presentation === "compact"
   return (
     <>
@@ -187,8 +191,13 @@ export function ServiceControls({
           compactLabel={`Start ${service.name}`}
           text={compact ? undefined : "Start"}
           disabled={
-            disconnected || busy || status === "RUNNING" || status === "UNKNOWN"
+            startupBlocked ||
+            disconnected ||
+            busy ||
+            status === "RUNNING" ||
+            status === "UNKNOWN"
           }
+          title={startupBlocked ? PRE_COMMAND_START_BLOCKED : undefined}
           onClick={() => mutation.mutate("start")}
         >
           {mutation.isPending && mutation.variables === "start" ? (
@@ -208,7 +217,10 @@ export function ServiceControls({
         <ServiceAction
           compactLabel={`Restart ${service.name}`}
           text={compact ? undefined : "Restart"}
-          disabled={disconnected || busy || status !== "RUNNING"}
+          disabled={
+            startupBlocked || disconnected || busy || status !== "RUNNING"
+          }
+          title={startupBlocked ? PRE_COMMAND_START_BLOCKED : undefined}
           onClick={() => mutation.mutate("restart")}
         >
           <RotateCw />
@@ -279,6 +291,11 @@ export function ServiceControls({
           </Button>
         </RemoveServiceDialog>
       </div>
+      {startupBlocked && (
+        <p className="text-xs text-muted-foreground">
+          {PRE_COMMAND_START_BLOCKED}
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

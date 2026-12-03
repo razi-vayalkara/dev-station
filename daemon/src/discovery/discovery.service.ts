@@ -1,7 +1,10 @@
 import { performance } from "node:perf_hooks"
 import {
   DISCOVERY_RESPONSE_BYTES,
+  configurationExecutables,
+  directoryDiscoveryResultSchema,
   discoveryResultSchema,
+  type DirectoryDiscoveryResult,
   type DiscoveryResult,
 } from "../../../lib/contracts/discovery.ts"
 import { getProject } from "../../../lib/persistence/projects.ts"
@@ -12,9 +15,11 @@ import {
 import path from "node:path"
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
 import { resolveServiceArguments } from "../../../lib/services/configuration.ts"
+import { recommendRunCommand } from "../../../lib/services/recommendations.ts"
 import {
   FilesystemError,
   inspectRegisteredProjectRoot,
+  inspectServiceDirectory,
 } from "../services/filesystem.ts"
 import {
   ManifestReader,
@@ -23,6 +28,8 @@ import {
 } from "./manifest-reader.ts"
 import { Evidence } from "./evidence.ts"
 import { detectors } from "./detector-registry.ts"
+import { resolveExecutable } from "../process/executable.ts"
+import { ProcessControlError } from "../process/errors.ts"
 
 const MAX_CONCURRENT = 3
 const MAX_WAITERS = 16
@@ -51,6 +58,16 @@ async function resolveTarget(
   serviceId: string
 ): Promise<DiscoveryTarget> {
   const service = await getService(projectId, serviceId)
+  const target = await resolveDirectory(projectId, service.workingDirectory)
+  return {
+    ...target,
+    executable: service.executable,
+    args: resolveServiceArguments(service),
+    serviceRevision: service.updatedAt.toISOString(),
+  }
+}
+
+async function resolveDirectory(projectId: string, workingDirectory: string) {
   const project = await getProject(projectId)
   if (!project)
     throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
@@ -72,9 +89,7 @@ async function resolveTarget(
   const root = await inspectRegisteredProjectRoot(storedRoot)
   let storedDirectory: string
   try {
-    storedDirectory = normalizeWindowsProjectPath(
-      service.workingDirectory
-    ).rootPath
+    storedDirectory = normalizeWindowsProjectPath(workingDirectory).rootPath
   } catch {
     throw new FilesystemError(
       "UNSUPPORTED_PATH",
@@ -97,28 +112,11 @@ async function resolveTarget(
   return {
     root,
     directory: path.join(root, relative),
-    executable: service.executable,
-    args: resolveServiceArguments(service),
     projectRevision: project.updatedAt.toISOString(),
-    serviceRevision: service.updatedAt.toISOString(),
   }
 }
 
-export async function scanTarget(
-  projectId: string,
-  serviceId: string,
-  target: DiscoveryTarget,
-  check = () => {},
-  signal?: AbortSignal
-): Promise<DiscoveryResult> {
-  const reader = new ManifestReader(
-    target.root,
-    target.directory,
-    check,
-    signal
-  )
-  await reader.verifyServiceDirectory()
-  const evidence = new Evidence(reader, projectId, serviceId)
+function reportConfiguredCommand(evidence: Evidence, target: DiscoveryTarget) {
   const args = target.args ?? []
   const simpleTask =
     args.length === 2 &&
@@ -138,7 +136,7 @@ export async function scanTarget(
       task: null,
       scope: "service",
       source: null,
-      cwd: reader.relative(target.directory),
+      cwd: evidence.reader.relative(target.directory),
       packageManager: null,
       confidence: "declared",
       fingerprint: null,
@@ -149,12 +147,34 @@ export async function scanTarget(
     },
     invocation ? [invocation.executable, ...invocation.args].join(" ") : null
   )
+}
+
+async function collectEvidence(evidence: Evidence, check: () => void) {
   for (const detector of detectors) {
     check()
     await detector(evidence)
   }
-  await reader.verifyServiceDirectory()
+  await evidence.reader.verifyServiceDirectory()
   check()
+}
+
+export async function scanTarget(
+  projectId: string,
+  serviceId: string,
+  target: DiscoveryTarget,
+  check = () => {},
+  signal?: AbortSignal
+): Promise<DiscoveryResult> {
+  const reader = new ManifestReader(
+    target.root,
+    target.directory,
+    check,
+    signal
+  )
+  await reader.verifyServiceDirectory()
+  const evidence = new Evidence(reader, projectId, serviceId)
+  reportConfiguredCommand(evidence, target)
+  await collectEvidence(evidence, check)
   const result: DiscoveryResult = {
     projectId,
     serviceId,
@@ -190,9 +210,82 @@ export async function scanTarget(
   return discoveryResultSchema.parse(result)
 }
 
-type Flight = {
+async function scanDirectory(
+  projectId: string,
+  workingDirectory: string,
+  target: Awaited<ReturnType<typeof resolveDirectory>>,
+  check: () => void,
+  signal: AbortSignal
+): Promise<DirectoryDiscoveryResult> {
+  const reader = new ManifestReader(
+    target.root,
+    target.directory,
+    check,
+    signal
+  )
+  await reader.verifyServiceDirectory()
+  const evidence = new Evidence(reader, projectId, null)
+  await inspectServiceDirectory(target.root, target.directory)
+  await collectEvidence(evidence, check)
+  const executables: DirectoryDiscoveryResult["executables"] =
+    await Promise.all(
+      configurationExecutables.map(async (executable) => {
+        try {
+          const resolved = await resolveExecutable(
+            executable,
+            process.env,
+            signal
+          )
+          return { executable, status: "resolvable", kind: resolved.kind }
+        } catch (error) {
+          signal.throwIfAborted()
+          const status =
+            error instanceof ProcessControlError
+              ? error.code === "EXECUTABLE_NOT_FOUND"
+                ? "missing"
+                : "unsupported"
+              : "unverified"
+          return { executable, status, kind: null }
+        }
+      })
+    )
+  await reader.verifyServiceDirectory()
+  check()
+  const result = {
+    projectId,
+    projectRevision: target.projectRevision,
+    workingDirectory,
+    cwd: reader.relative(target.directory),
+    technologies: evidence.technologies,
+    packageManagers: evidence.packageManagers,
+    commands: evidence.commands,
+    warnings: reader.warnings,
+    executables,
+  }
+  while (
+    Buffer.byteLength(JSON.stringify({ ok: true, data: result })) >
+    DISCOVERY_RESPONSE_BYTES - 1024
+  ) {
+    if (result.commands.length) result.commands.pop()
+    else if (result.technologies.length) result.technologies.pop()
+    else throw new Error("Discovery response limit exceeded.")
+    reader.warn("RESPONSE_LIMIT")
+  }
+  return directoryDiscoveryResultSchema.parse({
+    ...result,
+    recommendations: {
+      FRONTEND: recommendRunCommand(result, "FRONTEND")?.id ?? null,
+      BACKEND: recommendRunCommand(result, "BACKEND")?.id ?? null,
+      DATABASE: null,
+      WORKER: recommendRunCommand(result, "WORKER")?.id ?? null,
+      CUSTOM: recommendRunCommand(result, "CUSTOM")?.id ?? null,
+    },
+  })
+}
+
+type Flight<T> = {
   controller: AbortController
-  promise: Promise<DiscoveryResult>
+  promise: Promise<T>
   waiters: number
 }
 
@@ -204,20 +297,72 @@ const busy = () =>
   new DiscoveryError("SCAN_CAPACITY", "Discovery is busy. Try again shortly.")
 
 export class DiscoveryService {
-  private readonly flights = new Map<string, Flight>()
+  private readonly serviceFlights = new Map<string, Flight<DiscoveryResult>>()
+  private readonly directoryFlights = new Map<
+    string,
+    Flight<DirectoryDiscoveryResult>
+  >()
 
   constructor(
     private readonly requestTimeoutMs: number,
     private readonly resolve = resolveTarget,
-    private readonly scan = scanTarget
+    private readonly scan = scanTarget,
+    private readonly resolveUnsavedDirectory = resolveDirectory
   ) {}
 
   async discover(projectId: string, serviceId: string, signal: AbortSignal) {
+    return this.runScan(
+      this.serviceFlights,
+      projectId + "/" + serviceId,
+      signal,
+      async (check, scanSignal) => {
+        const target = await this.resolve(projectId, serviceId)
+        check()
+        return this.scan(projectId, serviceId, target, check, scanSignal)
+      }
+    )
+  }
+
+  async discoverDirectory(
+    projectId: string,
+    workingDirectory: string,
+    signal: AbortSignal
+  ) {
+    return this.runScan(
+      this.directoryFlights,
+      projectId + "/" + workingDirectory,
+      signal,
+      async (check, scanSignal) => {
+        const target = await this.resolveUnsavedDirectory(
+          projectId,
+          workingDirectory
+        )
+        check()
+        return scanDirectory(
+          projectId,
+          workingDirectory,
+          target,
+          check,
+          scanSignal
+        )
+      }
+    )
+  }
+
+  private async runScan<T>(
+    flights: Map<string, Flight<T>>,
+    key: string,
+    signal: AbortSignal,
+    scan: (check: () => void, signal: AbortSignal) => Promise<T>
+  ) {
     if (signal.aborted) throw cancelled()
-    const key = projectId + "/" + serviceId
-    let flight = this.flights.get(key)
+    let flight = flights.get(key)
     if (!flight) {
-      if (this.flights.size >= MAX_CONCURRENT) throw busy()
+      if (
+        this.serviceFlights.size + this.directoryFlights.size >=
+        MAX_CONCURRENT
+      )
+        throw busy()
       const controller = new AbortController()
       const timeout = Math.min(
         MAX_SCAN_MS,
@@ -232,23 +377,15 @@ export class DiscoveryService {
         controller.signal.throwIfAborted()
       }
       const promise = (async () => {
-        const target = await this.resolve(projectId, serviceId)
-        check()
-        const result = await this.scan(
-          projectId,
-          serviceId,
-          target,
-          check,
-          controller.signal
-        )
+        const result = await scan(check, controller.signal)
         check()
         return result
       })().finally(() => {
         clearTimeout(timer)
-        this.flights.delete(key)
+        flights.delete(key)
       })
       flight = { controller, promise, waiters: 0 }
-      this.flights.set(key, flight)
+      flights.set(key, flight)
     }
     if (flight.waiters >= MAX_WAITERS || flight.controller.signal.aborted)
       throw busy()
@@ -257,7 +394,7 @@ export class DiscoveryService {
     const abort = AbortSignal.any([signal, current.controller.signal])
     let onAbort: () => void
     try {
-      return await new Promise<DiscoveryResult>((resolve, reject) => {
+      return await new Promise<T>((resolve, reject) => {
         onAbort = () =>
           reject(
             signal.aborted ? cancelled() : current.controller.signal.reason
@@ -268,7 +405,7 @@ export class DiscoveryService {
       })
     } finally {
       abort.removeEventListener("abort", onAbort!)
-      if (--current.waiters === 0 && this.flights.get(key) === current)
+      if (--current.waiters === 0 && flights.get(key) === current)
         current.controller.abort(cancelled())
     }
   }

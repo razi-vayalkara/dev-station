@@ -1,5 +1,11 @@
 # Database development
 
+## Service pre-commands
+
+The `20261203120000_service_pre_commands` migration adds `ServicePreCommand` with UUID identity, cascading service ownership, a zero-based position, an executable and a PostgreSQL text-array of arguments. A unique service-position key and a position check constrain each service to 12 slots. Existing services have an empty collection after migration.
+
+Service updates lock the owning row and validate incoming command identities against its saved collection. They replace the ordered rows within the same transaction as the service update, retaining the UUIDs of surviving commands. Omitting the collection preserves it. An empty collection clears it.
+
 ## Service environments (PR-20)
 
 `ServiceEnvironmentVariable` belongs to `Service` with cascade deletion. Rows have UUID identity, `DEVELOPMENT` or `TESTING`, display key, uppercase normalized key, AES-256-GCM payload, lock/sensitive flags, position, and timestamps. A unique index on service/profile/normalized key enforces Windows-compatible case-insensitive names. `Service` keeps separate Development and Testing integer revisions for transactional compare-and-swap saves. Migration `20261202120000_service_environments` is additive and applied to both existing databases. Run `npm.cmd run db:migrate:status` and `npm.cmd run db:test:migrate:status` to check. `npx.cmd tsx scripts/migrate-service-port-config.ts development` and `... test` validate and transition compatible legacy port strategies; zero qualifying records were present on 2026-12-02. Legacy configured-port columns remain to preserve collision preflight and expected-port data.

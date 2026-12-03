@@ -28,7 +28,7 @@ export class Evidence {
   constructor(
     readonly reader: ManifestReader,
     readonly projectId: string,
-    readonly serviceId: string
+    readonly serviceId: string | null
   ) {}
 
   technology(

@@ -55,12 +55,24 @@ model Service {
   developmentRevision     Int             @default(0)
   testingRevision         Int             @default(0)
   environmentVariables    ServiceEnvironmentVariable[]
+  preCommands             ServicePreCommand[]
   createdAt               DateTime        @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime        @updatedAt @db.Timestamptz(3)
   project                 Project         @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@unique([projectId, name])
   @@index([projectId, category])
+}
+
+model ServicePreCommand {
+  id         String   @id @default(uuid()) @db.Uuid
+  serviceId  String   @db.Uuid
+  position   Int
+  executable String
+  arguments  String[] @default([])
+  service    Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([serviceId, position])
 }
 
 model ServiceEnvironmentVariable {

@@ -33,6 +33,7 @@ import { Evidence } from "../../daemon/src/discovery/evidence.ts"
 import { detectPython } from "../../daemon/src/discovery/detectors/python.ts"
 import { parseToml } from "../../daemon/src/discovery/parsers.ts"
 import {
+  directoryDiscoveryResponseSchema,
   discoveryResponseSchema,
   discoveryResultSchema,
   DISCOVERY_RESPONSE_BYTES,
@@ -45,8 +46,13 @@ import {
 import { validateDatabaseUrl } from "../../lib/persistence/environment.ts"
 import {
   discoveryKey,
+  fetchDirectoryDiscovery,
   fetchDiscovery,
 } from "../../lib/services/discovery-browser-client.ts"
+import {
+  configurationCommands,
+  recommendRunCommand,
+} from "../../lib/services/recommendations.ts"
 
 test("browser discovery rejects stale revisions and identity and forwards cancellation", async (context) => {
   await fixture({}, async (root) => {
@@ -90,6 +96,54 @@ test("browser discovery rejects stale revisions and identity and forwards cancel
       { code: "STALE_DISCOVERY" }
     )
   })
+})
+
+test("unsaved browser discovery rejects delayed results for another directory or project", async (context) => {
+  const path = "C:\\Synthetic project\\web"
+  const data = {
+    projectId,
+    projectRevision: revision,
+    workingDirectory: path,
+    cwd: "web",
+    technologies: [],
+    packageManagers: [],
+    warnings: [],
+    commands: [],
+    executables: [],
+    recommendations: {
+      FRONTEND: null,
+      BACKEND: null,
+      DATABASE: null,
+      WORKER: null,
+      CUSTOM: null,
+    },
+  }
+  const controller = new AbortController()
+  let signal: AbortSignal | null | undefined
+  let response = data
+  context.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      signal = init.signal
+      return Response.json({ ok: true, data: response })
+    }
+  )
+  assert.deepEqual(
+    await fetchDirectoryDiscovery(projectId, path, controller.signal),
+    data
+  )
+  assert.equal(signal, controller.signal)
+  response = { ...data, workingDirectory: "C:\\Synthetic project\\older" }
+  await assert.rejects(
+    fetchDirectoryDiscovery(projectId, path, controller.signal),
+    { code: "STALE_DISCOVERY" }
+  )
+  response = { ...data, projectId: randomUUID() }
+  await assert.rejects(
+    fetchDirectoryDiscovery(projectId, path, controller.signal),
+    { code: "STALE_DISCOVERY" }
+  )
 })
 
 const projectId = randomUUID()
@@ -566,8 +620,10 @@ test("discovery pins the saved project root before scanning a registered service
   try {
     await fixture(
       {
+        "Registered/Project/package.json":
+          '{"name":"workspace","workspaces":["Service"],"packageManager":"pnpm@10.0.0","scripts":{"root-only":"ignored"}}',
         "Registered/Project/Service/package.json":
-          '{"name":"original-fixture","dependencies":{"react":"19.0.0"},"scripts":{"original-task":"ignored"}}',
+          '{"name":"original-fixture","dependencies":{"react":"19.0.0","next":"16.0.0"},"scripts":{"original-task":"ignored","dev":"secret body not returned","build":"ignored"}}',
         "Replacement/Project/Service/package.json":
           '{"name":"replacement-fixture","dependencies":{"vue":"3.0.0"},"scripts":{"replacement-task":"ignored"}}',
       },
@@ -600,6 +656,111 @@ test("discovery pins the saved project root before scanning a registered service
         const { id, rootPath: savedRoot } = (await registered.json()).data
         try {
           const services = "/projects/" + id + "/services"
+          const draftRoute = services + "/discovery"
+          const workdir = path.join(savedRoot, "Service")
+          const scanDraft = (workingDirectory: string, header = true) =>
+            handleServiceGateway(
+              new Request("http://localhost:7700/api" + draftRoute, {
+                method: "POST",
+                headers: {
+                  Host: "localhost:7700",
+                  "Content-Type": "application/json",
+                  ...(header ? { "X-DevStation-CSRF": "1" } : {}),
+                },
+                body: JSON.stringify({ workingDirectory }),
+              }),
+              { kind: "directory-discovery", projectId: id },
+              env,
+              (input, init) =>
+                Promise.resolve(daemon.fetch(new Request(input, init)))
+            )
+          assert.equal((await scanDraft(workdir, false)).status, 403)
+          const auth = await daemon.request(new URL(draftRoute, config.url), {
+            method: "POST",
+            headers: {
+              Host: config.expectedHost,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ workingDirectory: workdir }),
+          })
+          assert.equal(auth.status, 401)
+          assert.equal((await scanDraft("relative")).status, 400)
+          assert.equal((await scanDraft(savedRoot + "-sibling")).status, 400)
+          assert.equal(
+            (await scanDraft(path.join(savedRoot, "Missing"))).status,
+            404
+          )
+          const rootResult = directoryDiscoveryResponseSchema.parse(
+            await (await scanDraft(savedRoot)).json()
+          ).data
+          assert.equal(rootResult.cwd, ".")
+          assert.ok(
+            rootResult.commands.some(({ name }) => name === "root-only")
+          )
+          const child = directoryDiscoveryResponseSchema.parse(
+            await (await scanDraft(workdir.toUpperCase())).json()
+          ).data
+          assert.equal(child.workingDirectory, workdir.toUpperCase())
+          assert.equal(child.cwd.toLowerCase(), "service")
+          assert.ok(child.technologies.some(({ name }) => name === "Next.js"))
+          assert.equal(
+            child.packageManagers.find(({ cwd }) => cwd === child.cwd)?.manager,
+            "pnpm"
+          )
+          assert.ok(!JSON.stringify(child).includes("secret body not returned"))
+          assert.ok(
+            !child.commands.some(({ category }) => category === "configured")
+          )
+          assert.equal(
+            await database.service.count({ where: { projectId: id } }),
+            0
+          )
+          assert.ok(
+            configurationCommands(child).every(
+              ({ label }) => !label.includes("root-only")
+            )
+          )
+          const withPnpm = {
+            ...child,
+            executables: [
+              {
+                executable: "pnpm",
+                status: "resolvable",
+                kind: "node-wrapper",
+              },
+            ] as typeof child.executables,
+          }
+          assert.deepEqual(recommendRunCommand(withPnpm, "FRONTEND")?.args, [
+            "run",
+            "dev",
+          ])
+          assert.equal(recommendRunCommand(withPnpm, "DATABASE"), undefined)
+          assert.equal(recommendRunCommand(withPnpm, "BACKEND"), undefined)
+          assert.equal(recommendRunCommand(withPnpm, "WORKER"), undefined)
+          assert.equal(
+            recommendRunCommand({ ...withPnpm, executables: [] }, "CUSTOM"),
+            undefined
+          )
+          assert.equal(
+            recommendRunCommand(
+              {
+                ...withPnpm,
+                warnings: [{ code: "PACKAGE_MANAGER_CONFLICT", source: null }],
+              },
+              "CUSTOM"
+            ),
+            undefined
+          )
+          assert.equal(
+            recommendRunCommand(
+              {
+                ...withPnpm,
+                commands: child.commands.filter(({ task }) => task !== "dev"),
+              },
+              "CUSTOM"
+            ),
+            undefined
+          )
           const created = await daemonRequest(services, {
             name: "Discovery fixture",
             category: "CUSTOM",
@@ -632,7 +793,6 @@ test("discovery pins the saved project root before scanning a registered service
             404
           )
           assert.equal(scans, 1)
-          const workdir = path.join(savedRoot, "Service")
           await database.project.update({
             where: { id },
             data: { rootPath: savedRoot.toLowerCase() },
@@ -675,6 +835,7 @@ test("discovery pins the saved project root before scanning a registered service
             try {
               const rejected = await scan()
               assert.equal(rejected.status, 409)
+              assert.equal((await scanDraft(workdir)).status, 409)
               assert.deepEqual(await rejected.json(), {
                 ok: false,
                 error: {
@@ -1208,7 +1369,7 @@ test("coalesces and bounds active scans, supports independent cancellation, and 
   const third = subject.discover(projectId, randomUUID(), right.signal)
   const timeout = assert.rejects(third, { code: "SCAN_TIMEOUT" })
   await assert.rejects(
-    subject.discover(projectId, randomUUID(), right.signal),
+    subject.discoverDirectory(projectId, "C:\\Rejected", right.signal),
     { code: "SCAN_CAPACITY" }
   )
   assert.equal(releases.length, 3)

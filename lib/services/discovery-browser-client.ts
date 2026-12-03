@@ -1,6 +1,30 @@
-import { discoveryResponseSchema } from "../contracts/discovery.ts"
+import {
+  directoryDiscoveryResponseSchema,
+  discoveryResponseSchema,
+} from "../contracts/discovery.ts"
 import { errorEnvelopeSchema } from "../contracts/api.ts"
-import { ServiceApiError } from "./browser-client.ts"
+import { requestService, ServiceApiError } from "./browser-client.ts"
+
+export async function fetchDirectoryDiscovery(
+  projectId: string,
+  workingDirectory: string,
+  signal: AbortSignal
+) {
+  const { data } = await requestService(
+    `/api/projects/${encodeURIComponent(projectId)}/services/discovery`,
+    directoryDiscoveryResponseSchema,
+    { method: "POST", body: JSON.stringify({ workingDirectory }), signal }
+  )
+  if (
+    data.projectId !== projectId.toLowerCase() ||
+    data.workingDirectory !== workingDirectory
+  )
+    throw new ServiceApiError(
+      "STALE_DISCOVERY",
+      "The discovery result belongs to a different directory."
+    )
+  return data
+}
 
 export const discoveryKey = (
   projectId: string,

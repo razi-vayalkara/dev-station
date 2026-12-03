@@ -1,10 +1,24 @@
-import type { Prisma, PrismaClient, Service } from "../../generated/prisma/client.ts"
+import type {
+  Prisma,
+  PrismaClient,
+  Service,
+} from "../../generated/prisma/client.ts"
 import { getDatabaseClient } from "./client.ts"
 import { parseServiceConfiguration } from "../services/configuration.ts"
+import {
+  newPreCommandsSchema,
+  preCommandsUpdateSchema,
+  type PreCommandInput,
+} from "../contracts/services.ts"
 
 export class ServicePersistenceError extends Error {
   constructor(
-    readonly code: "PROJECT_NOT_FOUND" | "SERVICE_NOT_FOUND" | "SERVICE_ALREADY_EXISTS" | "INVALID_PORT_CONFIGURATION",
+    readonly code:
+      | "PROJECT_NOT_FOUND"
+      | "SERVICE_NOT_FOUND"
+      | "SERVICE_ALREADY_EXISTS"
+      | "INVALID_PORT_CONFIGURATION"
+      | "INVALID_PRE_COMMANDS",
     message: string
   ) {
     super(message)
@@ -13,16 +27,38 @@ export class ServicePersistenceError extends Error {
 }
 
 function isPrismaCode(error: unknown, code: string): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === code
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === code
+  )
 }
 
 async function requireProject(projectId: string, database: PrismaClient) {
-  const project = await database.project.findUnique({ where: { id: projectId }, select: { id: true, rootPath: true } })
-  if (!project) throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
+  const project = await database.project.findUnique({
+    where: { id: projectId },
+    select: { id: true, rootPath: true },
+  })
+  if (!project)
+    throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
   return project
 }
 
-function configuration(service: Pick<Service, "name" | "category" | "workingDirectory" | "executable" | "arguments" | "configuredPort" | "portStrategy" | "portEnvironmentVariable" | "portArguments">) {
+function configuration(
+  service: Pick<
+    Service,
+    | "name"
+    | "category"
+    | "workingDirectory"
+    | "executable"
+    | "arguments"
+    | "configuredPort"
+    | "portStrategy"
+    | "portEnvironmentVariable"
+    | "portArguments"
+  >
+) {
   try {
     return parseServiceConfiguration({
       name: service.name,
@@ -36,52 +72,178 @@ function configuration(service: Pick<Service, "name" | "category" | "workingDire
       portArguments: service.portArguments,
     })
   } catch {
-    throw new ServicePersistenceError("INVALID_PORT_CONFIGURATION", "The service configuration is inconsistent.")
+    throw new ServicePersistenceError(
+      "INVALID_PORT_CONFIGURATION",
+      "The service configuration is inconsistent."
+    )
   }
 }
 
-export async function listServices(projectId: string, database: PrismaClient = getDatabaseClient()): Promise<Service[]> {
+const include = {
+  preCommands: {
+    orderBy: { position: "asc" },
+    select: { id: true, executable: true, arguments: true },
+  },
+} as const satisfies Prisma.ServiceInclude
+
+export async function listServices(
+  projectId: string,
+  database: PrismaClient = getDatabaseClient()
+) {
   await requireProject(projectId, database)
-  return database.service.findMany({ where: { projectId }, orderBy: [{ name: "asc" }, { createdAt: "asc" }, { id: "asc" }] })
+  return database.service.findMany({
+    where: { projectId },
+    orderBy: [{ name: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    include,
+  })
 }
 
-export async function getService(projectId: string, serviceId: string, database: PrismaClient = getDatabaseClient()): Promise<Service> {
+export async function getService(
+  projectId: string,
+  serviceId: string,
+  database: PrismaClient = getDatabaseClient()
+) {
   await requireProject(projectId, database)
-  const service = await database.service.findFirst({ where: { id: serviceId, projectId } })
-  if (!service) throw new ServicePersistenceError("SERVICE_NOT_FOUND", "Service not found.")
+  const service = await database.service.findFirst({
+    where: { id: serviceId, projectId },
+    include,
+  })
+  if (!service)
+    throw new ServicePersistenceError("SERVICE_NOT_FOUND", "Service not found.")
   return service
 }
 
-export async function createService(projectId: string, input: Omit<Prisma.ServiceUncheckedCreateInput, "projectId">, database: PrismaClient = getDatabaseClient()): Promise<Service> {
+type CreateInput = Omit<
+  Prisma.ServiceUncheckedCreateInput,
+  "projectId" | "preCommands"
+> & {
+  preCommands?: Omit<PreCommandInput, "id">[]
+}
+type UpdateInput = Omit<Prisma.ServiceUncheckedUpdateInput, "preCommands"> & {
+  preCommands?: PreCommandInput[]
+}
+
+function invalidPreCommands() {
+  return new ServicePersistenceError(
+    "INVALID_PRE_COMMANDS",
+    "The pre-command collection is invalid for this service."
+  )
+}
+
+export async function createService(
+  projectId: string,
+  { preCommands = [], ...input }: CreateInput,
+  database: PrismaClient = getDatabaseClient()
+) {
   await requireProject(projectId, database)
   configuration(input as Parameters<typeof configuration>[0])
+  const commands = newPreCommandsSchema.safeParse(preCommands)
+  if (!commands.success) throw invalidPreCommands()
   try {
-    return await database.service.create({ data: { ...input, projectId } })
+    return await database.service.create({
+      data: {
+        ...input,
+        projectId,
+        preCommands: {
+          create: commands.data.map((command, position) => ({
+            ...command,
+            position,
+          })),
+        },
+      },
+      include,
+    })
   } catch (error) {
-    if (isPrismaCode(error, "P2002")) throw new ServicePersistenceError("SERVICE_ALREADY_EXISTS", "A service with that name already exists in this project.")
-    if (isPrismaCode(error, "P2003")) throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
+    if (isPrismaCode(error, "P2002"))
+      throw new ServicePersistenceError(
+        "SERVICE_ALREADY_EXISTS",
+        "A service with that name already exists in this project."
+      )
+    if (isPrismaCode(error, "P2003"))
+      throw new ServicePersistenceError(
+        "PROJECT_NOT_FOUND",
+        "Project not found."
+      )
     throw error
   }
 }
 
-export async function updateService(projectId: string, serviceId: string, input: Prisma.ServiceUncheckedUpdateInput, database: PrismaClient = getDatabaseClient()): Promise<Service> {
-  const existing = await getService(projectId, serviceId, database)
-  configuration({ ...existing, ...input } as Parameters<typeof configuration>[0])
+export async function updateService(
+  projectId: string,
+  serviceId: string,
+  { preCommands, ...input }: UpdateInput,
+  database: PrismaClient = getDatabaseClient()
+) {
+  await requireProject(projectId, database)
+  const commands = preCommandsUpdateSchema.optional().safeParse(preCommands)
+  if (!commands.success) throw invalidPreCommands()
   try {
-    return await database.service.update({ where: { id: serviceId }, data: input })
+    return await database.$transaction(async (transaction) => {
+      const rows = await transaction.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "Service"
+        WHERE "id" = ${serviceId}::uuid AND "projectId" = ${projectId}::uuid
+        FOR UPDATE
+      `
+      if (!rows.length)
+        throw new ServicePersistenceError(
+          "SERVICE_NOT_FOUND",
+          "Service not found."
+        )
+      const existing = await transaction.service.findUniqueOrThrow({
+        where: { id: serviceId },
+        include,
+      })
+      configuration({ ...existing, ...input } as Parameters<
+        typeof configuration
+      >[0])
+      if (commands.data !== undefined) {
+        const ownedIds = new Set(existing.preCommands.map(({ id }) => id))
+        if (commands.data.some(({ id }) => id && !ownedIds.has(id)))
+          throw invalidPreCommands()
+        await transaction.servicePreCommand.deleteMany({ where: { serviceId } })
+        await transaction.servicePreCommand.createMany({
+          data: commands.data.map((command, position) => ({
+            ...command,
+            serviceId,
+            position,
+          })),
+        })
+      }
+      return transaction.service.update({
+        where: { id: serviceId },
+        data: { ...input, updatedAt: new Date() },
+        include,
+      })
+    })
   } catch (error) {
-    if (isPrismaCode(error, "P2002")) throw new ServicePersistenceError("SERVICE_ALREADY_EXISTS", "A service with that name already exists in this project.")
-    if (isPrismaCode(error, "P2025")) throw new ServicePersistenceError("SERVICE_NOT_FOUND", "Service not found.")
+    if (isPrismaCode(error, "P2002"))
+      throw new ServicePersistenceError(
+        "SERVICE_ALREADY_EXISTS",
+        "A service with that name already exists in this project."
+      )
+    if (isPrismaCode(error, "P2025"))
+      throw new ServicePersistenceError(
+        "SERVICE_NOT_FOUND",
+        "Service not found."
+      )
     throw error
   }
 }
 
-export async function removeService(projectId: string, serviceId: string, database: PrismaClient = getDatabaseClient()): Promise<void> {
+export async function removeService(
+  projectId: string,
+  serviceId: string,
+  database: PrismaClient = getDatabaseClient()
+): Promise<void> {
   await getService(projectId, serviceId, database)
   try {
     await database.service.delete({ where: { id: serviceId } })
   } catch (error) {
-    if (isPrismaCode(error, "P2025")) throw new ServicePersistenceError("SERVICE_NOT_FOUND", "Service not found.")
+    if (isPrismaCode(error, "P2025"))
+      throw new ServicePersistenceError(
+        "SERVICE_NOT_FOUND",
+        "Service not found."
+      )
     throw error
   }
 }

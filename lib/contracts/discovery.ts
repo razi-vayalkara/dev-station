@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { successEnvelopeSchema } from "./api.ts"
-import { projectIdSchema } from "./projects.ts"
+import { projectIdSchema, windowsAbsolutePathSchema } from "./projects.ts"
 import { serviceIdSchema } from "./services.ts"
 
 export const DISCOVERY_RESPONSE_BYTES = 256 * 1024
@@ -152,3 +152,96 @@ export const discoveryResponseSchema = successEnvelopeSchema(
 )
 export type DiscoveryResult = z.infer<typeof discoveryResultSchema>
 export type DiscoveryCommand = z.infer<typeof command>
+
+export const directoryDiscoveryInputSchema = z.strictObject({
+  workingDirectory: windowsAbsolutePathSchema,
+})
+
+export const configurationExecutables = [
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "bun",
+  "node",
+  "python",
+  "uv",
+  "poetry",
+  "flutter",
+  "dart",
+  "docker",
+  "go",
+  "cargo",
+  "dotnet",
+  "mvn",
+  "gradle",
+  "composer",
+] as const
+const executableAvailability = z.strictObject({
+  executable: z.enum(configurationExecutables),
+  status: z.enum(["resolvable", "missing", "unsupported", "unverified"]),
+  kind: z.enum(["native", "node-wrapper"]).nullable(),
+})
+
+const directoryDiscoveryEvidenceSchema = discoveryResultSchema
+  .pick({
+    projectId: true,
+    projectRevision: true,
+    technologies: true,
+    packageManagers: true,
+    commands: true,
+    warnings: true,
+  })
+  .extend({
+    workingDirectory: windowsAbsolutePathSchema,
+    cwd: relative,
+    executables: z
+      .array(executableAvailability)
+      .max(configurationExecutables.length),
+  })
+export const runCommandRecommendationsSchema = z.strictObject({
+  FRONTEND: digest.nullable(),
+  BACKEND: digest.nullable(),
+  DATABASE: digest.nullable(),
+  WORKER: digest.nullable(),
+  CUSTOM: digest.nullable(),
+})
+export const directoryDiscoveryResultSchema = directoryDiscoveryEvidenceSchema
+  .extend({
+    recommendations: runCommandRecommendationsSchema,
+  })
+  .superRefine(({ commands, recommendations, cwd, executables }, context) => {
+    const resolvable = new Set<string>(
+      executables
+        .filter(({ status }) => status === "resolvable")
+        .map(({ executable }) => executable)
+    )
+    const applicable = new Set(
+      commands
+        .filter(
+          (command) =>
+            command.cwd === cwd &&
+            command.category !== "configured" &&
+            command.invocation &&
+            resolvable.has(command.invocation.executable)
+        )
+        .map(({ id }) => id)
+    )
+    for (const [category, id] of Object.entries(recommendations)) {
+      if (id !== null && !applicable.has(id))
+        context.addIssue({
+          code: "custom",
+          path: ["recommendations", category],
+          message: "Recommendation must reference a returned command.",
+        })
+    }
+  })
+export const directoryDiscoveryResponseSchema = successEnvelopeSchema(
+  directoryDiscoveryResultSchema
+)
+export type DirectoryDiscoveryResult = z.infer<
+  typeof directoryDiscoveryResultSchema
+>
+export type DirectoryDiscoveryEvidence = z.infer<
+  typeof directoryDiscoveryEvidenceSchema
+>

@@ -29,6 +29,8 @@ const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
+const headed = process.argv.includes("--headed")
+const smartServiceOnly = process.argv.includes("--smart-service")
 const token = randomBytes(32).toString("base64url")
 const children = new Set()
 const fixture = await mkdtemp(join(tmpdir(), "devstation-project-ui-"))
@@ -46,6 +48,8 @@ let isolatedNextDir
 let originalClipboard
 let discardEnvironment = false
 const screenshots = process.env.DEVSTATION_WORKSPACE_SCREENSHOTS
+const serviceScreenshots =
+  process.env.DEVSTATION_SERVICE_CONFIGURATION_SCREENSHOTS
 const welcome = "[data-home-workspace]"
 const recentLinks = "[aria-labelledby=home-recent-heading] a"
 const management = "[data-project-management-dialog]"
@@ -549,20 +553,127 @@ async function setViewport(width, height) {
     deviceScaleFactor: 1,
     mobile: false,
   })
+  await evaluate(
+    "new Promise(resolve => { const timer = setTimeout(() => resolve(true), 100); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(true) })); })"
+  )
 }
 
 async function capture(name) {
-  if (!screenshots) return
+  const destination = name.startsWith("pre-commands-")
+    ? (serviceScreenshots ?? screenshots)
+    : screenshots
+  if (!destination) return
   await evaluate(`Promise.allSettled(
     [...document.querySelectorAll('[data-slot="dialog-content"], [data-slot="dropdown-menu-content"]')]
       .flatMap(el => el.getAnimations().map(animation => animation.finished))
   ).then(() => true)`)
-  await mkdir(screenshots, { recursive: true })
+  await mkdir(destination, { recursive: true })
   const { data } = await command("Page.captureScreenshot", { format: "png" })
   await writeFile(
-    join(screenshots, nextMode + "-" + name + ".png"),
+    join(destination, nextMode + "-" + name + ".png"),
     Buffer.from(data, "base64")
   )
+}
+
+async function chooseCommand(label, query, choice, keyboard = false) {
+  await press(label)
+  const search =
+    '[role="combobox"][aria-label=' +
+    literal("Search " + label.toLowerCase()) +
+    "]"
+  await fill(search, query)
+  const option = control(choice, '[role="listbox"]')
+  await waitFor(() => evaluate("!!(" + option + ")"), choice)
+  if (keyboard) await key("Enter", 13)
+  else await click(option, choice)
+  await waitFor(
+    () => evaluate("!(" + selector(search) + ")"),
+    "selector closes"
+  )
+}
+
+async function measurePreCommands(state) {
+  const measurements = []
+  for (const theme of ["light", "dark", "system"]) {
+    await evaluate(`(() => {
+      localStorage.setItem('theme', ${literal(theme)})
+      window.dispatchEvent(new StorageEvent('storage', { key: 'theme', newValue: ${literal(theme)} }))
+    })()`)
+    await waitFor(
+      () =>
+        evaluate(
+          `document.documentElement.classList.contains(${literal(theme === "dark" ? "dark" : "light")})`
+        ),
+      theme + " form theme"
+    )
+    for (const [width, height] of viewportMatrix) {
+      await setViewport(width, height)
+      const result = await evaluate(`(() => {
+        const editor = document.querySelector('[data-pre-command-editor]')
+        const dialog = editor.closest('[role=dialog]')
+        const rows = [...editor.querySelectorAll('[data-pre-command-row]')]
+        const add = [...editor.querySelectorAll('button')].find(el => el.innerText === 'Add pre-command')
+        const rect = el => el.getBoundingClientRect()
+        const borders = el => ['Top','Right','Bottom','Left'].map(side => parseFloat(getComputedStyle(el)['border' + side + 'Width']))
+        const within = (child, parent) => rect(child).left >= rect(parent).left - 0.5 && rect(child).right <= rect(parent).right + 0.5
+        return {
+          dialog: [rect(dialog).left, rect(dialog).top, rect(dialog).width, rect(dialog).height],
+          viewport: [innerWidth, innerHeight, visualViewport.width, visualViewport.height, devicePixelRatio],
+          dialogMaxHeight: getComputedStyle(dialog).maxHeight,
+          dialogScrolls: dialog.scrollHeight > dialog.clientHeight,
+          editor: rect(editor).width,
+          editorBorders: borders(editor),
+          rows: rows.length,
+          rowGap: parseFloat(getComputedStyle(editor).rowGap),
+          rowBorders: rows.map(borders),
+          rowBackgrounds: rows.map(row => getComputedStyle(row).backgroundColor),
+          selectorContainment: rows.every(row =>
+            [...row.querySelectorAll('[aria-label$=" executable"],[aria-label$=" command"]')].every(el => within(el, row))
+          ),
+          handleAlignment: rows.map(row => rect(row.firstElementChild).top - rect(row).top),
+          removeAlignment: rows.map(row => rect(row.lastElementChild).top - rect(row).top),
+          addBorders: borders(add),
+          addCenter: (rect(add).left + rect(add).width / 2) - (rect(editor).left + rect(editor).width / 2),
+          contained: within(editor, dialog) && rect(dialog).top >= 0 && rect(dialog).bottom <= innerHeight + 1,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+        }
+      })()`)
+      assert.ok(
+        result.contained && result.selectorContainment,
+        JSON.stringify({ theme, width, ...result })
+      )
+      assert.equal(result.rows, state)
+      assert.ok(
+        result.editorBorders.every((border) => border >= 0.75 && border <= 1.25)
+      )
+      assert.deepEqual(
+        result.rowBorders,
+        Array.from({ length: state }, () => [0, 0, 0, 0])
+      )
+      assert.deepEqual(
+        result.rowBackgrounds,
+        Array(state).fill("rgba(0, 0, 0, 0)")
+      )
+      assert.ok(result.rowGap > 0 && Math.abs(result.addCenter) <= 1)
+      assert.ok(result.handleAlignment.every((offset) => Math.abs(offset) <= 1))
+      assert.ok(result.removeAlignment.every((offset) => Math.abs(offset) <= 1))
+      assert.deepEqual(result.addBorders, [0, 0, 0, 0])
+      assert.equal(result.overflow, 0)
+      if (
+        state === 3 &&
+        ((width === 375 && theme === "dark") ||
+          (width === 1440 && theme === "light"))
+      ) {
+        await evaluate(
+          "document.querySelector('[data-pre-command-editor]').scrollIntoView({block:'center'})"
+        )
+        await capture(`pre-commands-${theme}-${width}`)
+      }
+      measurements.push({ theme, width, height, ...result })
+    }
+  }
+  console.log("Pre-command layout:", JSON.stringify({ state, measurements }))
+  await setViewport(1440, 900)
 }
 
 async function measureOverview() {
@@ -661,32 +772,364 @@ async function inspectLayout(label) {
       deviceScaleFactor: 1,
       mobile: false,
     })
+    await evaluate(`Promise.allSettled(
+      [...document.querySelectorAll('[role=dialog],[role=alertdialog]')]
+        .flatMap(element => element.getAnimations().map(animation => animation.finished))
+    ).then(() => true)`)
     assert.equal(
       await evaluate("document.documentElement.scrollWidth <= innerWidth"),
       true,
       label + " overflow at " + width
     )
     for (const box of await evaluate(
-      "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(el=>{const r=el.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1})"
+      "[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].map(el=>{const r=el.getBoundingClientRect();return {title:el.querySelector('h2')?.innerText, contained:r.left>=-1&&r.right<=innerWidth+1&&r.top>=-1&&r.bottom<=innerHeight+1, rect:[r.left,r.top,r.right,r.bottom],viewport:[innerWidth,innerHeight]}})"
     )) {
-      assert.equal(box, true, label + " dialog outside viewport at " + width)
+      assert.equal(
+        box.contained,
+        true,
+        label + " dialog outside viewport " + JSON.stringify(box)
+      )
     }
   }
 }
 
-try {
+async function verifySmartService(id, projectPath, dialog, manual) {
+  await see("Available")
+  await see("No services configured")
+  await press("Add Service", "main")
+  await see("Add service", dialog)
+  assert.equal(await valueOf("#service-directory"), first)
+  await see("Next.js", dialog)
+  await see("npm run dev", dialog)
+  await command("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-color-scheme", value: "light" }],
+  })
+  await measurePreCommands(0)
+  await setViewport(375, 667)
+  await press("Run executable", dialog)
+  const executablePopup = '[role="dialog"][aria-label="Run executable options"]'
+  await waitFor(
+    () =>
+      evaluate(`(() => {
+    const options = ${selector(executablePopup)}
+    if (!options) return false
+    const bounds = options.getBoundingClientRect()
+    return bounds.width > 0 && bounds.height > 0 && bounds.left >= 0 &&
+      bounds.top >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight &&
+      options.contains(document.activeElement)
+  })()`),
+    "narrow executable popover containment and focus"
+  )
+  await key("Escape", 27)
+  await waitFor(
+    () => evaluate("!" + selector(executablePopup)),
+    "narrow popover Escape"
+  )
+  await setViewport(1440, 900)
+  await evaluate(`(() => {
+    const original = window.fetch
+    window.fetch = (input, init) => {
+      if (typeof input === 'string' && input.endsWith('/services/discovery') &&
+          JSON.parse(init.body).workingDirectory === ${literal(first)}) {
+        window.fetch = original
+        return original(input, {...init, signal: undefined}).then(response => new Promise(resolve => {
+          window.releaseOldDiscovery = () => resolve(response)
+        }))
+      }
+      return original(input, init)
+    }
+  })()`)
+  await press("Rescan", dialog)
+  await waitFor(
+    () => evaluate("typeof window.releaseOldDiscovery === 'function'"),
+    "old discovery response held"
+  )
+  await press("Browse", dialog)
+  await see("Select project folder", "body")
+  await fill(manual, serviceChild)
+  await key("Enter", 13)
+  await see("No child directories", "body")
+  assert.equal(
+    await evaluate("document.querySelectorAll('[role=dialog]').length"),
+    2
+  )
+  await press("Select Folder", "body")
+  await waitFor(
+    () => evaluate("document.activeElement.textContent.trim()==='Browse'"),
+    "service folder focus restoration"
+  )
+  assert.equal(await valueOf("#service-directory"), serviceChild)
+  await see("npm run dev", dialog)
+  await evaluate("window.releaseOldDiscovery()")
+  await chooseCommand("Run executable", "npm", "npm", true)
+  await chooseCommand("Run command", "build", "run build")
+  await see("npm run build", dialog)
+  await fill("#service-directory", first)
+  await see("npm run build", dialog)
+  await see("Your configured run command has been kept.", dialog)
+  await fill("#service-directory", serviceChild)
+  await see("Technology detected.", dialog)
+  await press("Apply recommendation", dialog)
+  await see("npm run dev", dialog)
+
+  await evaluate(`(() => {
+    const original = window.fetch
+    window.fetch = (input, init) => {
+      if (typeof input !== 'string' || !input.endsWith('/services/discovery')) return original(input, init)
+      window.fetch = original
+      return Promise.resolve(new Response(JSON.stringify({ ok: false, error: { code: 'DAEMON_UNAVAILABLE', message: 'Discovery unavailable.' } }), { status: 503 }))
+    }
+  })()`)
+  await press("Rescan", dialog)
+  await see(
+    "Discovery unavailable. You can configure the command manually.",
+    dialog
+  )
+  await chooseCommand(
+    "Run executable",
+    "custom executable",
+    "Custom executable"
+  )
+  await fill("#service-executable", process.execPath)
+  await chooseCommand("Run command", "custom command", "Custom command")
+  await press("Add argument", dialog)
+  await fill("#base-argument-0", "two words")
+  await see('"two words"', dialog)
+  await press("Rescan", dialog)
+  await see("Technology detected.", dialog)
+  assert.equal(await valueOf("#service-executable"), process.execPath)
+  assert.equal(await valueOf("#base-argument-0"), "two words")
+  await press("Apply recommendation", dialog)
+
+  await press("Add pre-command", dialog)
+  await chooseCommand("Pre-command 1 executable", "npm", "npm")
+  await chooseCommand("Pre-command 1 command", "build", "run build")
+  await measurePreCommands(1)
+  await press("Add pre-command", dialog)
+  await chooseCommand("Pre-command 2 executable", "npm", "npm")
+  await chooseCommand("Pre-command 2 command", "build", "run build")
+  await press("Add pre-command", dialog)
+  await chooseCommand(
+    "Pre-command 3 executable",
+    "custom executable",
+    "Custom executable"
+  )
+  const thirdRow = '[aria-label="Pre-command 3"]'
+  await fill(thirdRow + ' input[id$="-executable"]', process.execPath)
+  await chooseCommand(
+    "Pre-command 3 command",
+    "custom command",
+    "Custom command"
+  )
+  await press("Add argument", thirdRow)
+  await fill(thirdRow + ' input[id$="-argument-0"]', 'quoted "argument"')
+  await measurePreCommands(3)
+
+  const rowKeys = () =>
+    evaluate(
+      "[...document.querySelectorAll('[data-pre-command-row]')].map(el => el.dataset.preCommandRow)"
+    )
+  const keys = await rowKeys()
+  await evaluate(control("Reorder pre-command 3", dialog) + ".focus()")
+  await key("ArrowUp", 38)
+  await waitFor(
+    () =>
+      evaluate(
+        "document.activeElement.getAttribute('aria-label') === 'Reorder pre-command 2'"
+      ),
+    "move retains keyboard focus"
+  )
+  assert.deepEqual(await rowKeys(), [keys[0], keys[2], keys[1]])
+  const dragPoints = await evaluate(`(() => {
+    const editor = document.querySelector('[data-pre-command-editor]')
+    editor.scrollIntoView({block:'center'})
+    const rows = editor.querySelectorAll('[data-pre-command-row]')
+    return [rows[0].firstElementChild, rows[2].firstElementChild].map(el => {
+      const r = el.getBoundingClientRect()
+      return {x: r.left + r.width / 2, y: r.top + r.height / 2}
+    })
+  })()`)
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    ...dragPoints[0],
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+    ...dragPoints[0],
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    button: "left",
+    buttons: 1,
+    ...dragPoints[1],
+  })
+  await command("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    ...dragPoints[1],
+  })
+  assert.deepEqual(await rowKeys(), [keys[2], keys[1], keys[0]])
+  await see("Pre-command execution is not available yet.", dialog)
+  assert.equal(
+    await evaluate(
+      selector('[aria-label="Pre-command order"]') + ".children.length"
+    ),
+    3
+  )
+  await fill("#service-name", "Browser UI service")
+  await press("Create service", dialog)
+  await see("Browser UI service")
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "service creation dismissal"
+  )
+  await press("View details for Browser UI service", "main")
+  await waitFor(
+    () =>
+      evaluate(
+        `location.pathname === ${literal(`/projects/${id}/services/`)} + document.querySelector('[data-service-details]')?.dataset.serviceDetails`
+      ),
+    "service details route"
+  )
+  await see("Working directory")
+  await see("Command preview")
+  await see("Pre-commands")
+  const detailWithPreCommands = await evaluate("location.pathname")
+  const savedUrl = new URL("/api" + detailWithPreCommands, app)
+  const saved = await waitFor(
+    async () => (await json(savedUrl))?.data,
+    "persisted service configuration"
+  )
+  assert.deepEqual(saved.arguments, ["run", "dev"])
+  assert.deepEqual(
+    saved.preCommands.map(({ executable, arguments: args }) => [
+      executable,
+      args,
+    ]),
+    [
+      [process.execPath, ['quoted "argument"']],
+      ["npm", ["run", "build"]],
+      ["npm", ["run", "build"]],
+    ]
+  )
+  await navigate(detailWithPreCommands)
+  await see("Pre-commands")
+  await waitFor(
+    () =>
+      evaluate(
+        `(${control("Start", overview)})?.disabled && (${control("Restart", overview)})?.disabled`
+      ),
+    "Overview startup actions disabled"
+  )
+  const runtimeOperation = (url) =>
+    fetch(url, { method: "POST", headers: { "X-DevStation-CSRF": "1" } })
+  for (const operation of ["start", "restart"]) {
+    const response = await runtimeOperation(
+      new URL(savedUrl.href + "/" + operation)
+    )
+    assert.equal(response.status, 409)
+    assert.equal(
+      (await response.json()).error.code,
+      "PRE_COMMAND_EXECUTION_UNAVAILABLE"
+    )
+  }
+  const eligible = await fetch(new URL(`/api/projects/${id}/services`, app), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+    body: JSON.stringify({
+      name: "Eligible service fixture",
+      category: "CUSTOM",
+      workingDirectory: serviceChild,
+      executable: process.execPath,
+      arguments: ["-e", "setInterval(() => {}, 1000)"],
+    }),
+  })
+  assert.equal(eligible.status, 201)
+  const eligibleId = (await eligible.json()).data.id
+  const eligibleUrl = new URL(`/api/projects/${id}/services/${eligibleId}`, app)
+  await navigate(projectPath)
+  await see("Eligible service fixture")
+  assert.ok(
+    await evaluate(`(${control("Start Browser UI service", "main")})?.disabled`)
+  )
+  await press("Start All", "main")
+  await see(
+    "Browser UI service — Pre-command execution is not available yet.",
+    "main"
+  )
+  await waitFor(async () => {
+    const runtime = await json(new URL(eligibleUrl.href + "/runtime"))
+    return runtime?.data.status === "RUNNING"
+  }, "Start All started the eligible service")
+  assert.equal(
+    (await runtimeOperation(new URL(eligibleUrl.href + "/stop"))).status,
+    200
+  )
+  assert.equal(
+    (
+      await fetch(eligibleUrl, {
+        method: "DELETE",
+        headers: { "X-DevStation-CSRF": "1" },
+      })
+    ).status,
+    200
+  )
+  await navigate(detailWithPreCommands)
+  await see("Pre-commands")
+  const editOverview = control("Edit service", overview)
+  await press("Edit service", overview)
+  await see("Edit service", dialog)
+  assert.equal(await valueOf("#service-name"), "Browser UI service")
+  assert.deepEqual(
+    await rowKeys(),
+    saved.preCommands.map(({ id }) => "pre-" + id)
+  )
+  await evaluate(control("Reorder pre-command 1", dialog) + ".focus()")
+  await key("ArrowDown", 40)
+  await press("Save changes", dialog)
+  await waitFor(async () => {
+    const current = (await json(savedUrl))?.data
+    return current?.preCommands[1]?.id === saved.preCommands[0].id
+  }, "reordered command persistence")
+  await press("Edit service", overview)
+  await see("Edit service", dialog)
+  for (let index = 3; index > 0; index--)
+    await press(`Remove pre-command ${index}`, dialog)
+  await waitFor(
+    () => evaluate("document.activeElement.innerText === 'Add pre-command'"),
+    "removed row restores Add button focus"
+  )
+  await press("Save changes", dialog)
+  await waitFor(
+    () => evaluate("!document.querySelector('[role=dialog]')"),
+    "service edit dismissal"
+  )
+  assert.deepEqual((await json(savedUrl)).data.preCommands, [])
+  await waitFor(
+    () => evaluate(`document.activeElement === (${editOverview})`),
+    "overview edit focus restoration"
+  )
+  return savedUrl
+}
+
+async function verifyBrowser() {
   await database.connect()
   connected = true
   assert.equal(
     (await database.query("SELECT current_database() AS name")).rows[0].name,
     "devstation_test"
   )
-  assert.equal(
-    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
-      .rows[0].count,
-    0,
-    "Empty test database required for empty-state assertion"
-  )
+  if (!smartServiceOnly)
+    assert.equal(
+      (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
+        .rows[0].count,
+      0,
+      "Empty test database required for empty-state assertion"
+    )
   await Promise.all([first, second, moved, large].map((dir) => mkdir(dir)))
   await mkdir(serviceChild)
   await Promise.all(
@@ -695,6 +1138,24 @@ try {
     )
   )
   await writeFile(join(first, "fixture.txt"), "keep this file")
+  await writeFile(
+    join(first, "package.json"),
+    JSON.stringify({
+      name: "service-root-fixture",
+      packageManager: "npm@11.0.0",
+      dependencies: { next: "16.0.0" },
+      scripts: { dev: "fixture body", lint: "fixture body" },
+    })
+  )
+  await writeFile(
+    join(serviceChild, "package.json"),
+    JSON.stringify({
+      name: "service-child-fixture",
+      packageManager: "npm@11.0.0",
+      dependencies: { next: "16.0.0" },
+      scripts: { dev: "fixture body", build: "fixture body" },
+    })
+  )
 
   app.port = String(await port())
   upstream.port = String(await port())
@@ -749,13 +1210,13 @@ try {
     signal: AbortSignal.timeout(5_000),
   })
   assert.equal(unauthorized.status, 401)
-  await unauthorized.body.cancel()
+  assert.equal((await unauthorized.json()).ok, false)
   const authorized = await fetch(liveUrl, {
     headers: { Authorization: "Bearer " + token },
     signal: AbortSignal.timeout(5_000),
   })
   assert.equal(authorized.status, 200)
-  await authorized.body.cancel()
+  assert.equal((await authorized.json()).ok, true)
   console.log("Compiled daemon liveness and browser gateway readiness passed")
 
   const profile = join(fixture, "browser-profile")
@@ -770,11 +1231,12 @@ try {
   start(
     browserPath,
     [
-      "--headless=new",
+      ...(headed ? [] : ["--headless=new"]),
       ...(process.env.DEVSTATION_BROWSER_NO_SANDBOX === "1"
         ? ["--no-sandbox"]
         : []),
       "--disable-gpu",
+      "--force-device-scale-factor=1",
       "--no-first-run",
       "--no-default-browser-check",
       "--remote-debugging-port=0",
@@ -841,6 +1303,50 @@ try {
   for (const domain of ["Page", "Runtime", "Network"])
     await command(domain + ".enable")
   console.log("Browser:", (await command("Browser.getVersion")).product)
+  if (smartServiceOnly) {
+    const response = await fetch(new URL("/api/projects", app), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+      body: JSON.stringify({ name, rootPath: first }),
+    })
+    assert.equal(response.status, 201)
+    const { id } = (await response.json()).data
+    const projectPath = "/projects/" + id
+    await setViewport(1440, 900)
+    await navigate(projectPath)
+    const serviceUrl = await verifySmartService(
+      id,
+      projectPath,
+      '[role="dialog"]',
+      '[aria-label="Absolute directory path"]'
+    )
+    const configured = await fetch(serviceUrl, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-DevStation-CSRF": "1" },
+      body: JSON.stringify({
+        executable: process.execPath,
+        arguments: ["-e", "setInterval(() => {}, 1000)"],
+      }),
+    })
+    assert.equal(configured.status, 200)
+    await press("Start", overview)
+    await waitFor(
+      async () =>
+        (await json(new URL(serviceUrl.href + "/runtime")))?.data.status ===
+        "RUNNING",
+      "ordinary managed startup"
+    )
+    await press("Stop", overview)
+    await waitFor(
+      async () =>
+        (await json(new URL(serviceUrl.href + "/runtime")))?.data.status ===
+        "STOPPED",
+      "ordinary managed stop"
+    )
+    await verifyBrowserTraffic()
+    console.log("Smart service configuration verified in " + nextMode + " mode")
+    return
+  }
   await command("Network.emulateNetworkConditions", {
     offline: false,
     latency: 280,
@@ -1038,61 +1544,7 @@ try {
     downloadThroughput: -1,
     uploadThroughput: -1,
   })
-  await see("Available")
-  await see("No services configured")
-  await press("Add Service", "main")
-  await see("Add service", dialog)
-  assert.equal(await valueOf("#service-directory"), first)
-  assert.equal(await valueOf("#service-executable"), "npm")
-  assert.deepEqual(
-    [await valueOf("#base-argument-0"), await valueOf("#base-argument-1")],
-    ["run", "dev"]
-  )
-  await press("Browse", dialog)
-  await see("Select project folder", "body")
-  await fill(manual, serviceChild)
-  await key("Enter", 13)
-  await see("No child directories", "body")
-  assert.equal(
-    await evaluate("document.querySelectorAll('[role=dialog]').length"),
-    2
-  )
-  await press("Select Folder", "body")
-  await waitFor(
-    () => evaluate("document.activeElement.textContent.trim()==='Browse'"),
-    "service folder focus restoration"
-  )
-  assert.equal(await valueOf("#service-directory"), serviceChild)
-  await fill("#service-name", "Browser UI service")
-  await press("Create service", dialog)
-  await see("Browser UI service")
-  await waitFor(
-    () => evaluate("!document.querySelector('[role=dialog]')"),
-    "service creation dismissal"
-  )
-  await press("View details for Browser UI service", "main")
-  await waitFor(
-    () =>
-      evaluate(
-        `location.pathname === ${literal(`/projects/${id}/services/`)} + document.querySelector('[data-service-details]')?.dataset.serviceDetails`
-      ),
-    "service details route"
-  )
-  await see("Working directory")
-  await see("Command preview")
-  const editOverview = control("Edit service", overview)
-  await press("Edit service", overview)
-  await see("Edit service", dialog)
-  assert.equal(await valueOf("#service-name"), "Browser UI service")
-  await press("Save changes", dialog)
-  await waitFor(
-    () => evaluate("!document.querySelector('[role=dialog]')"),
-    "service edit dismissal"
-  )
-  await waitFor(
-    () => evaluate(`document.activeElement === (${editOverview})`),
-    "overview edit focus restoration"
-  )
+  await verifySmartService(id, projectPath, dialog, manual)
   const environmentLabel = "Environment variables"
   const compactEnvironmentLabel = "Environment Variables for Browser UI service"
   const browserServiceId = await evaluate(
@@ -2555,6 +3007,13 @@ try {
     await navigate("/" + label.toLowerCase())
     await verifyBreadcrumb([label])
   }
+  await verifyBrowserTraffic()
+  console.log(
+    "Rendered registration, sidebar search, keyboard, Home, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
+  )
+}
+
+async function verifyBrowserTraffic() {
   for (const [status, path, requestId] of responses) {
     if (path.startsWith("/api/")) {
       const response = await command("Network.getResponseBody", {
@@ -2571,9 +3030,10 @@ try {
   assert.equal(tokenSeen, false, "Daemon credential reached the browser")
   assert.deepEqual(failures, [])
   assert.deepEqual(errors, [])
-  console.log(
-    "Rendered registration, sidebar search, keyboard, Home, CRUD, service safeguards, themes, responsive widths, recovery, and runtime checks passed"
-  )
+}
+
+try {
+  await verifyBrowser()
 } finally {
   if (socket?.readyState === WebSocket.OPEN) {
     if (originalClipboard !== undefined) {

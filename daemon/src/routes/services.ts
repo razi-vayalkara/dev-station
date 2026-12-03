@@ -91,6 +91,7 @@ function processStatus(error: ProcessControlError) {
       "SERVICE_BUSY",
       "PORT_CONFLICT",
       "ACTIVE_SERVICE_CONFIGURATION_LOCKED",
+      "PRE_COMMAND_EXECUTION_UNAVAILABLE",
       "PROCESS_TERMINATION_UNVERIFIED",
     ].includes(error.code)
   )
@@ -453,7 +454,7 @@ export function registerServiceRoutes(
         serviceId,
         async () => {
           const existing = await getService(ids.projectId, serviceId)
-          const input = { ...parsed.data }
+          const { preCommands, ...input } = parsed.data
           if (input.workingDirectory !== undefined) {
             const project = await getProject(ids.projectId)
             if (!project)
@@ -477,7 +478,10 @@ export function registerServiceRoutes(
               "INVALID_PORT_CONFIGURATION",
               "Port configuration is invalid."
             )
-          return updateService(ids.projectId, serviceId, input)
+          return updateService(ids.projectId, serviceId, {
+            ...input,
+            preCommands,
+          })
         }
       )
       return context.json({

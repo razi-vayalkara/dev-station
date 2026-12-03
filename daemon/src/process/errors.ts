@@ -5,6 +5,7 @@ export type ProcessErrorCode =
   | "SERVICE_BUSY"
   | "SERVICE_NOT_RUNNING"
   | "INVALID_RUNTIME_CONFIGURATION"
+  | "PRE_COMMAND_EXECUTION_UNAVAILABLE"
   | "EXECUTABLE_NOT_FOUND"
   | "UNSUPPORTED_EXECUTABLE"
   | "PROCESS_START_FAILED"
@@ -16,7 +17,10 @@ export type ProcessErrorCode =
   | "DAEMON_SHUTTING_DOWN"
 
 export class ProcessControlError extends Error {
-  constructor(readonly code: ProcessErrorCode, message: string) {
+  constructor(
+    readonly code: ProcessErrorCode,
+    message: string
+  ) {
     super(message)
     this.name = "ProcessControlError"
   }
@@ -24,6 +28,7 @@ export class ProcessControlError extends Error {
 
 export function sanitizedError(error: unknown): string {
   if (error instanceof ProcessControlError) return error.message.slice(0, 1_024)
-  if (error instanceof Error && error.name === "AbortError") return "The operation timed out."
+  if (error instanceof Error && error.name === "AbortError")
+    return "The operation timed out."
   return "The process operation failed."
 }
