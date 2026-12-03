@@ -1,5 +1,9 @@
 import type { z } from "zod"
-import { discoveryResponseSchema } from "../contracts/discovery.ts"
+import {
+  directoryDiscoveryInputSchema,
+  directoryDiscoveryResponseSchema,
+  discoveryResponseSchema,
+} from "../contracts/discovery.ts"
 
 import { projectIdSchema } from "../contracts/projects.ts"
 import {
@@ -22,6 +26,7 @@ export type ServiceGatewayOperation =
   | { kind: "service-create"; projectId: string }
   | { kind: "service-detail"; projectId: string; serviceId: string }
   | { kind: "service-discovery"; projectId: string; serviceId: string }
+  | { kind: "directory-discovery"; projectId: string }
   | { kind: "service-update"; projectId: string; serviceId: string }
   | { kind: "service-remove"; projectId: string; serviceId: string }
 
@@ -71,9 +76,16 @@ export async function handleServiceGateway(
     "service-create",
     "service-update",
     "service-remove",
+    "directory-discovery",
   ].includes(operation.kind)
   const invalid = validateRequest(request, mutation)
   if (invalid) return invalid
+  if (operation.kind === "directory-discovery" && request.method !== "POST")
+    return failure(
+      "METHOD_NOT_ALLOWED",
+      "The HTTP method is not supported.",
+      405
+    )
   if (operation.kind === "service-discovery") {
     if (request.method !== "GET")
       return failure(
@@ -146,6 +158,33 @@ export async function handleServiceGateway(
         )
       result = discovery
       schema = discoveryResponseSchema
+    } else if (operation.kind === "directory-discovery") {
+      const input = await parseBoundedJson(
+        request,
+        directoryDiscoveryInputSchema
+      )
+      if (!input?.success)
+        return failure(
+          "INVALID_SERVICE_DIRECTORY",
+          "An absolute working directory is required.",
+          400
+        )
+      const discovery = await client.getDirectoryDiscovery(
+        projectId.data,
+        input.data.workingDirectory,
+        request.signal
+      )
+      if (
+        discovery.data.projectId !== projectId.data.toLowerCase() ||
+        discovery.data.workingDirectory !== input.data.workingDirectory
+      )
+        return failure(
+          "INVALID_UPSTREAM_RESPONSE",
+          "The daemon returned an invalid response.",
+          502
+        )
+      result = discovery
+      schema = directoryDiscoveryResponseSchema
     } else if (operation.kind === "service-update") {
       const input = await parseBoundedJson(request, serviceUpdateSchema)
       if (!input?.success)
@@ -181,7 +220,10 @@ export async function handleServiceGateway(
           502
         )
       const code = error.upstreamCode ?? "DAEMON_REJECTED"
-      if (operation.kind === "service-discovery") {
+      if (
+        operation.kind === "service-discovery" ||
+        operation.kind === "directory-discovery"
+      ) {
         const known: Record<string, [number, string]> = {
           PROJECT_NOT_FOUND: [404, "Project not found."],
           SERVICE_NOT_FOUND: [404, "Service not found."],
@@ -239,6 +281,8 @@ export async function handleServiceGateway(
         INVALID_SERVICE_DIRECTORY:
           "The service directory must be inside the registered project directory.",
         INVALID_PORT_CONFIGURATION: "The port configuration is invalid.",
+        INVALID_PRE_COMMANDS:
+          "The pre-command collection is invalid for this service.",
         DIRECTORY_NOT_FOUND: "The directory does not exist.",
         DIRECTORY_NOT_ACCESSIBLE: "The directory is not accessible.",
         PROJECT_ROOT_CHANGED:

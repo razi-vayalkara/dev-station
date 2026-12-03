@@ -43,7 +43,9 @@ const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalFinal = process.argv.includes("--terminal-final")
 const discoveryOnly = process.argv.includes("--discovery")
-const nativeDesktop = process.argv.includes("--native-desktop")
+const nativePickerOnly = process.argv.includes("--native-picker")
+const nativeDesktop =
+  nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
 const projectParent = discoveryOnly ? join(fixture, "registered") : fixture
@@ -3227,6 +3229,121 @@ try {
     console.log(
       `terminal browser mode=${nextMode}, executed command, refreshed, terminated, and detached the project viewer`
     )
+  } else if (nativePickerOnly) {
+    await openBrowser(join(fixture, "edge-profile"))
+    await navigate("/settings")
+    await choose("document.querySelector('#file-picker')", "System Default")
+    const dialog = '[role="dialog"]'
+    const registration = "[data-project-management-dialog]"
+    const invalidHint = () =>
+      api("/api/filesystem/select-folder", {
+        method: "POST",
+        body: JSON.stringify({
+          initialDirectory: join(fixture, "missing-folder"),
+        }),
+      })
+    const admission = (status) =>
+      waitFor(
+        async () => (await invalidHint()).body.data?.status === status,
+        "native picker admission " + status
+      )
+    const beginPick = async (scope) => {
+      await press("Browse", scope)
+      await see("Waiting for Windows", scope)
+      await admission("busy")
+    }
+    const inside = join(projectRoot, "Service picker fixture")
+    await mkdir(inside)
+    await mkdir(join(fixture, "Outside picker fixture"))
+    await writeFile(
+      join(inside, "package.json"),
+      '{"name":"picker-fixture","scripts":{"dev":"fixture"}}'
+    )
+    await navigate(`/projects/${projectId}`)
+    await press("Add Service", "main")
+    await see("Add service", dialog)
+    const draftPath = inside.replaceAll("\\", "/")
+    await evaluate("document.querySelector('#service-directory').select()")
+    await command("Input.insertText", { text: draftPath })
+    await beginPick(dialog)
+    await invokeNativeFolderButton("1")
+    await waitFor(
+      () =>
+        evaluate(
+          `document.querySelector('#service-directory').value === ${literal(inside)}`
+        ),
+      "native service selection"
+    )
+    await see("Technology detected.", dialog)
+    await admission("invalid_hint")
+    await beginPick(dialog)
+    await invokeNativeFolderButton("1", true)
+    await see(
+      "The selected folder is inaccessible or outside the allowed project directory.",
+      dialog
+    )
+    assert.equal(
+      await evaluate("document.querySelector('#service-directory').value"),
+      inside
+    )
+    await admission("invalid_hint")
+    await beginPick(dialog)
+    await invokeNativeFolderButton("2")
+    await admission("invalid_hint")
+    await waitFor(
+      () =>
+        evaluate(
+          "!document.querySelector('[role=dialog]').innerText.includes('Waiting for Windows')"
+        ),
+      "native cancellation"
+    )
+    await beginPick(dialog)
+    await press("Cancel", dialog)
+    await waitFor(
+      () => evaluate("!document.querySelector('[role=dialog]')"),
+      "service dialog dismissed during picking"
+    )
+    await admission("invalid_hint")
+    console.log(
+      "Native service picker reopened after selection, containment rejection, cancellation and dialog dismissal."
+    )
+    await navigate("/projects/new")
+    await command("Page.bringToFront")
+    const createProject = control("Create Project...", "main")
+    await waitFor(
+      () => evaluate(`Boolean(${createProject})`),
+      "registration action"
+    )
+    await evaluate(`${createProject}.focus()`)
+    await command("Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await command("Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "Enter",
+      code: "Enter",
+      windowsVirtualKeyCode: 13,
+    })
+    await see("Create project", registration)
+    assert.equal(
+      await evaluate("document.querySelector('#project-path').value"),
+      ""
+    )
+    await beginPick(registration)
+    await invokeNativeFolderButton("2")
+    await admission("invalid_hint")
+    assert.equal(
+      await evaluate("document.querySelector('#project-path').value"),
+      ""
+    )
+    assert.equal(tokenSeen, false)
+    assert.deepEqual(browserErrors, [])
+    console.log(
+      "Blank registration reopened the native picker and cancellation released admission."
+    )
   } else if (tcpOnly) {
     await verifyTcp({
       app,
@@ -3317,12 +3434,19 @@ try {
         `settings overflow at ${width}px`
       )
     }
-    await navigate("/projects/new")
+    const registrationDialog = "[data-project-management-dialog]"
+    const openRegistration = async () => {
+      await navigate("/projects/new")
+      await press("Create Project...", "main")
+      await see("Create project", registrationDialog)
+    }
+    const registrationText = `document.querySelector(${literal(registrationDialog)})?.innerText`
+    await openRegistration()
     if (nativeDesktop) {
       await waitFor(
         () =>
           evaluate(
-            `Boolean(${control("Browse", "main")} && !${control("Browse", "main")}.disabled)`
+            `Boolean(${control("Browse", registrationDialog)} && !${control("Browse", registrationDialog)}.disabled)`
           ),
         "hydrated registration form"
       )
@@ -3337,7 +3461,7 @@ try {
           ),
         "native initial directory"
       )
-      await press("Browse", "main")
+      await press("Browse", registrationDialog)
       await waitFor(
         async () =>
           (
@@ -3363,13 +3487,10 @@ try {
       console.log(
         `native_picker_canonical_selection_ms=${Math.round(performance.now() - pickerOpened)}`
       )
-      await press("Browse", "main")
+      await press("Browse", registrationDialog)
       await invokeNativeFolderButton("2")
       await waitFor(
-        () =>
-          evaluate(
-            "!document.querySelector('main').innerText.includes('Waiting for Windows')"
-          ),
+        () => evaluate(`!${registrationText}.includes('Waiting for Windows')`),
         "native dialog cancellation"
       )
       assert.equal(
@@ -3381,7 +3502,10 @@ try {
       await mkdir(inside)
       await mkdir(join(fixture, "Outside picker fixture"))
       await navigate(`/projects/${projectId}`)
-      await see("View Logs", "main")
+      await waitFor(
+        () => evaluate(`Boolean(${control("View Logs", "main")})`),
+        "service row log action"
+      )
       await press("Add Service", "main")
       await see("Add service", "[role=dialog]")
       await evaluate("document.querySelector('#service-directory').select()")
@@ -3415,21 +3539,17 @@ try {
         inside
       )
       console.log("visible_windows_outside_service_folder_rejected=true")
-      await navigate("/projects/new")
+      await openRegistration()
     }
-    await press("Browse", "main")
+    await press("Browse", registrationDialog)
     await waitFor(
       () =>
         evaluate(
-          "document.querySelector('main')?.innerText.includes('Waiting for Windows') || document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"
+          `${registrationText}.includes('Waiting for Windows') || ${registrationText}.includes('Use DevStation Explorer')`
         ),
       "native picker request"
     )
-    if (
-      await evaluate(
-        "document.querySelector('main')?.innerText.includes('Waiting for Windows')"
-      )
-    ) {
+    if (await evaluate(`${registrationText}.includes('Waiting for Windows')`)) {
       const pending = await api("/api/filesystem/select-folder", {
         method: "POST",
         body: JSON.stringify({
@@ -3437,7 +3557,7 @@ try {
         }),
       })
       if (pending.body.data?.status === "busy") {
-        await press("Cancel selection", "main")
+        await press("Cancel selection", registrationDialog)
         await waitFor(
           async () =>
             (
@@ -3454,9 +3574,7 @@ try {
       } else {
         await waitFor(
           () =>
-            evaluate(
-              "document.querySelector('main')?.innerText.includes('Use DevStation Explorer')"
-            ),
+            evaluate(`${registrationText}.includes('Use DevStation Explorer')`),
           "native picker fallback"
         )
       }
@@ -3470,8 +3588,8 @@ try {
       "document.querySelector('#file-picker')",
       "DevStation Explorer"
     )
-    await navigate("/projects/new")
-    await press("Browse", "main")
+    await openRegistration()
+    await press("Browse", registrationDialog)
     await see("Select project folder", "[role=dialog]")
     const fixturePath = JSON.stringify(projectRoot)
     await evaluate(
@@ -3504,7 +3622,10 @@ try {
     )
     assert.match(await evaluate("location.pathname"), /projects\/new$/)
     await navigate(`/projects/${projectId}`)
-    await see("View Logs", "main")
+    await waitFor(
+      () => evaluate(`Boolean(${control("View Logs", "main")})`),
+      "service row log action"
+    )
     await press("Edit Project", "main")
     await see("Edit project", "[role=dialog]")
     await press("Browse", "[role=dialog]")

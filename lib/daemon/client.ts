@@ -1,6 +1,7 @@
 import type { z } from "zod"
 import {
   DISCOVERY_RESPONSE_BYTES,
+  directoryDiscoveryResponseSchema,
   discoveryResponseSchema,
 } from "../contracts/discovery.ts"
 import {
@@ -247,6 +248,20 @@ export class DaemonClient {
       discoveryResponseSchema,
       "GET",
       undefined,
+      signal
+    )
+  }
+
+  getDirectoryDiscovery(
+    projectId: string,
+    workingDirectory: string,
+    signal: AbortSignal
+  ) {
+    return this.request(
+      `/projects/${encodeURIComponent(projectId)}/services/discovery`,
+      directoryDiscoveryResponseSchema,
+      "POST",
+      { workingDirectory },
       signal
     )
   }

@@ -31,7 +31,9 @@ Work is delivered as a stack of small pull requests. Sequence describes dependen
 | PR-23       | `refactor/home-navigation-layout`     | `refactor/workspace-ui-refinements`   | Home and Navigation UI Refinements                                                                                             | PR-22                |
 | PR-24       | `refactor/service-overview-actions`   | `refactor/home-navigation-layout`     | Service Overview Action Refinements                                                                                            | PR-23                |
 | PR-25       | `feat/development-ports-workspace`    | `refactor/service-overview-actions`   | Development Ports Workspace                                                                                                    | PR-24                |
-| PR-26       | Planned                               | `feat/development-ports-workspace`    | Integrated Discovered Command Execution                                                                                        | PR-25                |
+| PR-26       | `feat/smart-service-configuration`    | `feat/development-ports-workspace`    | Smart Service Configuration                                                                                                    | PR-25                |
+| PR-27       | Planned                               | `feat/smart-service-configuration`    | Service Pre-Command Execution Pipeline                                                                                         | PR-26                |
+| PR-28       | Planned                               | PR-27 branch                          | Integrated Discovered Command Execution                                                                                        | PR-27                |
 
 PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
 

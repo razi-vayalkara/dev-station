@@ -1,5 +1,11 @@
 # DevStation Architecture
 
+## Smart service configuration
+
+A fixed project-scoped directory discovery operation shares the saved-service scanner, canonical directory checks, worker isolation, deadlines and admission limits. The response includes directory identity, bounded structured command descriptors, read-only executable resolution status and category-specific recommendations. The browser keeps explicit edits and saved commands independent of scan results.
+
+The service API saves pre-commands and main configuration in one transaction. Start and Restart check the persisted collection while holding the same per-service lock used by configuration changes. Start All uses the same guard for each service.
+
 ## Service stack discovery (PR-21)
 
 The daemon resolves service ownership and canonical paths before reading allowlisted manifests through a bounded reader. An ecosystem detector registry emits provenance and command descriptors into a validated, service-scoped response. The loopback gateway forwards a fixed authenticated request. TanStack Query keys include both record revisions. Scans are on demand and share only in-flight work. See [PR-21 discovery architecture](prs/PR-21-service-stack-discovery.md).

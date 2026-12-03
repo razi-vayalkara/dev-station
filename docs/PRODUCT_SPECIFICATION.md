@@ -1,5 +1,11 @@
 # DevStation Product Specification
 
+## Smart service configuration
+
+Add and Edit Service can discover technology from an accessible directory in the registered project. Available launchers and declared project commands can be searched independently. Add suggests a run command when discovery provides a compatible startup choice. Edit keeps the saved command until the user changes it or applies a recommendation.
+
+Services can store an ordered list of optional pre-commands and preview it with the main run command. Start and Restart are unavailable while pre-commands are configured. Start All reports those services individually and continues starting eligible services.
+
 ## Development Ports workspace
 
 Ports lists active managed development listeners and external development servers with verified process evidence. Search matches port, process, service and project. Selecting a listener opens a compact contextual header and starts the integrated Service Logs workspace in maximized mode when the associated execution captured output. The header stays visible during maximize and collapse. A stopped listener can retain its inspection and execution context while a replacement appears as a separate selectable listener.

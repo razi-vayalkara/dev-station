@@ -1,10 +1,10 @@
 "use client"
 
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, FolderOpen } from "lucide-react"
+import { ArrowLeft, Copy, FolderOpen } from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -20,7 +20,10 @@ import {
   ServiceApiError,
   serviceKeys,
 } from "@/lib/services/browser-client"
-import { createCommandPreview } from "@/lib/services/configuration"
+import {
+  createCommandPreview,
+  previewStructuredCommand,
+} from "@/lib/services/configuration"
 import {
   fetchProjectRuntime,
   runtimeKeys,
@@ -50,6 +53,7 @@ export function ServiceDetailsView({
   serviceId: string
 }) {
   const router = useRouter()
+  const [copyStatus, setCopyStatus] = useState("")
   const [launchEnvironment] = useExecutionEnvironment(projectId)
   const project = useQuery({
     queryKey: projectKeys.detail(projectId),
@@ -314,6 +318,53 @@ export function ServiceDetailsView({
             value={new Date(item.updatedAt).toLocaleString()}
           />
         </dl>
+        {item.preCommands.length > 0 && (
+          <div className="grid min-w-0 gap-1">
+            <h4 className="text-xs text-muted-foreground">Pre-commands</h4>
+            <ol className="list-inside list-decimal">
+              {item.preCommands.map((command, index) => {
+                const preview = previewStructuredCommand(
+                  command.executable,
+                  command.arguments
+                )
+                return (
+                  <li
+                    key={command.id}
+                    className="min-w-0 text-sm wrap-anywhere"
+                  >
+                    <code className="text-xs">{preview}</code>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`Copy pre-command ${index + 1}`}
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(preview)
+                          setCopyStatus("Pre-command copied.")
+                        } catch {
+                          setCopyStatus(
+                            "Could not copy the pre-command. Select its text to copy it manually."
+                          )
+                        }
+                      }}
+                    >
+                      <Copy />
+                    </Button>
+                  </li>
+                )
+              })}
+            </ol>
+            <p
+              role="status"
+              className={
+                copyStatus ? "text-xs text-muted-foreground" : "sr-only"
+              }
+            >
+              {copyStatus}
+            </p>
+          </div>
+        )}
         <div className="min-w-0">
           <p className="text-xs text-muted-foreground">Command preview</p>
           <pre className="mt-1 max-w-full overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">

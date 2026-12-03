@@ -628,6 +628,157 @@ test("manages project-scoped services through application persistence", async ()
   })
 })
 
+test("persists ordered pre-commands atomically with stable service-scoped identities", async () => {
+  await withProject(async (project) => {
+    const base = {
+      name: "Ordered commands",
+      category: ServiceCategory.CUSTOM,
+      workingDirectory: project.rootPath,
+      executable: "node",
+      arguments: ["main"],
+      configuredPort: null,
+      portStrategy: PortStrategy.MONITOR_ONLY,
+      portEnvironmentVariable: null,
+      portArguments: [],
+    }
+    const legacy = await database.service.create({
+      data: { ...base, name: "Legacy", projectId: project.id },
+    })
+    assert.deepEqual(
+      (await getService(project.id, legacy.id, database)).preCommands,
+      []
+    )
+    const duplicate = { executable: "npm.cmd", arguments: ["run", "build"] }
+    const custom = {
+      executable: "C:\\Program Files\\Fixture\\custom.exe",
+      arguments: ["", "two words", '"quoted"', "C:\\path\\", "日本語"],
+    }
+    const created = await createService(
+      project.id,
+      {
+        ...base,
+        preCommands: [duplicate, custom, duplicate],
+      },
+      database
+    )
+    const [first, second, third] = created.preCommands
+    assert.notEqual(first.id, third.id)
+    assert.deepEqual(
+      created.preCommands.map(({ executable, arguments: args }) => ({
+        executable,
+        arguments: args,
+      })),
+      [duplicate, custom, duplicate]
+    )
+    assert.deepEqual(
+      (await getService(project.id, created.id, database)).preCommands,
+      [first, second, third]
+    )
+    const other = await createService(
+      project.id,
+      { ...base, name: "Other", preCommands: [duplicate] },
+      database
+    )
+    await assert.rejects(
+      updateService(
+        project.id,
+        created.id,
+        {
+          name: "Must roll back",
+          preCommands: [other.preCommands[0], first],
+        },
+        database
+      ),
+      { code: "INVALID_PRE_COMMANDS" }
+    )
+    await assert.rejects(
+      updateService(
+        project.id,
+        created.id,
+        {
+          name: other.name,
+          preCommands: [third, second],
+        },
+        database
+      ),
+      { code: "SERVICE_ALREADY_EXISTS" }
+    )
+    const unchanged = await getService(project.id, created.id, database)
+    assert.equal(unchanged.name, base.name)
+    assert.deepEqual(unchanged.preCommands, [first, second, third])
+    await assert.rejects(
+      database.servicePreCommand.create({
+        data: { ...duplicate, serviceId: created.id, position: 1 },
+      }),
+      { code: "P2002" }
+    )
+    await assert.rejects(
+      database.servicePreCommand.create({
+        data: { ...duplicate, serviceId: created.id, position: -1 },
+      })
+    )
+    assert.deepEqual(
+      (
+        await updateService(
+          project.id,
+          created.id,
+          { name: "Renamed" },
+          database
+        )
+      ).preCommands,
+      [first, second, third]
+    )
+    assert.deepEqual(
+      (
+        await updateService(
+          project.id,
+          created.id,
+          {
+            preCommands: [third, first, second],
+          },
+          database
+        )
+      ).preCommands,
+      [third, first, second]
+    )
+    assert.deepEqual(
+      (
+        await updateService(
+          project.id,
+          created.id,
+          {
+            preCommands: [third, second],
+          },
+          database
+        )
+      ).preCommands,
+      [third, second]
+    )
+    assert.deepEqual(
+      (
+        await updateService(
+          project.id,
+          created.id,
+          { preCommands: [] },
+          database
+        )
+      ).preCommands,
+      []
+    )
+    assert.deepEqual(
+      (await getService(project.id, created.id, database)).arguments,
+      base.arguments
+    )
+    await removeService(project.id, other.id, database)
+    assert.equal(
+      await database.servicePreCommand.count({
+        where: { serviceId: other.id },
+      }),
+      0
+    )
+  })
+})
+
 test("standalone verification exits promptly on a failed connection without printing credentials", () => {
   const password = randomUUID()
   const result = spawnSync(

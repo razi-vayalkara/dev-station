@@ -1,4 +1,5 @@
-import type { Hono } from "hono"
+import type { Context, Hono } from "hono"
+import { directoryDiscoveryInputSchema } from "../../../lib/contracts/discovery.ts"
 import { projectIdSchema } from "../../../lib/contracts/projects.ts"
 import { serviceIdSchema } from "../../../lib/contracts/services.ts"
 import { ServicePersistenceError } from "../../../lib/persistence/services.ts"
@@ -9,6 +10,7 @@ import {
 import { FilesystemError } from "../services/filesystem.ts"
 
 const route = "/projects/:projectId/services/:serviceId/discovery"
+const directoryRoute = "/projects/:projectId/services/discovery"
 const failure = (code: string, message: string) => ({
   ok: false as const,
   error: { code, message },
@@ -18,31 +20,9 @@ export function registerDiscoveryRoutes(
   app: Hono,
   discovery: DiscoveryService
 ) {
-  app.get(route, async (context) => {
-    const { req } = context
-    const project = projectIdSchema.safeParse(req.param("projectId"))
-    const service = serviceIdSchema.safeParse(req.param("serviceId"))
-    if (
-      !project.success ||
-      !service.success ||
-      new URL(req.url).search ||
-      req.raw.body
-    ) {
-      return context.json(
-        failure(
-          "INVALID_REQUEST",
-          "Discovery accepts project and service identifiers."
-        ),
-        400
-      )
-    }
+  async function respond<T>(context: Context, discover: () => Promise<T>) {
     try {
-      const data = await discovery.discover(
-        project.data.toLowerCase(),
-        service.data.toLowerCase(),
-        req.raw.signal
-      )
-      return context.json({ ok: true, data })
+      return context.json({ ok: true, data: await discover() })
     } catch (error) {
       if (error instanceof DiscoveryError) {
         return context.json(
@@ -67,6 +47,65 @@ export function registerDiscoveryRoutes(
       }
       throw error
     }
+  }
+
+  app.post(directoryRoute, async (context) => {
+    const { req } = context
+    const project = projectIdSchema.safeParse(req.param("projectId"))
+    const input = directoryDiscoveryInputSchema.safeParse(
+      req.header("content-type")?.split(";", 1)[0] === "application/json"
+        ? await req.json().catch(() => null)
+        : null
+    )
+    if (!project.success || !input.success || new URL(req.url).search)
+      return context.json(
+        failure(
+          "INVALID_REQUEST",
+          "A project and an absolute working directory are required."
+        ),
+        400
+      )
+    return respond(context, () =>
+      discovery.discoverDirectory(
+        project.data.toLowerCase(),
+        input.data.workingDirectory,
+        req.raw.signal
+      )
+    )
+  })
+  app.all(directoryRoute, (context) =>
+    context.json(
+      failure("METHOD_NOT_ALLOWED", "The HTTP method is not supported."),
+      405,
+      { Allow: "POST" }
+    )
+  )
+
+  app.get(route, async (context) => {
+    const { req } = context
+    const project = projectIdSchema.safeParse(req.param("projectId"))
+    const service = serviceIdSchema.safeParse(req.param("serviceId"))
+    if (
+      !project.success ||
+      !service.success ||
+      new URL(req.url).search ||
+      req.raw.body
+    ) {
+      return context.json(
+        failure(
+          "INVALID_REQUEST",
+          "Discovery accepts project and service identifiers."
+        ),
+        400
+      )
+    }
+    return respond(context, () =>
+      discovery.discover(
+        project.data.toLowerCase(),
+        service.data.toLowerCase(),
+        req.raw.signal
+      )
+    )
   })
   app.all(route, (context) =>
     context.json(

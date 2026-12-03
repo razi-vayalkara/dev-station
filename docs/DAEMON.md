@@ -1,5 +1,11 @@
 # Daemon development
 
+## Service configuration discovery and launch eligibility
+
+`POST /projects/:projectId/services/discovery` accepts an absolute Windows working directory within the registered project. It scans through the same admission and filesystem protections as saved-service discovery and uses the Windows managed executable resolver against fixed launcher names. Native and recognized wrapper matches report resolvability. Unsupported batch launchers and wrapper layouts remain unavailable for automatic selection.
+
+Service creation and updates accept ordered pre-commands. The daemon rejects Start and Restart with `PRE_COMMAND_EXECUTION_UNAVAILABLE` when the saved collection is nonempty. This check precedes port locking and process or log allocation. Restart checks before stopping an active execution, and Start All returns the error for the affected service while processing other services.
+
 ## Service stack discovery (PR-21)
 
 The fixed authenticated service discovery GET operation performs bounded manifest inspection under the registered project root. It returns technology provenance, manifest state, command descriptors, and sanitized warnings. Unknown stacks and partial scans are typed results. Discovery uses the existing request security boundary and a smaller scan deadline, with up to three independent in-flight scans. See [PR-21 API and filesystem limits](prs/PR-21-service-stack-discovery.md).
