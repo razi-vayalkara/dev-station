@@ -1,6 +1,8 @@
 export class KeyedLock {
   private readonly tails = new Map<string, Promise<void>>()
 
+  isBusy(key: string): boolean { return this.tails.has(key) }
+
   async run<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.tails.get(key) ?? Promise.resolve()
     let release!: () => void

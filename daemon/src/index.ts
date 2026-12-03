@@ -6,6 +6,7 @@ import {
   validateDaemonEnvironment,
 } from "./config/environment.ts"
 import {
+  DatabaseShutdownTimeout,
   DaemonStartupError,
   installShutdownHandlers,
   startDaemon,
@@ -25,8 +26,10 @@ async function main(): Promise<void> {
       onRuntimeError: () => console.error("Daemon HTTP server encountered an error."),
     })
 
-    installShutdownHandlers(controller, () => {
+    installShutdownHandlers(controller, (error) => {
       console.error("Daemon shutdown failed.")
+      // HTTP and managed process cleanup have already run. The driver may never drain.
+      if (error instanceof DatabaseShutdownTimeout) process.exit(1)
     })
     console.info(`DevStation daemon listening on http://${config.expectedHost}`)
   } catch (error) {

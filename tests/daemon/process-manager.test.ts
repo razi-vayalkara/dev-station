@@ -6,6 +6,8 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createServer } from "node:net"
+import { request as httpRequest, type ServerResponse } from "node:http"
+import { serve } from "@hono/node-server"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
@@ -17,9 +19,86 @@ import { resolveExecutable } from "../../daemon/src/process/executable.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
 import { BoundedOutput } from "../../daemon/src/process/output.ts"
+import { LogManager } from "../../daemon/src/logs/manager.ts"
+import { createDaemonApp } from "../../daemon/src/app.ts"
 
 const projectId = "11111111-1111-4111-8111-111111111111"
 const serviceId = "22222222-2222-4222-8222-222222222222"
+
+test("a stalled Windows TCP log receiver is disconnected while the managed process and a healthy viewer progress", { timeout: 18_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-stalled-log-fixture-"))
+  const trigger = join(root, "start")
+  const program = [
+    "const fs = require('node:fs'); let n = 0; const line = 'x'.repeat(12000) + '\\n';",
+    "const timer = setInterval(() => {",
+    "if (!fs.existsSync(process.argv[1]) || process.stdout.writableNeedDrain) return;",
+    "for (let i = 0; i < 3; i++) {",
+    "if (n++ >= 768) { clearInterval(timer); console.log('fixture-output-finished'); break; }",
+    "if (!process.stdout.write(line)) break;",
+    "}",
+    "}, 5); setInterval(() => {}, 1000);",
+  ].join(" ")
+  const processes = manager(root, [service(root, { arguments: ["-e", program, trigger] })])
+  const token = "s".repeat(43)
+  const host = "127.0.0.1:7701"
+  const app = createDaemonApp({
+    host: "127.0.0.1", port: 7701, authToken: token, url: new URL(`http://${host}`),
+    expectedHost: host, requestTimeoutMs: 1_000, databaseTimeoutMs: 25,
+  }, { processManager: processes })
+  let stalledResponse: ServerResponse | undefined
+  let port = 0
+  const server = serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request, env) {
+      if (request.headers.get("x-fixture-receiver") === "paused" && "writableNeedDrain" in env.outgoing) {
+        stalledResponse = env.outgoing as ServerResponse
+      }
+      return app.fetch(request, env)
+    },
+  }, (info) => { port = info.port })
+  const clients: ReturnType<typeof httpRequest>[] = []
+  let healthyTail = ""
+  let healthyFinished = false
+  const connect = (pause: boolean) => new Promise<void>((resolve, reject) => {
+    const request = httpRequest({
+      hostname: "127.0.0.1", port,
+      path: `/projects/${projectId}/services/${serviceId}/logs/stream`,
+      headers: { Host: host, Authorization: `Bearer ${token}`, "x-fixture-receiver": pause ? "paused" : "reading" },
+    }, (response) => {
+      if (response.statusCode !== 200) { response.resume(); reject(new Error("SSE establishment failed.")); return }
+      if (pause) response.pause()
+      else response.on("data", (chunk: Buffer) => {
+        const combined = healthyTail + chunk.toString("utf8")
+        healthyFinished ||= combined.includes("fixture-output-finished")
+        healthyTail = combined.slice(-32)
+      })
+      response.on("error", () => undefined)
+      resolve()
+    })
+    clients.push(request)
+    request.on("error", reject)
+    request.end()
+  })
+  try {
+    await eventually(() => port !== 0)
+    await processes.start(projectId, serviceId)
+    await Promise.all([connect(true), connect(false)])
+    assert.equal(processes.logs.subscriberCount(), 2)
+    await writeFile(trigger, "")
+    await eventually(() => stalledResponse?.writableNeedDrain === true, 8_000)
+    await eventually(() => stalledResponse?.destroyed === true, 8_000)
+    await eventually(() => healthyFinished, 8_000)
+    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "RUNNING")
+    assert.equal(processes.logs.subscriberCount(), 1)
+    assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")
+  } finally {
+    for (const client of clients) client.destroy()
+    if ("closeAllConnections" in server) server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    try { await processes.shutdown() }
+    finally { await rm(root, { recursive: true, force: true }) }
+  }
+})
 
 function service(root: string, overrides: Partial<Service> = {}): Service {
   return {
@@ -44,7 +123,7 @@ function project(root: string): ProjectRecord {
   return { id: projectId, name: "fixture", description: null, rootPath: root, createdAt: new Date(), updatedAt: new Date(), _count: { services: 1 } }
 }
 
-function manager(root: string, services: Service[], environment: NodeJS.ProcessEnv = process.env, realResolver = false) {
+function manager(root: string, services: Service[], environment: NodeJS.ProcessEnv = process.env, realResolver = false, logManager?: LogManager) {
   return new ProcessManager({
     getProject: async (id) => id === projectId ? project(root) : null,
     getService: async (project, id) => {
@@ -59,6 +138,7 @@ function manager(root: string, services: Service[], environment: NodeJS.ProcessE
     resolveExecutable: realResolver ? resolveExecutable : async (requested) => ({ requested, resolvedPath: process.execPath, spawnPath: process.execPath, argumentPrefix: [], kind: "native" as const }),
     protectedPorts: new Set(),
     environment,
+    logManager,
   })
 }
 
@@ -107,7 +187,10 @@ async function assertListenerGone(port: number, pid: number) {
 test("a live descendant remains owned after root exit and across restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-root-"))
   const port = await freePort()
-  const configured = service(root, { arguments: ["-e", rootSource, listenerSource, String(port)], configuredPort: port })
+  const loggingRoot = rootSource.replace("stdio:'ignore'", "stdio:['ignore','inherit','inherit']")
+  const loggingListener = listenerSource.replace("(_,res)=>res.end(String(process.pid))",
+    "(_,res)=>{console.log('descendant '+process.pid);res.end(String(process.pid))}")
+  const configured = service(root, { arguments: ["-e", loggingRoot, loggingListener, String(port)], configuredPort: port })
   const processes = manager(root, [configured])
   const unmanaged = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { cwd: root, stdio: "ignore" })
   try {
@@ -116,6 +199,14 @@ test("a live descendant remains owned after root exit and across restart", async
     await eventually(async () => (await processes.getRuntime(projectId, serviceId)).pid === null)
     assert.equal((await processes.getRuntime(projectId, serviceId)).status, "RUNNING")
     assert.equal((await processes.getRuntime(projectId, serviceId)).exitCode, 0)
+    const before = processes.logs.snapshot(projectId, serviceId).execution!.latestSequence
+    assert.equal(await listenerPid(port), firstDescendant)
+    await eventually(() => {
+      const execution = processes.logs.snapshot(projectId, serviceId).execution
+      return execution?.executionId === first.executionId && execution?.completedAt === null &&
+        execution.records.some((record) => record.sequence > before && record.source === "stdout" &&
+          record.text === `descendant ${firstDescendant}\n`)
+    })
     await assert.rejects(processes.start(projectId, serviceId), { code: "SERVICE_ALREADY_RUNNING" })
     await assert.rejects(processes.withConfigurationMutation(projectId, serviceId, async () => undefined), { code: "ACTIVE_SERVICE_CONFIGURATION_LOCKED" })
     const ports = process.platform === "win32" ? new PortManager(processes) : undefined
@@ -278,6 +369,40 @@ test("the supervisor preserves empty, quoted, Unicode and trailing slash argumen
   }
 })
 
+test("actual Windows execution retains distinct stdout and stderr and streams later output", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-job-logs-"))
+  const program = "console.log('stdout 🧪');console.error('stderr <script>');setTimeout(()=>console.log('later output'),600);setInterval(()=>{},1000)"
+  const processes = manager(root, [service(root, { arguments: ["-e", program] })])
+  try {
+    const runtime = await processes.start(projectId, serviceId)
+    await eventually(() => {
+      const records = processes.logs.snapshot(projectId, serviceId).execution?.records ?? []
+      return records.some((record) => record.source === "stdout" && record.text === "stdout 🧪\n") &&
+        records.some((record) => record.source === "stderr" && record.text === "stderr <script>\n")
+    })
+    const snapshot = processes.logs.snapshot(projectId, serviceId)
+    assert.equal(snapshot.execution?.executionId, runtime.executionId)
+    const cursor = `${snapshot.daemonInstanceId}.${runtime.executionId}.${snapshot.execution!.latestSequence}`
+    const subscription = processes.logs.subscribe(projectId, serviceId, cursor)
+    const iterator = subscription[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value?.type, "metadata")
+    const live = await Promise.race([
+      iterator.next(),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for live log output.")), 2_000)),
+    ])
+    assert.equal(live.value?.type, "record")
+    if (live.value?.type === "record") assert.equal(live.value.record.text, "later output\n")
+    subscription.close()
+    await processes.stop(projectId, serviceId)
+    const completed = processes.logs.snapshot(projectId, serviceId).execution
+    assert.ok(completed?.completedAt)
+    assert.ok(completed?.records.some((record) => record.source === "system" && /stopped/i.test(record.text)))
+  } finally {
+    await processes.shutdown().catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test("child environments filter daemon secrets and replace Windows keys case-insensitively", () => {
   const environment = createChildEnvironment({ NODE_ENV: "test", Path: "fixture", DATABASE_URL: "secret", DAEMON_AUTH_TOKEN: "secret", Port: "1" }, { name: "PORT", value: 4100 }, "win32")
   assert.equal(environment.Path, "fixture")
@@ -285,6 +410,36 @@ test("child environments filter daemon secrets and replace Windows keys case-ins
   assert.equal(environment.DAEMON_AUTH_TOKEN, undefined)
   assert.equal(environment.Port, undefined)
   assert.equal(environment.PORT, "4100")
+})
+
+test("Windows fixture output remains live under retention pressure and history stays bounded across executions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devstation-job-log-pressure-"))
+  const logs = new LogManager({ limits: { maxExecutionRecords: 8, maxCompletedContexts: 2, maxAggregateRecords: 20 } })
+  const services = Array.from({ length: 4 }, (_, index) => service(root, {
+    id: `22222222-2222-4222-8222-22222222222${index}`,
+    arguments: ["-e", "for(let i=0;i<100;i++) console.log('fixture '+i);setInterval(()=>{},1000)"],
+  }))
+  const processes = manager(root, services, process.env, false, logs)
+  try {
+    for (const configured of services) {
+      const runtime = await processes.start(projectId, configured.id)
+      await eventually(() => logs.snapshot(projectId, configured.id).execution?.latestSequence === 101)
+      const subscriber = logs.subscribe(projectId, configured.id)
+      try {
+        const reader = subscriber[Symbol.asyncIterator]()
+        assert.equal((await reader.next()).value?.type, "metadata")
+        assert.deepEqual((await reader.next()).value, {
+          type: "gap", executionId: runtime.executionId, requestedSequence: 0, earliestSequence: 94,
+        })
+      } finally { subscriber.close() }
+      assert.equal((await processes.getRuntime(projectId, configured.id)).status, "RUNNING")
+      await processes.stop(projectId, configured.id)
+    }
+    assert.deepEqual(logs.resourceCounts(), { active: 0, completed: 2, services: 2, records: 16, decoders: 0 })
+  } finally {
+    try { await processes.shutdown() }
+    finally { await rm(root, { recursive: true, force: true }) }
+  }
 })
 
 test("bounded process output retains only a finite tail", () => {

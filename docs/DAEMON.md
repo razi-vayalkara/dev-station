@@ -82,6 +82,8 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `POST /projects/:projectId/services/:serviceId/restart` | Confirm stop, reload configuration, launch a new generation | Refuses replacement after unverified termination |
 | `POST /projects/:projectId/start` | Start all configured services with per-service results | Partial failures are preserved |
 | `POST /projects/:projectId/stop` | Stop all owned project services with per-service results | Uses individual service locks |
+| `GET /projects/:projectId/services/:serviceId/logs` | Latest retained execution snapshot | Bounded in-memory history only |
+| `GET /projects/:projectId/services/:serviceId/logs/stream` | Replayable fetch-based SSE stream | Cursor validation, heartbeat, cancellation, and subscriber limits |
 | `GET /ports` | Bounded TCP/UDP endpoint inventory | Truncation is explicit |
 | `GET /ports/inspect/:port` | All visible endpoints for a port and eligible confirmation IDs | Accepts integers from 1 to 65535 |
 | `POST /ports/terminate` | Verified stop with a separate endpoint observation | Accepts only a single-use confirmation ID |
@@ -106,7 +108,43 @@ An unexpected supervisor exit causes `UNKNOWN` when job emptiness was unverified
 
 Use x64 Windows 10/11 or Windows Server 2016+ with the .NET Framework 4.x runtime. The repository's build compiles `daemon/windows/JobSupervisor.cs` using the Windows .NET Framework x64 `csc.exe`. `npm.cmd run daemon:build:supervisor` builds just the supervisor. Development, production daemon builds, and the daemon test command invoke this build. Deploy `dist/daemon/windows/DevStation.JobSupervisor.exe` with the compiled daemon, retaining that relative location. The runtime does not compile or download a helper. If the executable is missing, service launch fails with a build instruction in runtime diagnostics. The implementation uses first-party Windows APIs and has no third-party native dependencies or separate license payload. ARM64, 32-bit host distributions, and application control policies that prohibit the locally built executable have not been verified.
 
-Configuration updates, quick-port changes, and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded memory; only sanitized lifecycle diagnostics reach HTTP responses. Persistent logs and streaming remain later work.
+Configuration updates, quick-port changes, and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded execution-specific memory; only sanitized lifecycle diagnostics reach ordinary HTTP responses. Persistent log history remains out of scope.
+
+## Managed service logs
+
+Run the web application with `npm.cmd run dev` or `npm.cmd run start` after `npm.cmd run build` for production. These commands start the custom Node HTTP owner and delegate page rendering, assets, and ordinary JSON routes to Next.js. The web server binds to loopback and uses `DEVSTATION_WEB_PORT`. Plain `next dev` and `next start` return 503 for the SSE route.
+
+Establishment starts after authentication and input validation. The daemon reserves one of 32 global and four per-service slots for each pending history or SSE request. The configured request timeout is five seconds in production and ends once history is read or the subscriber is registered. Capacity pressure returns HTTP 429, a busy lifecycle operation or shutdown returns 503, and an establishment timeout returns 504. SSE connection lifetime is governed separately by heartbeat, backpressure, and cancellation.
+
+Read-only Prisma lookups run outside the lifecycle lock. A busy service returns immediately, and the final current-generation read and subscriber registration run synchronously without queuing a lock waiter. Cancellation between project and service queries prevents the next query from starting. The driver cannot cancel an already-started lookup through these APIs. It keeps its bounded slot until it settles, even when HTTP has already returned. If all lookup slots remain occupied, new requests are rejected until those operations settle or the daemon restarts.
+
+Service deletion invalidates pending reads and closes its subscribers. Shutdown closes admission and registered streams before closing HTTP, then stops managed processes and attempts Prisma disconnection. Driver cleanup has a separate five-second grace period in production. If it expires, the daemon executable exits with failure after the HTTP and process cleanup phases have run.
+
+The gateway bounds pending upstream work to 64 requests globally and eight per service, validates the configured web port, and applies the five-second deadline through response headers or bounded JSON parsing. Late bodies are cancelled. The web HTTP owner independently accounts for 64 responses globally and eight per service from admission through normal finish or confirmed forced socket closure. A backpressured write or blocked final flush has a 30-second deadline. Idle heartbeats keep using the ordinary write path. On the daemon, the 256 KiB subscriber queue and single 30-second write deadline apply independently of replay. Closing a subscriber also destroys a backpressured Node response so a paused socket does not strand the adapter's drain wait.
+
+The Windows supervisor already separates application stdout and stderr from its control protocol. It reads independent child pipes, base64-frames bounded byte records as `O` and `D`, and serializes them with lifecycle records. The Node adapter validates the record shape before decoding application bytes into separate streams. Text printed by a managed service cannot spoof `S`, `R`, `E`, membership, or other supervisor messages. No native helper change or dependency was required for real-time logs.
+
+The daemon creates an execution log context before spawning and consumes both pipes even when no browser is connected. Each source has an independent streaming UTF-8 decoder. Records are line- or carriage-return-aligned where possible and split at 16 KiB, so an incomplete or extremely long line cannot grow without bound. Pending text is flushed after verified job completion. A root exit does not flush or complete the log while descendants remain in the Job Object.
+
+Records contain project, service, execution, sequence, capture time, source, and text. `stdout` and `stderr` remain distinct; stderr is not treated as failure. `system` records come only from daemon lifecycle events. Plain-text sanitization removes ANSI and terminal control strings, including OSC clipboard operations. HTML-looking application text remains visible as inert text.
+
+Retention defaults:
+
+- 2 MiB and 5,000 records per execution.
+- Three execution contexts per service, including an active execution if present.
+- 32 MiB accounted record storage and 50,000 records across the daemon.
+- 128 active contexts and 256 completed contexts globally, with at most 384 retained service map entries and 256 active decoders.
+- 16 KiB per record.
+- 256 KiB queued per subscriber.
+- Eight subscribers per service and 64 globally.
+
+Each active decoder holds at most one bounded pending fragment, with UTF-8 carry and constant-size control parsing state. Completion flushes both streams and releases the decoders. Completed records are evicted before active records under aggregate pressure. Empty completed contexts and service map entries are reclaimed. No eviction tombstones are retained. Once all runtime evidence is pruned, a fresh viewer cannot distinguish a service that never ran from an evicted execution. A reconnecting viewer with an old cursor receives an explicit reset. Reaching logging capacity preserves service launch and pipe draining while reporting log history unavailable for that run. These limits bound log data and object counts and do not represent a hard JavaScript heap limit.
+
+The viewer loads the JSON snapshot and opens the fixed `/logs/stream` gateway with a cursor formatted as `<daemon-instance-uuid>.<execution-uuid>.<sequence>`. The cursor represents accepted output. Sequence zero means before the first record, and `00000000-0000-4000-8000-000000000000.0` represents an instance with no current execution. A direct request without a cursor replays retained output from the beginning. Malformed and ahead-of-stream cursors for the current identity return HTTP 400. A gap accounts for the range after the last accepted sequence through the new earliest sequence minus one. An execution reset starts the replacement at zero. Daemon replacement or unavailable historical context is reported explicitly. Replay is pulled from retained storage before queued live output. JSON event validation and SSE framing continue to isolate application text.
+
+Hono's generic finite request timeout remains enabled for ordinary routes. Log snapshots and SSE use the dedicated establishment deadline. Snapshots finish as bounded JSON responses. An established SSE response uses bounded subscribers, heartbeat, abort handling, and shutdown cleanup. The web gateway applies its establishment deadline through upstream response headers for SSE and through bounded JSON reads for snapshots. The HTTP owner then forwards SSE incrementally and propagates browser cancellation.
+
+The service log viewer is read-only. Pause and Clear View are local presentation controls and do not pause the process, stop pipe consumption, delete daemon history, reset sequences, or affect another tab. Copy operates only after an explicit action. Managed applications can print secrets or personal data; DevStation filters its own known credentials from child environments and internal diagnostics but does not claim comprehensive redaction of application output. Review copied logs before sharing.
 
 ## Windows listener inspection and termination
 

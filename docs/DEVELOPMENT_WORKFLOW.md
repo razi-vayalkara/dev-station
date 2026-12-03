@@ -4,6 +4,12 @@
 
 The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.
 
+Use `npm.cmd run dev` for development and `npm.cmd run build` followed by `npm.cmd run start` for production-style verification. Both web modes use the same custom Node HTTP entry point and `DEVSTATION_WEB_PORT`. The daemon remains a separate process. With plain Next.js CLI startup the log stream intentionally returns 503.
+
+Development uses Next.js's bundled Webpack compiler and Fast Refresh. The production build continues to use Turbopack.
+
+The custom entry point uses the documented Next.js request handler and Node 22 TypeScript transformation. Deploy the repository server source and web build together with their runtime dependencies. Next.js standalone output does not package this server. A future Windows executable distribution must include an equivalent HTTP response owner and preserve its socket cleanup policy.
+
 ## Stacked pull requests
 
 Every implementation phase uses a dedicated descriptive branch. The first branch is created from the latest `main`; every later branch is created from its immediate dependency branch. Each pull request targets its immediate dependency branch, not `main`, until it becomes the bottom of the stack.

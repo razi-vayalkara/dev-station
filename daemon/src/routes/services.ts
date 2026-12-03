@@ -71,7 +71,7 @@ function identifiers(projectId: string, serviceId?: string) {
   const project = projectIdSchema.safeParse(projectId)
   const service = serviceId === undefined ? undefined : serviceIdSchema.safeParse(serviceId)
   if (!project.success || (service && !service.success)) return null
-  return { projectId: project.data, serviceId: service?.data }
+  return { projectId: project.data.toLowerCase(), serviceId: service?.data.toLowerCase() }
 }
 
 function configurationFields(service: Awaited<ReturnType<typeof getService>>) {
@@ -208,7 +208,10 @@ export function registerServiceRoutes(app: Hono, processManager: ProcessManager)
     if (!ids?.serviceId) return context.json(errorBody("INVALID_REQUEST", "Project or service identifier is invalid."), 400)
     const serviceId = ids.serviceId
     try {
-      await processManager.withConfigurationMutation(ids.projectId, serviceId, () => removeService(ids.projectId, serviceId))
+      await processManager.withConfigurationMutation(ids.projectId, serviceId, async () => {
+        await removeService(ids.projectId, serviceId)
+        processManager.forgetServiceLogs(serviceId)
+      })
       return context.json({ ok: true as const, data: { id: serviceId, removed: true as const } })
     } catch (error) {
       if (error instanceof ProcessControlError) return context.json(errorBody(error.code, error.message), processStatus(error))

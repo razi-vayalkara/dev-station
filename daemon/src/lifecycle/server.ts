@@ -14,6 +14,8 @@ export class DaemonStartupError extends Error {
   }
 }
 
+export class DatabaseShutdownTimeout extends Error {}
+
 export interface DaemonController {
   readonly server: ServerType
   readonly address: { address: string; port: number }
@@ -41,6 +43,18 @@ function closeServer(server: ServerType, graceMs: number): Promise<void> {
       else resolve()
     })
   })
+}
+
+async function disconnectWithin(disconnect: () => Promise<void>, graceMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.resolve().then(disconnect),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new DatabaseShutdownTimeout("Database cleanup timed out.")), graceMs)
+      }),
+    ])
+  } finally { clearTimeout(timer) }
 }
 
 export function startDaemon(
@@ -80,7 +94,13 @@ export function startDaemon(
                 errors.push(error)
               }
               try { await options.shutdownProcesses?.() } catch (error) { errors.push(error) }
-              try { await options.disconnectDatabase?.() } catch (error) { errors.push(error) }
+              try {
+                if (options.disconnectDatabase) await disconnectWithin(options.disconnectDatabase, config.requestTimeoutMs)
+              } catch (error) {
+                // The executable must recognize a driver that can still hold the event loop open.
+                if (error instanceof DatabaseShutdownTimeout) throw error
+                errors.push(error)
+              }
               if (errors.length) throw errors[0]
             })()
             return shutdownPromise
