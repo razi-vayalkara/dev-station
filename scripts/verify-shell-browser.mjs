@@ -594,7 +594,8 @@ try {
     label: "theme menu",
     ...(await verifyOverlay("theme menu", "menu")),
   })
-  await activateButton("Kill Port")
+  await navigate("/ports")
+  await activateButton("Kill port")
   overlays.push({
     label: "kill port dialog",
     ...(await verifyOverlay("kill port dialog", "dialog")),

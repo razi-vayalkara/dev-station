@@ -23,12 +23,15 @@ type ServiceContext = {
   projectId: string
   projectName: string
   serviceId: string
+  serviceName?: string
+  executionId?: string
 }
 
 type TerminalPanelController = {
   open: boolean
   activeTab: WorkspaceTab
   maximized: boolean
+  portPresentation?: boolean
   height: number
   listWidth: number
   listVisible: boolean
@@ -160,4 +163,78 @@ export function useTerminalPanel() {
       "useTerminalPanel must be used inside TerminalPanelProvider"
     )
   return value
+}
+
+type PortPanelState = {
+  open: boolean
+  maximized: boolean
+  activeTab: WorkspaceTab
+}
+const defaultPortPanel: PortPanelState = {
+  open: true,
+  maximized: true,
+  activeTab: "logs",
+}
+
+export function PortTerminalPresentation({
+  children,
+  service,
+}: {
+  children: ReactNode
+  service?: ServiceContext & { executionId: string; serviceName: string }
+}) {
+  const panel = useTerminalPanel()
+  const executionId = service?.executionId
+  const [override, setOverride] = useState({
+    executionId,
+    state: defaultPortPanel,
+  })
+  if (override.executionId !== executionId)
+    setOverride({ executionId, state: defaultPortPanel })
+  const state =
+    override.executionId === executionId ? override.state : defaultPortPanel
+  const update = (change: Partial<PortPanelState>) => {
+    if (!executionId) return
+    setOverride((previous) => ({
+      executionId,
+      state: {
+        ...(previous.executionId === executionId
+          ? previous.state
+          : defaultPortPanel),
+        ...change,
+      },
+    }))
+  }
+
+  const value: TerminalPanelController = service
+    ? {
+        ...panel,
+        ...state,
+        service,
+        portPresentation: true,
+        openPanel: () => update({ open: true, activeTab: "terminal" }),
+        openLogs: () => update(defaultPortPanel),
+        hidePanel: () => {
+          update({ open: false, maximized: false })
+          requestAnimationFrame(() =>
+            document
+              .querySelector<HTMLElement>("[data-reopen-port-logs]")
+              ?.focus()
+          )
+        },
+        toggleTerminal: () =>
+          update({
+            open: !state.open || state.activeTab !== "terminal",
+            activeTab: "terminal",
+          }),
+        setActiveTab: (activeTab) => update({ activeTab }),
+        setMaximized: (maximized) => update({ maximized }),
+      }
+    : { ...panel, service: undefined, activeTab: "terminal" }
+
+  return (
+    <TerminalPanelContext.Provider value={value}>
+      {children}
+    </TerminalPanelContext.Provider>
+  )
 }

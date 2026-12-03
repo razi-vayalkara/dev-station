@@ -426,7 +426,21 @@ test("a live descendant remains owned after root exit and across restart", async
     const oldOwner = (await ports?.inspect(port))?.listeners.find(
       (item) => item.process.pid === firstDescendant
     )
+    const selected = (await ports?.developmentInventory())?.listeners.find(
+      (item) => item.pid === firstDescendant && item.port === port
+    )
     if (ports) {
+      assert.equal(selected?.ownership.kind, "MANAGED")
+      assert.equal(
+        selected?.ownership.kind === "MANAGED" &&
+          selected.ownership.executionId,
+        first.executionId
+      )
+      assert.equal(
+        selected?.ownership.kind === "MANAGED" &&
+          selected.ownership.capturedLogs,
+        true
+      )
       assert.equal(oldOwner?.ownership.executionId, first.executionId)
       assert.ok(oldOwner?.termination.confirmationId)
     }
@@ -447,6 +461,21 @@ test("a live descendant remains owned after root exit and across restart", async
         (item) => item.process.pid === secondDescendant
       )
       assert.equal(current?.ownership.executionId, replacement.executionId)
+      const projected = (await ports.developmentInventory()).listeners.filter(
+        (item) => item.port === port
+      )
+      assert.equal(projected.length, 1)
+      assert.equal(projected[0].pid, secondDescendant)
+      assert.notEqual(projected[0].id, selected?.id)
+      assert.ok(
+        processes.logs
+          .snapshot(projectId, serviceId, first.executionId!)
+          .execution?.records.some(
+            (record) =>
+              record.source === "stdout" &&
+              record.text === `descendant ${firstDescendant}\n`
+          )
+      )
       assert.ok(current?.termination.confirmationId)
       const stopped = await ports.terminate(current.termination.confirmationId)
       assert.equal(stopped.processTerminated, true)
@@ -899,7 +928,7 @@ test("launches real HTTP fixtures with environment and command-argument ports", 
     })
     const processes = manager(root, [configured])
     try {
-      await processes.start(projectId, serviceId)
+      const started = await processes.start(projectId, serviceId)
       await eventually(async () => {
         try {
           return (
@@ -911,6 +940,19 @@ test("launches real HTTP fixtures with environment and command-argument ports", 
           return false
         }
       })
+      if (process.platform === "win32") {
+        const ports = new PortManager(processes)
+        const projected = (await ports.developmentInventory()).listeners.find(
+          (item) => item.port === port
+        )
+        assert.equal(projected?.pid, started.pid)
+        assert.equal(projected?.ownership.kind, "MANAGED")
+        assert.equal(
+          projected?.ownership.kind === "MANAGED" &&
+            projected.ownership.executionId,
+          started.executionId
+        )
+      }
       await processes.stop(projectId, serviceId)
       await assert.rejects(() =>
         fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) })

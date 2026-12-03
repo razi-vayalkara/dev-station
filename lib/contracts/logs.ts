@@ -17,9 +17,11 @@ export const logRecordSchema = z.object({
   text: z.string().max(16 * 1024),
 })
 
-export const logCursorSchema = z.string().regex(
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:0|[1-9]\d{0,15})$/i
-)
+export const logCursorSchema = z
+  .string()
+  .regex(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:0|[1-9]\d{0,15})$/i
+  )
 
 export const logExecutionSchema = z.object({
   executionId: z.string().uuid(),
@@ -40,7 +42,8 @@ export const logSnapshotSchema = z.object({
   historyUnavailable: z.boolean().optional(),
 })
 
-export const logSnapshotResponseSchema = successEnvelopeSchema(logSnapshotSchema)
+export const logSnapshotResponseSchema =
+  successEnvelopeSchema(logSnapshotSchema)
 
 const streamIdentitySchema = z.object({
   daemonInstanceId: z.string().uuid(),
@@ -65,7 +68,11 @@ export const logStreamEventSchema = z.discriminatedUnion("type", [
   }),
   streamIdentitySchema.extend({
     type: z.literal("reset"),
-    reason: z.enum(["DAEMON_REPLACED", "EXECUTION_REPLACED", "HISTORY_UNAVAILABLE"]),
+    reason: z.enum([
+      "DAEMON_REPLACED",
+      "EXECUTION_REPLACED",
+      "HISTORY_UNAVAILABLE",
+    ]),
     executionId: z.string().uuid().nullable(),
   }),
   z.object({ type: z.literal("heartbeat"), capturedAt: z.iso.datetime() }),
@@ -75,3 +82,19 @@ export type LogSource = z.infer<typeof logSourceSchema>
 export type LogRecord = z.infer<typeof logRecordSchema>
 export type LogSnapshot = z.infer<typeof logSnapshotSchema>
 export type LogStreamEvent = z.infer<typeof logStreamEventSchema>
+
+export const logExecutionIdSchema = z.string().uuid()
+
+export function logQueryParameters(url: URL, stream: boolean) {
+  const allowed = stream ? ["cursor", "execution"] : ["execution"]
+  if (
+    [...url.searchParams.keys()].some(
+      (key) => !allowed.includes(key) || url.searchParams.getAll(key).length > 1
+    )
+  )
+    return null
+  return {
+    cursor: url.searchParams.get("cursor") ?? undefined,
+    execution: url.searchParams.get("execution") ?? undefined,
+  }
+}

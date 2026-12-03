@@ -76,7 +76,11 @@ export class LogReplayState {
   advertisedLatest = 0
   earliestRetained: number | null = null
 
-  constructor(private readonly projectId: string, private readonly serviceId: string) {}
+  constructor(
+    private readonly projectId: string,
+    private readonly serviceId: string,
+    private readonly executionId?: string
+  ) {}
 
   get cursor() {
     const { daemonInstanceId, executionId } = this.state
@@ -90,6 +94,12 @@ export class LogReplayState {
   load(snapshot: LogSnapshot) {
     if (!this.matches(snapshot)) throw new Error("Unexpected log snapshot scope.")
     const execution = snapshot.execution
+    if (
+      this.executionId &&
+      execution &&
+      execution.executionId !== this.executionId
+    )
+      throw new Error("Unexpected log execution.")
     this.reset(snapshot.daemonInstanceId, execution?.executionId ?? null)
     this.advertisedLatest = execution?.latestSequence ?? 0
     this.earliestRetained = execution?.earliestSequence ?? null
@@ -114,7 +124,13 @@ export class LogReplayState {
       this.state.message = `Some output is no longer available. Replay resumes at sequence ${event.earliestSequence}.`
       return true
     }
-    if (!this.matches(event)) return false
+    if (
+      !this.matches(event) ||
+      (this.executionId &&
+        event.executionId !== null &&
+        event.executionId !== this.executionId)
+    )
+      return false
     if (event.type === "reset") {
       const sameIdentity = event.daemonInstanceId === this.state.daemonInstanceId &&
         event.executionId === this.state.executionId
@@ -183,7 +199,11 @@ function delay(milliseconds: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-export function useServiceLogs(projectId: string, serviceId: string) {
+export function useServiceLogs(
+  projectId: string,
+  serviceId: string,
+  executionId?: string
+) {
   const [state, setState] = useState<ServiceLogState>(INITIAL)
   const [retryVersion, setRetryVersion] = useState(0)
   const retry = useCallback(() => setRetryVersion((value) => value + 1), [])
@@ -192,7 +212,7 @@ export function useServiceLogs(projectId: string, serviceId: string) {
     const controller = new AbortController()
     const { signal } = controller
     const base = `/api/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/logs`
-    const replay = new LogReplayState(projectId, serviceId)
+    const replay = new LogReplayState(projectId, serviceId, executionId)
     let connection: LogConnectionState = "connecting"
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     const flush = () => {
@@ -211,7 +231,16 @@ export function useServiceLogs(projectId: string, serviceId: string) {
           const streamSignal = AbortSignal.any([signal, streamController.signal])
           try {
             if (!loaded) {
-              const snapshot = await fetch(base, { cache: "no-store", headers: { Accept: "application/json" }, signal: streamSignal })
+              const snapshot = await fetch(
+                executionId
+                  ? `${base}?execution=${encodeURIComponent(executionId)}`
+                  : base,
+                {
+                  cache: "no-store",
+                  headers: { Accept: "application/json" },
+                  signal: streamSignal,
+                }
+              )
               if (!snapshot.ok) throw await errorFor(snapshot)
               const data = logSnapshotResponseSchema.parse(await snapshot.json()).data
               streamSignal.throwIfAborted()
@@ -220,8 +249,15 @@ export function useServiceLogs(projectId: string, serviceId: string) {
               flush()
             }
             const streamUrl = new URL(`${base}/stream`, window.location.origin)
-            if (replay.cursor) streamUrl.searchParams.set("cursor", replay.cursor)
-            const response = await fetch(streamUrl, { cache: "no-store", headers: { Accept: "text/event-stream" }, signal: streamSignal })
+            if (replay.cursor)
+              streamUrl.searchParams.set("cursor", replay.cursor)
+            if (executionId)
+              streamUrl.searchParams.set("execution", executionId)
+            const response = await fetch(streamUrl, {
+              cache: "no-store",
+              headers: { Accept: "text/event-stream" },
+              signal: streamSignal,
+            })
             if (!response.ok) throw await errorFor(response)
             if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new LogRequestError("INVALID_RESPONSE", "DevStation returned an invalid log stream.")
             for await (const event of parseLogSse(response.body, streamSignal)) {
@@ -262,7 +298,7 @@ export function useServiceLogs(projectId: string, serviceId: string) {
       controller.abort()
       if (flushTimer) clearTimeout(flushTimer)
     }
-  }, [projectId, serviceId, retryVersion])
+  }, [projectId, serviceId, executionId, retryVersion])
 
   return { ...state, retry }
 }

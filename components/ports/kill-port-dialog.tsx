@@ -47,10 +47,11 @@ interface OwnerChoice {
   selected: LocalListener
 }
 
-export function KillPortDialog() {
+export function KillPortDialog({ initialPort }: { initialPort?: number }) {
   const id = useId()
   const client = useQueryClient()
   const inspectionRequest = useRef<AbortController | null>(null)
+  useEffect(() => () => inspectionRequest.current?.abort(), [])
   const [port, setPort] = useState("")
   const [touched, setTouched] = useState(false)
   const [inspection, setInspection] = useState<PortInspectionData | null>(null)
@@ -186,14 +187,17 @@ export function KillPortDialog() {
 
   return (
     <Dialog
-      onOpenChange={() => {
-        if (!terminate.isPending) reset()
+      onOpenChange={(open) => {
+        if (!terminate.isPending) {
+          reset()
+          if (open && initialPort) setPort(String(initialPort))
+        }
       }}
     >
       <DialogTrigger asChild>
-        <Button variant="outline" className="max-[399px]:size-8 max-[399px]:p-0">
+        <Button variant="ghost" data-kill-port>
           <Unplug aria-hidden="true" data-icon="inline-start" />
-          <span className="max-[399px]:sr-only">Kill Port</span>
+          Kill port
         </Button>
       </DialogTrigger>
       <DialogContent

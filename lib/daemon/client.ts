@@ -47,6 +47,7 @@ import {
 } from "../contracts/runtime.ts"
 import {
   portInspectionResponseSchema,
+  developmentPortResponseSchema,
   portInventoryResponseSchema,
   portTerminationResponseSchema,
 } from "../contracts/ports.ts"
@@ -150,8 +151,9 @@ export class DaemonClient {
 
     let body: unknown
     try {
-      body =
-        path.includes("/environments/") || path.endsWith("/discovery")
+      body = path.startsWith("/ports/development")
+        ? await readBoundedResponse(response, 8 * 1024 * 1024)
+        : path.includes("/environments/") || path.endsWith("/discovery")
           ? await readBoundedResponse(response, DISCOVERY_RESPONSE_BYTES)
           : await response.json()
     } catch {
@@ -447,6 +449,16 @@ export class DaemonClient {
     return this.request(
       "/ports",
       portInventoryResponseSchema,
+      "GET",
+      undefined,
+      signal
+    )
+  }
+
+  getDevelopmentPorts(port?: number, signal?: AbortSignal) {
+    return this.request(
+      port === undefined ? "/ports/development" : `/ports/development/${port}`,
+      developmentPortResponseSchema,
       "GET",
       undefined,
       signal

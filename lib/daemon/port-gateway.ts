@@ -1,6 +1,7 @@
 import type { z } from "zod"
 
 import {
+  developmentPortResponseSchema,
   portInspectionResponseSchema,
   portInventoryResponseSchema,
   portNumberSchema,
@@ -16,6 +17,7 @@ import { parseBoundedJson } from "./request-body.ts"
 
 export type PortGatewayOperation =
   | { kind: "inventory" }
+  | { kind: "development"; port?: string }
   | { kind: "inspection"; port: string }
   | { kind: "termination" }
 
@@ -71,7 +73,10 @@ export async function handlePortGateway(
   const invalid = validateRequest(request, mutation)
   if (invalid) return invalid
   let port: number | undefined
-  if (operation.kind === "inspection") {
+  if (
+    (operation.kind === "inspection" || operation.kind === "development") &&
+    operation.port !== undefined
+  ) {
     if (!/^[1-9]\d{0,4}$/.test(operation.port))
       return failure(
         "INVALID_PORT",
@@ -98,7 +103,10 @@ export async function handlePortGateway(
         "Content-Type must be application/json.",
         400
       )
-    const parsed = await parseBoundedJson(request, terminationConfirmationSchema)
+    const parsed = await parseBoundedJson(
+      request,
+      terminationConfirmationSchema
+    )
     if (!parsed) {
       return failure(
         "INVALID_REQUEST",
@@ -138,6 +146,9 @@ export async function handlePortGateway(
     if (operation.kind === "inventory") {
       result = await client.getPortInventory(request.signal)
       schema = portInventoryResponseSchema
+    } else if (operation.kind === "development") {
+      result = await client.getDevelopmentPorts(port, request.signal)
+      schema = developmentPortResponseSchema
     } else if (operation.kind === "inspection") {
       result = await client.inspectPort(port!, request.signal)
       schema = portInspectionResponseSchema
@@ -145,13 +156,16 @@ export async function handlePortGateway(
       result = await client.terminatePort(confirmationId!, request.signal)
       schema = portTerminationResponseSchema
     }
-    if (!schema.safeParse(result).success)
+    const parsed = schema.safeParse(result)
+    if (!parsed.success)
       return failure(
         "INVALID_UPSTREAM_RESPONSE",
         "The daemon returned an invalid response.",
         502
       )
-    return Response.json(result, { headers: { "Cache-Control": "no-store" } })
+    return Response.json(parsed.data, {
+      headers: { "Cache-Control": "no-store" },
+    })
   } catch (error) {
     if (!(error instanceof DaemonClientError))
       return failure(

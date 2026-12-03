@@ -53,7 +53,10 @@ export function IntegratedTerminalPanel() {
       data-terminal-panel
       data-bottom-workspace
       className="flex min-h-0 shrink-0 flex-col bg-background"
-      style={{ height: panel.maximized ? "100%" : height }}
+      style={{
+        height: panel.maximized ? "100%" : height,
+        maxHeight: panel.portPresentation ? "100%" : undefined,
+      }}
     >
       {!panel.maximized && (
         <ResizeSeparator
@@ -70,7 +73,9 @@ export function IntegratedTerminalPanel() {
       {panel.activeTab === "terminal" ? (
         <TerminalWorkspace projectId={panel.project?.id} />
       ) : (
-        <ServiceLogsWorkspace />
+        <ServiceLogsWorkspace
+          key={panel.service?.executionId ?? "service-logs"}
+        />
       )}
     </div>
   )

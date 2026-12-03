@@ -71,8 +71,21 @@ export class LogSubscription implements AsyncIterable<LogStreamEvent> {
 
   constructor(
     private readonly maxBytes: number,
-    private readonly onClose: () => void
+    private readonly onClose: () => void,
+    private readonly executionId?: string
   ) {}
+
+  publish(event: LogStreamEvent): void {
+    if (this.executionId) {
+      if (event.type === "reset") return
+      if (
+        event.type === "record" &&
+        event.record.executionId !== this.executionId
+      )
+        return
+    }
+    this.push(event)
+  }
 
   push(event: LogStreamEvent): boolean {
     if (this.closed) return false
@@ -326,8 +339,20 @@ export class LogManager {
     return true
   }
 
-  snapshot(projectId: string, serviceId: string): LogSnapshot {
-    const execution = this.latest(projectId, serviceId)
+  hasExecution(
+    projectId: string,
+    serviceId: string,
+    executionId: string
+  ): boolean {
+    return !!this.scopedExecution(projectId, serviceId, executionId)
+  }
+
+  snapshot(
+    projectId: string,
+    serviceId: string,
+    executionId?: string
+  ): LogSnapshot {
+    const execution = this.scopedExecution(projectId, serviceId, executionId)
     return {
       daemonInstanceId: this.daemonInstanceId, projectId, serviceId,
       execution: execution ? {
@@ -347,16 +372,34 @@ export class LogManager {
     return `${this.daemonInstanceId}.${record.executionId}.${record.sequence}`
   }
 
-  subscribe(projectId: string, serviceId: string, cursor?: string, hasRuntimeExecution = false): LogSubscription {
+  subscribe(
+    projectId: string,
+    serviceId: string,
+    cursor?: string,
+    hasRuntimeExecution = false,
+    executionId?: string
+  ): LogSubscription {
     if (this.shuttingDown) throw new LogManagerError("SUBSCRIBER_LIMIT")
-    const current = this.subscribers.get(serviceId) ?? new Set<LogSubscription>()
-    const total = [...this.subscribers.values()].reduce((sum, set) => sum + set.size, 0)
-    if (total >= this.limits.maxSubscribers || current.size >= this.limits.maxSubscribersPerService) throw new LogManagerError("SUBSCRIBER_LIMIT")
-    const subscription = new LogSubscription(this.limits.maxSubscriberBytes, () => {
-      current.delete(subscription)
-      if (!current.size) this.subscribers.delete(serviceId)
-    })
-    const execution = this.latest(projectId, serviceId)
+    const current =
+      this.subscribers.get(serviceId) ?? new Set<LogSubscription>()
+    const total = [...this.subscribers.values()].reduce(
+      (sum, set) => sum + set.size,
+      0
+    )
+    if (
+      total >= this.limits.maxSubscribers ||
+      current.size >= this.limits.maxSubscribersPerService
+    )
+      throw new LogManagerError("SUBSCRIBER_LIMIT")
+    const subscription = new LogSubscription(
+      this.limits.maxSubscriberBytes,
+      () => {
+        current.delete(subscription)
+        if (!current.size) this.subscribers.delete(serviceId)
+      },
+      executionId
+    )
+    const execution = this.scopedExecution(projectId, serviceId, executionId)
     let after = 0
     if (cursor) {
       const parsed = cursorParts(cursor)
@@ -428,7 +471,20 @@ export class LogManager {
     }
   }
 
-  private latest(projectId: string, serviceId: string): ExecutionLog | undefined {
+  private scopedExecution(
+    projectId: string,
+    serviceId: string,
+    executionId?: string
+  ) {
+    if (!executionId) return this.latest(projectId, serviceId)
+    const execution = this.find(serviceId, executionId)
+    return execution?.projectId === projectId ? execution : undefined
+  }
+
+  private latest(
+    projectId: string,
+    serviceId: string
+  ): ExecutionLog | undefined {
     const executions = this.services.get(serviceId)
     const execution = executions?.[executions.length - 1]
     return execution?.projectId === projectId ? execution : undefined
@@ -506,6 +562,7 @@ export class LogManager {
   }
 
   private publish(serviceId: string, event: LogStreamEvent): void {
-    for (const subscriber of [...(this.subscribers.get(serviceId) ?? [])]) subscriber.push(event)
+    for (const subscriber of [...(this.subscribers.get(serviceId) ?? [])])
+      subscriber.publish(event)
   }
 }

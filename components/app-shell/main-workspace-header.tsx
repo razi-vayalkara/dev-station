@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation"
 import Link from "next/link"
 import type { Ref } from "react"
 
+import { usePortsWorkspace } from "@/components/ports/ports-workspace-provider"
 import { KillPortDialog } from "@/components/ports/kill-port-dialog"
 import {
   Breadcrumb,
@@ -40,6 +41,8 @@ export function MainWorkspaceHeader({
 }) {
   const pathname = usePathname()
   const activeModule = moduleFromPathname(pathname)
+  const ports = usePortsWorkspace()
+  const navigationLabel = activeModule === "ports" ? "Ports" : "Projects"
   const projectId = projectIdFromPathname(pathname)
   const serviceId = serviceIdFromPathname(pathname)
   const projects = useQuery({
@@ -74,7 +77,7 @@ export function MainWorkspaceHeader({
       data-main-workspace-header
       className="flex h-13 shrink-0 items-center gap-2 border-b bg-background px-3 sm:px-4"
     >
-      {activeModule === "projects" && (
+      {(activeModule === "projects" || activeModule === "ports") && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -83,13 +86,15 @@ export function MainWorkspaceHeader({
               size="icon-sm"
               variant="ghost"
               className={sidebarCollapsed ? "lg:inline-flex" : "lg:hidden"}
-              aria-label="Open projects navigation"
+              aria-label={`Open ${navigationLabel.toLowerCase()} navigation`}
               onClick={onOpenProjects}
             >
               <PanelLeftOpen />
             </Button>
           </TooltipTrigger>
-          <TooltipContent sideOffset={6}>Projects navigation</TooltipContent>
+          <TooltipContent sideOffset={6}>
+            {navigationLabel} navigation
+          </TooltipContent>
         </Tooltip>
       )}
       <Breadcrumb className="min-w-0">
@@ -119,9 +124,15 @@ export function MainWorkspaceHeader({
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
-      <div className="ml-auto shrink-0">
-        <KillPortDialog />
-      </div>
+      {activeModule === "ports" && (
+        <div className="ml-auto shrink-0">
+          <KillPortDialog
+            initialPort={
+              ports?.status === "listening" ? ports.selected?.port : undefined
+            }
+          />
+        </div>
+      )}
     </header>
   )
 }
