@@ -30,7 +30,14 @@ export function TerminalSurface({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string>()
-  const { preferences: { terminalCursorBlink, terminalCursorStyle, terminalScrollback, terminalFontSize } } = usePreferences()
+  const {
+    preferences: {
+      terminalCursorBlink,
+      terminalCursorStyle,
+      terminalScrollback,
+      terminalFontSize,
+    },
+  } = usePreferences()
   const actions = useRef<{ copy(): void; paste(): void; clear(): void }>(
     undefined
   )
@@ -141,6 +148,10 @@ export function TerminalSurface({
           return !(event.ctrlKey && event.key.toLowerCase() === "v")
         })
         const resize = () => {
+          if (container.current && terminal) {
+            container.current.dataset.terminalColumns = String(terminal.cols)
+            container.current.dataset.terminalRows = String(terminal.rows)
+          }
           if (
             socket?.readyState === WebSocket.OPEN &&
             attachmentId &&
@@ -158,10 +169,10 @@ export function TerminalSurface({
           }
         }
         disposables.push(terminal.onResize(resize))
+        resize()
         disposables.push(
           terminal.onData((data) => {
-            if (socket?.readyState !== WebSocket.OPEN || !attachmentId)
-              return
+            if (socket?.readyState !== WebSocket.OPEN || !attachmentId) return
             if (replayed < replayThrough) {
               setError("Terminal display is restoring. Wait before typing.")
               return
@@ -288,7 +299,15 @@ export function TerminalSurface({
       for (const item of disposables) item.dispose()
       terminal?.dispose()
     }
-  }, [id, live, onExit, terminalCursorBlink, terminalCursorStyle, terminalScrollback, terminalFontSize])
+  }, [
+    id,
+    live,
+    onExit,
+    terminalCursorBlink,
+    terminalCursorStyle,
+    terminalScrollback,
+    terminalFontSize,
+  ])
   return (
     <>
       <div className="flex flex-wrap gap-1">

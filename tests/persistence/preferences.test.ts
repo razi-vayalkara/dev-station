@@ -1,10 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import {
-  DEFAULT_PREFERENCES,
-  parsePreferences,
-} from "../../lib/preferences.js"
+import { DEFAULT_PREFERENCES, parsePreferences } from "../../lib/preferences.js"
 
 test("accepts supported presentation preferences", () => {
   const preferences = parsePreferences({
@@ -33,10 +30,47 @@ test("rejects corrupt or resource-limit-bypassing preferences", () => {
 })
 
 test("folder picker settings round-trip and preserve existing presentation preferences", () => {
-  const { filePickerMode, ...legacy } = { ...DEFAULT_PREFERENCES, terminalFontSize: 16, logWordWrap: true }
+  const { filePickerMode, ...legacy } = {
+    ...DEFAULT_PREFERENCES,
+    terminalFontSize: 16,
+    logWordWrap: true,
+  }
   assert.equal(filePickerMode, "custom")
   for (const mode of [undefined, "invalid", "custom", "native"]) {
-    const restored = parsePreferences(JSON.parse(JSON.stringify({ ...legacy, filePickerMode: mode })))
-    assert.deepEqual(restored, { ...legacy, filePickerMode: mode === "native" ? "native" : "custom" })
+    const restored = parsePreferences(
+      JSON.parse(JSON.stringify({ ...legacy, filePickerMode: mode }))
+    )
+    assert.deepEqual(restored, {
+      ...legacy,
+      filePickerMode: mode === "native" ? "native" : "custom",
+    })
   }
+})
+
+test("terminal panel preferences ignore legacy height and preserve list settings", () => {
+  const legacy = {
+    terminalFontSize: 14,
+    terminalCursorStyle: "block",
+    terminalCursorBlink: true,
+    terminalScrollback: 5_000,
+    logTimestamps: true,
+    logWordWrap: false,
+    filePickerMode: "custom",
+    terminalPanelHeight: 480,
+  }
+  const upgraded = parsePreferences(legacy)
+  assert.equal(upgraded.terminalPanelOpen, false)
+  assert.equal("terminalPanelHeight" in upgraded, false)
+  assert.equal(upgraded.terminalSessionListWidth, 220)
+  assert.equal(upgraded.terminalSessionListVisible, true)
+
+  const bounded = parsePreferences({
+    ...DEFAULT_PREFERENCES,
+    terminalPanelOpen: true,
+    terminalSessionListWidth: 300,
+    terminalSessionListVisible: false,
+  })
+  assert.equal(bounded.terminalPanelOpen, true)
+  assert.equal(bounded.terminalSessionListWidth, 300)
+  assert.equal(bounded.terminalSessionListVisible, false)
 })

@@ -1,65 +1,36 @@
 "use client"
 
-import { useState } from "react"
-import { Maximize2, Minimize2, SquareTerminal } from "lucide-react"
+import { SquareTerminal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from "@/components/ui/dialog"
-import { TerminalWorkspace } from "./terminal-workspace"
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
+import { useTerminalPanel } from "./terminal-panel-provider"
 
-export function TerminalDrawer({
-  projectId,
-  projectName,
-}: {
-  projectId?: string
-  projectName?: string
-}) {
-  const [open, setOpen] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+export function TerminalPanelToggle() {
+  const panel = useTerminalPanel()
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
+    <Tooltip>
+      <TooltipTrigger asChild>
         <Button
-          variant={projectId ? "outline" : "ghost"}
-          size={projectId ? "default" : "icon"}
-          aria-label={projectId ? undefined : "Open terminal drawer"}
+          data-terminal-panel-toggle
+          variant={panel.open ? "secondary" : "ghost"}
+          size="icon"
+          aria-label={
+            panel.open ? "Hide terminal panel" : "Open terminal panel"
+          }
+          aria-pressed={panel.open}
+          onClick={panel.togglePanel}
         >
           <SquareTerminal />
-          {projectId && "Terminal"}
         </Button>
-      </DialogTrigger>
-      <DialogContent
-        className={`top-auto bottom-0 max-h-[96dvh] min-h-[min(24rem,90dvh)] w-full max-w-none translate-y-0 grid-rows-[auto_minmax(0,1fr)] overflow-auto ${expanded ? "h-[96dvh] sm:max-w-[98vw]" : "h-[70dvh] resize-y sm:max-w-[min(96vw,1100px)]"}`}
-      >
-        <DialogHeader className="pr-16">
-          <DialogTitle>
-            {projectName ? `${projectName} terminal` : "PowerShell terminals"}
-          </DialogTitle>
-          <DialogDescription>
-            Closing the drawer detaches the viewer. Use Terminate to end the
-            shell.
-          </DialogDescription>
-        </DialogHeader>
-        <Button
-          className="absolute top-2 right-10"
-          size="icon-sm"
-          variant="ghost"
-          aria-label={
-            expanded ? "Restore terminal drawer" : "Expand terminal drawer"
-          }
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? <Minimize2 /> : <Maximize2 />}
-        </Button>
-        {open && <TerminalWorkspace projectId={projectId} compact />}
-      </DialogContent>
-    </Dialog>
+      </TooltipTrigger>
+      <TooltipContent sideOffset={6}>
+        {panel.open ? "Hide terminal panel" : "Open terminal panel"}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -67,5 +38,16 @@ export function ProjectTerminalDrawer(props: {
   projectId: string
   projectName: string
 }) {
-  return <TerminalDrawer {...props} />
+  const panel = useTerminalPanel()
+  return (
+    <Button
+      variant="outline"
+      onClick={() =>
+        panel.openPanel({ id: props.projectId, name: props.projectName })
+      }
+    >
+      <SquareTerminal />
+      Open Terminal
+    </Button>
+  )
 }

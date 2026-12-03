@@ -20,14 +20,14 @@ test("application shell constrains the document and delegates scrolling to main"
   assert.match(styles, /html \{[\s\S]*overflow: clip/)
 })
 
-test("terminal workspace uses the shell height instead of viewport arithmetic", async () => {
+test("terminal workspace and integrated panel use shell-owned sizing", async () => {
   const [page, workspace] = await Promise.all([
     source("app/terminal/page.tsx"),
     source("components/terminals/terminal-workspace.tsx"),
   ])
 
   assert.match(page, /h-full min-h-0/)
-  assert.match(workspace, /compact \? "h-full" : "flex-1"/)
+  assert.match(workspace, /min-h-0 min-w-0 flex-1/)
   assert.doesNotMatch(workspace, /calc\(100vh/)
 })
 
