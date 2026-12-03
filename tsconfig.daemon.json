@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": ".",
+    "outDir": "dist",
+    "noEmit": false,
+    "noEmitOnError": true,
+    "allowJs": false,
+    "isolatedModules": false,
+    "incremental": false,
+    "rewriteRelativeImportExtensions": true,
+    "plugins": []
+  },
+  "include": [
+    "daemon/src/**/*.ts",
+    "lib/contracts/**/*.ts",
+    "lib/persistence/**/*.ts",
+    "generated/prisma/**/*.ts"
+  ],
+  "exclude": ["node_modules", ".next", "dist", "tests"]
+}

@@ -2,7 +2,7 @@
 
 ## Current baseline
 
-The repository contains a single Next.js App Router application with the shared frontend shell and a PostgreSQL/Prisma persistence foundation. The initial database schema stores Project and Service configuration. There is no API layer, process daemon, process execution, filesystem integration, or terminal integration yet.
+The repository contains one npm package with two independently started runtimes: the Next.js App Router application and a Node.js/Hono daemon. PostgreSQL/Prisma stores Project and Service configuration. The web application has a fixed server-side daemon status gateway; there is still no project API, process execution, filesystem integration, WebSocket transport, port operation, or terminal integration.
 
 The baseline versions and conventions are intentionally preserved:
 
@@ -10,6 +10,7 @@ The baseline versions and conventions are intentionally preserved:
 - Tailwind CSS 4 through `@tailwindcss/postcss`.
 - shadcn 4.23.1 using the generated `radix-nova` style from the b24 initialization, Radix UI, neutral OKLCH variables, and Lucide icons.
 - npm with lockfile version 3.
+- Hono 4.13.23 with the Hono Node server adapter 2.1.11, Zod 4.6.7, and TanStack React Query 5.108.4.
 - App Router source in `app/`, `@/*` path aliases, reusable UI in `components/`, and utilities in `lib/`.
 - Inter as `--font-sans` and Geist Mono as `--font-mono`. The existing unused `Geist` import should be cleaned only as a reviewed implementation change.
 
@@ -83,7 +84,23 @@ HTTP is suitable for commands and snapshots. WebSockets are suitable for ordered
 
 ## Process daemon
 
-The daemon should be its own package or workspace once introduced, with a single entry point and clear adapters for Windows-specific operations. It should:
+The implemented foundation lives under `daemon/src/` without creating a workspace or monorepo. `app.ts` builds a testable Hono application, while `index.ts` is the independent executable entry point. A dedicated TypeScript configuration emits ESM JavaScript to `dist/`; production startup runs that output with Node. The daemon imports the framework-independent persistence client directly and imports no Next.js module.
+
+The daemon currently exposes authenticated `GET /health/live`, `GET /health/ready`, and `GET /system/info` endpoints. Liveness reports process responsiveness without touching PostgreSQL. Readiness runs a bounded database query and returns `503` when the required dependency is unavailable. System information is limited to daemon version, Node platform identifier, and process uptime.
+
+Startup validates loopback host, port, daemon URL, and a high-entropy bearer token before listening. Lifecycle management reports port conflicts, installs SIGINT/SIGTERM handlers, closes the HTTP server, and disconnects the process-scoped Prisma client exactly once. Starting the daemon performs no migration, data write, project discovery, or process launch.
+
+The root `.env` is intentionally shared as local process configuration: Next.js loads it natively and the daemon loads it through `dotenv`. The daemon can still be launched and stopped independently of Next.js.
+
+### Web gateway and status state
+
+The browser calls only `GET /api/daemon/status`. That fixed Next.js route validates browser origin when supplied, accepts no target/query selector, forwards no browser headers, builds the daemon authorization header server-side, applies a deadline, validates Zod response contracts, sanitizes upstream failures, and disables caching. `DAEMON_AUTH_TOKEN` is never public or serialized into the status response.
+
+TanStack Query owns the client polling lifecycle, cancellation, bounded retry, focus/reconnect behavior, and manual retry. The global status item derives only these states from actual gateway results: Not configured, Connecting, Connected, Degraded, and Disconnected. Connected requires successful liveness and database readiness; Degraded means the daemon answered but PostgreSQL readiness failed.
+
+See `docs/DAEMON.md` for setup, startup, endpoint, and troubleshooting details.
+
+Later daemon capabilities should keep clear adapters for Windows-specific operations. The daemon should eventually:
 
 - Bind to a configurable loopback address and ephemeral or explicitly configured local port.
 - Authenticate the web application before accepting commands or subscriptions.
@@ -109,7 +126,7 @@ Loopback is a network boundary, not an authentication boundary: malicious websit
 - redaction and structured audit events for privileged actions;
 - no permissive CORS and no secret-bearing URL parameters.
 
-The bootstrap and key distribution mechanism must be decided together with packaging. A secret readable by arbitrary browser JavaScript does not provide the required protection.
+The current foundation uses a generated local bearer secret shared only by the two server processes. It rejects unexpected `Host`, any direct browser `Origin`, missing/invalid bearer credentials, wildcard binding, and oversized or overlong requests. It emits no CORS allowlist because browsers never call it directly. The packaging phase must add restricted-file provisioning or an equivalent bootstrap/session exchange; a secret readable by arbitrary browser JavaScript would not provide the required protection.
 
 ## State model
 
@@ -140,11 +157,11 @@ Windows-specific code should sit behind interfaces so future cross-platform adap
 ## Architectural decisions still required
 
 1. Packaging and bootstrap lifecycle for the web app, database, and daemon.
-2. Monorepo/workspace layout before adding the daemon; the current repository is a single package.
+2. Whether distribution needs a future workspace/package boundary; the daemon foundation intentionally remains in the single package.
 3. Native directory picker mechanism.
-4. Local authentication/key distribution and daemon endpoint discovery.
+4. Packaged local secret provisioning, restricted file ACLs, rotation, and endpoint discovery beyond configured `.env` values.
 5. PTY library and terminal emulator, including licensing and accessibility fallback.
 6. Windows process-tree and port-inspection implementation, including elevation behavior.
 7. PostgreSQL distribution/configuration for a local-first product and Prisma migration workflow.
-8. Runtime protocol schema/versioning library and validation dependency.
+8. WebSocket protocol versioning and capability negotiation for later streaming phases; HTTP foundation contracts use Zod.
 9. Log retention, terminal scrollback limits, and restart recovery expectations.
