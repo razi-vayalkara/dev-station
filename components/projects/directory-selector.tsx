@@ -14,7 +14,7 @@ export function DirectorySelector({ open, initialPath, onOpenChange, onSelect, r
   const [draft, setDraft] = useState(initialPath)
   const listing = useQuery({ queryKey: projectKeys.directories(path), queryFn: ({ signal }) => fetchDirectories(path, signal), enabled: open && /^[A-Za-z]:[\\/]/.test(path), retry: false })
   const navigate = (next: string) => { setPath(next); setDraft(next) }
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-w-2xl" onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus() }}><DialogHeader><DialogTitle>Select project folder</DialogTitle><DialogDescription>Browse supported local directories. DevStation will not modify their contents.</DialogDescription></DialogHeader>
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-y-auto" onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus() }}><DialogHeader><DialogTitle>Select project folder</DialogTitle><DialogDescription>Browse supported local directories. DevStation will not modify their contents.</DialogDescription></DialogHeader>
     {roots.isError && <div className="flex flex-wrap items-center gap-2">
       <p role="alert" className="text-sm text-destructive">Cannot load local drives. Check the daemon connection or enter a path manually.</p>
       <Button type="button" variant="outline" size="sm" onClick={() => void roots.refetch()}>Retry drives</Button>

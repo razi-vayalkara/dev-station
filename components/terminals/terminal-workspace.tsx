@@ -84,7 +84,7 @@ export function TerminalWorkspace({
   const active = sessions.find((item) => item.id === selectedId)
   return (
     <section
-      className={`flex min-h-0 min-w-0 flex-col gap-3 ${compact ? "h-full" : "h-[calc(100vh-12rem)] min-h-[32rem]"}`}
+      className={`flex min-h-0 min-w-0 flex-col gap-3 ${compact ? "h-full" : "flex-1"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
         <div

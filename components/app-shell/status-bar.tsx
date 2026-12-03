@@ -4,7 +4,7 @@ import { DaemonStatus } from "@/components/app-shell/daemon-status"
 
 export function StatusBar() {
   return (
-    <footer className="border-t bg-muted/40 px-4 py-2 text-xs text-muted-foreground sm:px-6">
+    <footer className="shrink-0 border-t bg-muted/40 px-4 py-2 text-xs text-muted-foreground sm:px-6">
       <ul aria-label="Application status" className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
         <li>
           <DaemonStatus />

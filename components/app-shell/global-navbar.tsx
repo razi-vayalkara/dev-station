@@ -22,7 +22,7 @@ export function GlobalNavbar() {
   const settingsActive = pathname === "/settings"
 
   return (
-    <header className="border-b bg-background">
+    <header className="shrink-0 border-b bg-background">
       <div className="grid min-h-14 grid-cols-[1fr_auto] items-center gap-x-3 px-4 py-2 sm:flex sm:gap-4 sm:px-6">
         <Link
           href="/projects"
