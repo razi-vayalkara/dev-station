@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button"
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useTerminalPanel } from "@/components/terminals/terminal-panel-provider"
@@ -33,7 +32,7 @@ export function StatusBar() {
           Local workspace
         </li>
         <li className="ml-auto">
-          <TooltipProvider delayDuration={350}>
+          <>
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -53,7 +52,7 @@ export function StatusBar() {
               </TooltipTrigger>
               <TooltipContent sideOffset={6}>{terminalLabel}</TooltipContent>
             </Tooltip>
-          </TooltipProvider>
+          </>
         </li>
       </ul>
     </footer>

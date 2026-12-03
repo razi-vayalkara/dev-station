@@ -10,7 +10,6 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Tooltip,
   TooltipContent,
-  TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
@@ -62,7 +61,7 @@ export function GlobalNavbar() {
         </nav>
 
         <div className="col-start-2 row-start-1 ml-auto flex items-center gap-1.5">
-          <TooltipProvider delayDuration={350}>
+          <>
             <KillPortDialog />
             <ThemeSelector />
             <Tooltip>
@@ -83,7 +82,7 @@ export function GlobalNavbar() {
               </TooltipTrigger>
               <TooltipContent sideOffset={6}>Settings</TooltipContent>
             </Tooltip>
-          </TooltipProvider>
+          </>
         </div>
       </div>
     </header>

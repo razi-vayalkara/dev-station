@@ -11,7 +11,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { TooltipProvider } from "@/components/ui/tooltip"
 import { fetchServices, serviceKeys } from "@/lib/services/browser-client"
 import {
   fetchProjectRuntime,
@@ -86,7 +85,7 @@ export function ServiceLogsWorkspace() {
   }
 
   return (
-    <TooltipProvider delayDuration={350}>
+    <>
       <section
         ref={container}
         data-service-logs-workspace
@@ -248,6 +247,6 @@ export function ServiceLogsWorkspace() {
           )}
         </div>
       </section>
-    </TooltipProvider>
+    </>
   )
 }
