@@ -1,5 +1,9 @@
 # DevStation Design System
 
+## Service discovery sections (PR-21)
+
+The flat service details workspace places Technology Stack, Available Commands and Detected Files between Overview and Configuration. Keep version provenance and scan status visible, wrap long paths and task names, and use an explicit Copy action for accurate invocation previews. Use the existing button, input, color and typography tokens. See [PR-21 service discovery presentation](prs/PR-21-service-stack-discovery.md).
+
 ## Home welcome presentation
 
 The Home route uses a centered, left-aligned text column within the independently scrolling main workspace. Its DevStation introduction, Start links, and Recent rows use semantic foreground and muted colors, compact Lucide icons, and visible focus rings. The Start controls are real buttons with lightweight text-action styling. Recent links show the current project name and a truncated monospace root path. The rail begins with a House icon labeled Home; DevStation branding remains in the contextual sidebar. Home adds no dashboard cards, decorative illustration, or second project listing.

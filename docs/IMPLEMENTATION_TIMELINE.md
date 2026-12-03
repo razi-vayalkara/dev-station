@@ -63,7 +63,7 @@ Threat-model findings are addressed, privileged operations are capability checke
 
 PR-19 refines the dual-sidebar workspace presentation: project details, Ports, and Settings fill the padded main column, while the Services listing uses flat rows and separators. Home and dialog width policies remain intentional. This is a frontend presentation change with no daemon, schema, dependency, or transport work.
 
-The PR-19 follow-up makes service rows compact and introduces a full-width service details route using existing queries and actions. PR-20 adds persistent Development and Testing service environments, encrypted values, modal editing, and actual process injection. PR-21 is planned for read-only stack, manifest, and command discovery. PR-22 is planned for reviewed integrated execution of discovered commands.
+The PR-19 follow-up makes service rows compact and introduces a full-width service details route using existing queries and actions. PR-20 adds persistent Development and Testing service environments, encrypted values, modal editing, and actual process injection. PR-21 adds [read-only service stack, manifest and command discovery](prs/PR-21-service-stack-discovery.md). PR-22 is planned for integrated discovered-command execution inside native PowerShell.
 
 - Update product, architecture, and protocol documentation when decisions change.
 - Add tests proportional to the behavior and its risk.

@@ -16,6 +16,8 @@ import {
 } from "../../lib/contracts/folder-picker.ts"
 import { registerServiceRoutes } from "./routes/services.ts"
 import { registerServiceEnvironmentRoutes } from "./routes/service-environments.ts"
+import { registerDiscoveryRoutes } from "./routes/discovery.ts"
+import { DiscoveryService } from "./discovery/discovery.service.ts"
 import { ProcessManager } from "./process/manager.ts"
 import { PortManager } from "./ports/manager.ts"
 import { registerPortRoutes } from "./routes/ports.ts"
@@ -35,6 +37,7 @@ export interface DaemonAppDependencies {
   portManager?: PortManager
   terminalManager?: TerminalManager
   folderPicker?: FolderPicker
+  discovery?: DiscoveryService
   instanceId?: string
   nodeVersion?: () => string
   architecture?: () => string
@@ -154,6 +157,10 @@ export function createDaemonApp(
 
   registerLogRoutes(app, processManager, config.requestTimeoutMs)
   registerTerminalRoutes(app, terminalManager)
+  registerDiscoveryRoutes(
+    app,
+    dependencies.discovery ?? new DiscoveryService(config.requestTimeoutMs)
+  )
   registerServiceRoutes(app, processManager)
   registerServiceEnvironmentRoutes(app)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)

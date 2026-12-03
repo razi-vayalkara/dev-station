@@ -1,5 +1,9 @@
 # DevStation Product Specification
 
+## Service stack discovery (PR-21)
+
+The service details page scans the registered working directory for technology evidence, declared versions, supported manifests and configured, declared or suggested commands. Users can rescan, search and filter commands, and copy available invocation previews. The scan is read-only and service-scoped. See [PR-21 discovery coverage and limits](prs/PR-21-service-stack-discovery.md).
+
 ## Service environment profiles (PR-20)
 
 Every registered service supports separate Development and Testing variables. The compact service action and details page open one shared Environment Variables dialog with editable key/value rows, persistent locks, secret masking, explicit reveal/copy, validation, and saved PostgreSQL storage. The project header selects the profile for future Start and Start All actions, defaulting to Development. Restart preserves the running execution's profile and reloads its saved values. Changes to saved variables apply on the next start or restart. Dedicated configured-port editing is removed from the service interface; the Ports page still reports observed TCP/UDP sockets and protects Kill Port operations. A variable named `PORT` expresses application configuration, not proof that a socket is listening.

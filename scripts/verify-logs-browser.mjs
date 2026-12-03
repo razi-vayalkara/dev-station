@@ -3,7 +3,17 @@ import "dotenv/config"
 import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -32,10 +42,12 @@ const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalFinal = process.argv.includes("--terminal-final")
+const discoveryOnly = process.argv.includes("--discovery")
 const nativeDesktop = process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
-const projectRoot = join(fixture, "Log Project Unicode")
+const projectParent = discoveryOnly ? join(fixture, "registered") : fixture
+const projectRoot = join(projectParent, "Log Project Unicode")
 let daemon
 let next
 let browser
@@ -358,7 +370,7 @@ async function openBrowser(profile) {
   }
   for (const domain of ["Page", "Runtime", "Network"])
     await command(`${domain}.enable`, {}, 60_000)
-  if (terminalFinal) await command("Page.bringToFront")
+  if (terminalFinal || terminalsOnly) await command("Page.bringToFront")
   await command("Browser.grantPermissions", {
     origin: app.origin,
     permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
@@ -604,7 +616,7 @@ try {
     0,
     "Empty devstation_test database required"
   )
-  await mkdir(projectRoot)
+  await mkdir(projectRoot, { recursive: true })
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
   isolatedNextDir =
@@ -643,7 +655,8 @@ try {
     20_000
   )
   const verificationStartedAt = Date.now()
-  if (!tcpOnly && !terminalsOnly && !terminalFinal) runtimeMemory("baseline")
+  if (!tcpOnly && !terminalsOnly && !terminalFinal && !discoveryOnly)
+    runtimeMemory("baseline")
 
   const project = await api("/api/projects", {
     method: "POST",
@@ -835,7 +848,574 @@ try {
     )
   }
 
-  if (terminalFinal) {
+  if (discoveryOnly) {
+    const longName = "check-" + "a".repeat(220)
+    const manifest = join(projectRoot, "package.json")
+    await writeFile(
+      manifest,
+      JSON.stringify({
+        name: "discovery-next",
+        packageManager: "npm@11.1.0",
+        dependencies: { next: "^16.4.6" },
+        scripts: {
+          dev: "node -e \"require('fs').writeFileSync('discovery-sentinel','ran')\"",
+          [longName]: "unused",
+        },
+      })
+    )
+    await writeFile(join(projectRoot, "package-lock.json"), "{}")
+    const list = "/api/projects/" + projectId + "/services"
+    const projectPath = "/projects/" + projectId
+    const pathOf = (id) => projectPath + "/services/" + id
+    async function add(name, relative, files) {
+      const workingDirectory = join(projectRoot, relative)
+      await mkdir(workingDirectory, { recursive: true })
+      for (const [file, content] of Object.entries(files))
+        await writeFile(join(workingDirectory, file), content)
+      const created = await api(list, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          category: "CUSTOM",
+          workingDirectory,
+          executable: "node",
+          arguments: [],
+          configuredPort: null,
+          portStrategy: "MONITOR_ONLY",
+          portEnvironmentVariable: null,
+          portArguments: [],
+        }),
+      })
+      assert.equal(created.response.status, 201)
+      return created.body.data.id
+    }
+    const flutter = await add("Flutter fixture", "mobile", {
+      "pubspec.yaml":
+        "name: mobile\nversion: 1.0.0\nenvironment:\n  sdk: '>=3.4.0 <4.0.0'\ndependencies:\n  flutter:\n    sdk: flutter\n",
+    })
+    const bun = await add("Bun fixture", "bun-api", {
+      "package.json": JSON.stringify({
+        packageManager: "bun@1.2.3",
+        dependencies: { hono: "^4.0.0" },
+        scripts: { api: "unused" },
+      }),
+      "bun.lock": "{}",
+    })
+    await add("Workspace fixture", "workspace", {
+      "package.json": '{"scripts":{"check":"unused"}}',
+      "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+      "pnpm-lock.yaml": "",
+    })
+    const nest = await add("Nest fixture", "workspace/apps/backend", {
+      "package.json":
+        '{"dependencies":{"@nestjs/core":"^11.0.0"},"scripts":{"start":"unused"}}',
+    })
+    const boundaryVersion = "1.0.0-preview.".padEnd(120, "a")
+    const rawBoundaryScript = "RAW_BOUNDARY_SCRIPT_FIXTURE"
+    const pythonPackage = (version) =>
+      JSON.stringify({
+        packageManager: "npm@" + version,
+        scripts: { "boundary-build": rawBoundaryScript },
+      })
+    const pythonPackagePath = join(projectRoot, "python", "package.json")
+    const python = await add("Python fixture", "python", {
+      "package.json": pythonPackage(boundaryVersion),
+      "package-lock.json": "{}",
+      "pyproject.toml":
+        '[project]\nname = "worker"\ndependencies = ["FastAPI>=0.110"]\n',
+      "requirements.txt":
+        "Django[fixture-extra] >=5.1 ; python_version >= '3.10'\n",
+    })
+    const unknown = await add("Unknown fixture", "unknown", {})
+    const partial = await add("Partial fixture", "partial", {
+      "package.json": '{"scripts":{"build":"unused"}}',
+      "package-lock.json": "{}",
+      "yarn.lock": "",
+      "composer.json": "{",
+    })
+    const paths = [serviceId, flutter, bun, nest, python, unknown, partial]
+    const { discoveryResponseSchema } =
+      await import("../dist/lib/contracts/discovery.js")
+    const boundaryRoute = pathOf(python) + "/discovery"
+    assert.equal((await fetch(new URL(boundaryRoute, upstream))).status, 401)
+    async function verifyManagerBoundary(version, supported) {
+      const direct = await fetch(new URL(boundaryRoute, upstream), {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(5_000),
+      })
+      const gateway = await api("/api" + boundaryRoute)
+      for (const [response, body] of [
+        [direct, await direct.json()],
+        [gateway.response, gateway.body],
+      ]) {
+        assert.equal(response.status, 200)
+        assert.equal(response.headers.get("cache-control"), "no-store")
+        assert.ok(!JSON.stringify(body).includes(rawBoundaryScript))
+        const { data } = discoveryResponseSchema.parse(body)
+        assert.equal(data.serviceId, python)
+        assert.equal(data.status, supported ? "complete" : "partial")
+        assert.ok(
+          data.technologies.some(
+            (item) => item.name === "FastAPI" && item.version === ">=0.110"
+          )
+        )
+        assert.ok(
+          data.files.some(
+            (item) =>
+              item.path === "python/pyproject.toml" && item.status === "parsed"
+          )
+        )
+        assert.equal(data.packageManagers[0].manager, supported ? "npm" : null)
+        assert.equal(
+          data.packageManagers[0].version,
+          supported ? version : null
+        )
+        assert.equal(
+          data.warnings.some(
+            (item) => item.code === "PACKAGE_MANAGER_CONFLICT"
+          ),
+          !supported
+        )
+        const build = data.commands.find(
+          (item) => item.task === "boundary-build"
+        )
+        assert.ok(build)
+        assert.equal(build.preview, supported ? "npm run boundary-build" : null)
+        assert.deepEqual(
+          build.invocation,
+          supported
+            ? { executable: "npm", args: ["run", "boundary-build"] }
+            : null
+        )
+      }
+      console.log(
+        `manager boundary mode=${nextMode} length=${version.length} daemon=${direct.status} gateway=${gateway.response.status} manager=${supported ? "npm" : "ambiguous"} FastAPI=true preview=${supported}`
+      )
+    }
+    const scans = await Promise.all(
+      paths.slice(0, 3).map((id) => api("/api" + pathOf(id) + "/discovery"))
+    )
+    for (const id of paths.slice(3))
+      scans.push(await api("/api" + pathOf(id) + "/discovery"))
+    for (const [index, { response, body }] of scans.entries()) {
+      assert.equal(response.status, 200, JSON.stringify(body))
+      assert.equal(body.data.serviceId, paths[index])
+    }
+    assert.equal(
+      scans[2].body.data.commands.find((item) => item.task === "api").preview,
+      "bun run api"
+    )
+    assert.deepEqual(
+      scans[3].body.data.commands
+        .filter((item) => item.category === "declared")
+        .map((item) => [item.scope, item.preview]),
+      [
+        ["service", "pnpm run start"],
+        ["workspace", "pnpm run check"],
+      ]
+    )
+    assert.ok(
+      scans[4].body.data.technologies.some((item) => item.name === "FastAPI")
+    )
+    const project2 = await api("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Other discovery registration",
+        rootPath: join(projectRoot, "unknown"),
+      }),
+    })
+    assert.equal(project2.response.status, 201)
+    try {
+      const wrong = await api(
+        "/api/projects/" +
+          project2.body.data.id +
+          "/services/" +
+          serviceId +
+          "/discovery"
+      )
+      assert.equal(wrong.response.status, 404)
+      assert.equal(wrong.body.error.code, "SERVICE_NOT_FOUND")
+    } finally {
+      assert.equal(
+        (
+          await api("/api/projects/" + project2.body.data.id, {
+            method: "DELETE",
+          })
+        ).response.status,
+        200
+      )
+    }
+    const missingDirectory = join(projectRoot, "missing")
+    const missing = await add("Missing fixture", "missing", {})
+    await rmdir(missingDirectory)
+    assert.equal(
+      (await api("/api" + pathOf(missing) + "/discovery")).body.error.code,
+      "DIRECTORY_NOT_FOUND"
+    )
+    await openBrowser(join(fixture, "edge-profile"))
+    await command("Page.bringToFront")
+    async function activate(expression, label, keyboard = false) {
+      await waitFor(
+        () =>
+          evaluate(
+            "(() => { const element = " +
+              expression +
+              "; return !!element && !element.disabled && Object.keys(element).some(key => key.startsWith('__reactProps$')) })()"
+          ),
+        label
+      )
+      if (!keyboard) {
+        const result = await command("Runtime.evaluate", {
+          expression: expression + ".click()",
+          userGesture: true,
+        })
+        assert.ok(!result.exceptionDetails, label)
+        return
+      }
+      await evaluate(expression + ".focus()")
+      await command("Input.dispatchKeyEvent", {
+        type: "keyDown",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
+      await command("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: "Enter",
+        code: "Enter",
+        windowsVirtualKeyCode: 13,
+      })
+    }
+    const activateControl = (label, scope) =>
+      activate(control(label, scope), label)
+    async function openService(id, name) {
+      await activateControl(
+        "View details for " + name,
+        '[data-service-id="' + id + '"]'
+      )
+      await waitFor(
+        () => evaluate("location.pathname === " + literal(pathOf(id))),
+        "service details route"
+      )
+    }
+    await navigate(projectPath)
+    await see("Log service", "main")
+    assert.equal(
+      await evaluate("!!document.querySelector('#discovery-stack')"),
+      false
+    )
+    await openService(serviceId, "Log service")
+    await see("Next.js ^16.4.6", "main")
+    await see("npm run dev", "main")
+    await see("package-lock.json", "main")
+    assert.ok(
+      await evaluate(
+        "!![...document.querySelectorAll('main button')].find(button => /environment/i.test(button.getAttribute('aria-label') || button.textContent))"
+      )
+    )
+    const measurements = []
+    for (const [width, height] of [
+      [320, 500],
+      [375, 667],
+      [768, 600],
+      [1023, 768],
+      [1024, 768],
+      [1440, 900],
+      [1920, 1080],
+    ]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      const measured = await evaluate(
+        "({ viewport: innerWidth, height: innerHeight, document: document.documentElement.scrollWidth, rail: document.querySelector('[data-primary-navigation-rail]').getBoundingClientRect().width, sidebar: document.querySelector('[data-inline-projects-sidebar]')?.getBoundingClientRect().width ?? 0, workspace: document.querySelector('[data-main-workspace]').getBoundingClientRect().width })"
+      )
+      assert.equal(measured.viewport, width)
+      assert.equal(measured.height, height)
+      assert.equal(measured.document, width)
+      assert.ok(Math.abs(measured.rail - 56) <= 1)
+      assert.ok(Math.abs(measured.sidebar - (width >= 1024 ? 256 : 0)) <= 1)
+      assert.ok(
+        Math.abs(
+          measured.workspace - (width - measured.rail - measured.sidebar)
+        ) <= 1
+      )
+      assert.ok(
+        await evaluate(
+          "document.querySelector('[data-discovery-command=declared]').clientWidth > 0"
+        )
+      )
+      measurements.push(measured)
+    }
+    const modalWidths = []
+    for (const [width, height] of [
+      [375, 667],
+      [1280, 800],
+    ]) {
+      await command("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      })
+      for (const [action, label, desktopWidth] of [
+        ["Environment Variables for Log service", "Environment Variables", 820],
+        ["Edit Log service", "Edit service", 672],
+      ]) {
+        await activateControl(action, "main")
+        await see(label, '[role="dialog"]')
+        let actual
+        await waitFor(async () => {
+          actual = await evaluate(
+            "document.querySelector('[role=dialog]').getBoundingClientRect().width"
+          )
+          return (
+            Math.abs(actual - (width < 640 ? width - 32 : desktopWidth)) <= 1
+          )
+        }, label + " modal width")
+        modalWidths.push({ viewport: width, label, width: actual })
+        await activateControl("Cancel", '[role="dialog"]')
+        await waitFor(
+          () => evaluate("!document.querySelector('[role=dialog]')"),
+          label + " modal closed"
+        )
+      }
+    }
+    for (const theme of ["Light", "Dark", "System"]) {
+      await activate(control("Change theme"), "Change theme", true)
+      const options = "[...document.querySelectorAll('[role=menuitemradio]')]"
+      const option =
+        "(" +
+        options +
+        ".find(el => el.textContent.trim() === " +
+        literal(theme) +
+        "))"
+      await waitFor(() => evaluate("!!" + option), theme + " theme option")
+      await activate(option, theme + " theme option")
+      await waitFor(
+        () =>
+          evaluate(
+            "localStorage.getItem('theme') === " + literal(theme.toLowerCase())
+          ),
+        theme + " theme persisted"
+      )
+      assert.ok(
+        await evaluate(
+          "document.querySelector('#discovery-stack').getClientRects().length > 0"
+        )
+      )
+    }
+    const commandSection = "section[aria-labelledby=discovery-commands]"
+    await activateControl("Declared", commandSection)
+    const search =
+      "document.querySelector('input[aria-label=\"Search commands\"]')"
+    await evaluate(search + ".focus()")
+    await command("Input.insertText", { text: longName })
+    await see(longName, commandSection)
+    assert.equal(
+      await evaluate(
+        "document.querySelectorAll('[data-discovery-command]').length"
+      ),
+      1
+    )
+    originalClipboard = await evaluate("navigator.clipboard.readText()")
+    clipboardChanged = true
+    await activateControl("Copy " + longName, commandSection)
+    await see("Command copied.", commandSection)
+    assert.equal(
+      await evaluate("navigator.clipboard.readText()"),
+      "npm run " + longName
+    )
+    await activateControl("Configured", commandSection)
+    await see("No matching commands.", commandSection)
+    await writeFile(
+      manifest,
+      '{"dependencies":{"react":"^19.3.1"},"scripts":{"updated":"unused"}}'
+    )
+    await activateControl("Rescan", "main")
+    await see("React ^19.3.1", "main")
+    assert.equal(
+      await evaluate(
+        "document.querySelector('main').innerText.includes('Next.js ^16.4.6')"
+      ),
+      false
+    )
+    await evaluate(search + ".focus(); " + search + ".select()")
+    await command("Input.insertText", { text: "updated" })
+    await activateControl("All", commandSection)
+    await see("npm run updated", commandSection)
+    const replacement = join(fixture, "replacement")
+    const replacementRoot = join(replacement, "Log Project Unicode")
+    const parked = join(fixture, "parked")
+    const rootChangedMessage =
+      "The saved project directory resolves to a different location."
+    await mkdir(replacementRoot, { recursive: true })
+    await writeFile(
+      join(replacementRoot, "package.json"),
+      '{"name":"redirected-fixture","dependencies":{"vue":"3.0.0"},"scripts":{"redirected-task":"unused"}}'
+    )
+    await rename(projectParent, parked)
+    try {
+      await symlink(replacement, projectParent, "junction")
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await activateControl("Rescan", "main")
+          await see(rootChangedMessage, "main")
+          await waitFor(
+            () =>
+              evaluate(
+                "document.querySelector('[aria-labelledby=discovery-stack]').getAttribute('aria-busy') === 'false'"
+              ),
+            "rejected rescan completed"
+          )
+        }
+        await see("Configuration", "main")
+        assert.equal(
+          await evaluate(
+            "!document.querySelector('#discovery-commands, #discovery-files') && !/redirected-fixture|redirected-task|Vue 3\\.0\\.0|React \\^19\\.3\\.1/.test(document.querySelector('main').innerText)"
+          ),
+          true
+        )
+        const rejected = await api("/api" + pathOf(serviceId) + "/discovery")
+        assert.equal(rejected.response.status, 409)
+        assert.deepEqual(rejected.body, {
+          ok: false,
+          error: { code: "PROJECT_ROOT_CHANGED", message: rootChangedMessage },
+        })
+      } finally {
+        await unlink(projectParent)
+      }
+    } finally {
+      await rename(parked, projectParent)
+    }
+    await activateControl("Rescan", "main")
+    await see("React ^19.3.1", "main")
+    await see("npm run updated", commandSection)
+    await assert.rejects(readFile(join(projectRoot, "discovery-sentinel")), {
+      code: "ENOENT",
+    })
+    const diagnostics = (await api("/api/daemon/status")).body.data.diagnostics
+    assert.equal(diagnostics.activeManagedServices, 0)
+    assert.equal(diagnostics.activeTerminalSessions, 0)
+    await rm(manifest)
+    await activateControl("Rescan", "main")
+    await waitFor(
+      () =>
+        evaluate(
+          "!document.querySelector('main').innerText.includes('React ^19.3.1')"
+        ),
+      "deleted manifest reflected"
+    )
+    await activateControl("Back to project services", "main")
+    await openService(flutter, "Flutter fixture")
+    await see("flutter analyze", commandSection)
+    assert.equal(
+      await evaluate(
+        "document.querySelector('main').innerText.includes('npm run updated')"
+      ),
+      false
+    )
+    await activateControl("Back to project services", "main")
+    await openService(python, "Python fixture")
+    await see("Django >=5.1", "main")
+    await see("FastAPI >=0.110", "main")
+    await see(boundaryVersion, "main")
+    await see("npm run boundary-build", commandSection)
+    await verifyManagerBoundary(boundaryVersion, true)
+    const unsupportedVersion = boundaryVersion + "a"
+    await writeFile(pythonPackagePath, pythonPackage(unsupportedVersion))
+    await verifyManagerBoundary(unsupportedVersion, false)
+    await activateControl("Rescan", "main")
+    await see("Package-manager evidence is conflicting or unsupported.", "main")
+    await see("FastAPI >=0.110", "main")
+    await see("Package-manager evidence is ambiguous.", commandSection)
+    assert.equal(
+      await evaluate(
+        "!!document.querySelector('[aria-label=\"Copy boundary-build\"]')"
+      ),
+      false
+    )
+    await writeFile(pythonPackagePath, pythonPackage(boundaryVersion))
+    await activateControl("Rescan", "main")
+    await see("npm run boundary-build", commandSection)
+    await see(boundaryVersion, "main")
+    const requirements = join(projectRoot, "python", "requirements.txt")
+    await writeFile(requirements, "Django" + " ".repeat(64_000) + "?")
+    const pythonRescan = performance.now()
+    await activateControl("Rescan", "main")
+    assert.equal((await api("/api/daemon/status")).body.data.state, "connected")
+    await waitFor(
+      () =>
+        evaluate(
+          "document.querySelector('[aria-labelledby=discovery-stack]').getAttribute('aria-busy') === 'false' && !document.querySelector('main').innerText.includes('Django')"
+        ),
+      "near-limit requirements were ignored"
+    )
+    const malformedRescanMs = Math.round(performance.now() - pythonRescan)
+    assert.ok(malformedRescanMs < 3_500)
+    await see("FastAPI >=0.110", "main")
+    await writeFile(requirements, "Flask==3.1 # restored valid requirements\n")
+    await activateControl("Rescan", "main")
+    await see("Flask ==3.1", "main")
+    console.log("Python requirements rescan milliseconds=" + malformedRescanMs)
+    await activateControl("Back to project services", "main")
+    await openService(unknown, "Unknown fixture")
+    const unknownStack = 'section[aria-labelledby="discovery-stack"]'
+    const busyMessage = "Discovery is busy. Try again shortly."
+    let discoveryBusy = false
+    await waitFor(async () => {
+      const text = await evaluate(
+        `document.querySelector(${literal(unknownStack)})?.innerText ?? ''`
+      )
+      discoveryBusy = text.includes(busyMessage)
+      return discoveryBusy || text.includes("No supported stack was found")
+    }, "unknown stack response")
+    if (discoveryBusy) {
+      console.log("Discovery manually rescanned after a capacity response")
+      await activateControl("Rescan", unknownStack)
+    }
+    await see("No supported stack was found", "main")
+    await activateControl("Back to project services", "main")
+    await openService(partial, "Partial fixture")
+    await see("Ambiguous", "main")
+    await see("Malformed", "main")
+    assert.equal(
+      await evaluate("!!document.querySelector('[aria-label=\"Copy build\"]')"),
+      false
+    )
+    await stop(daemon)
+    await activateControl("Rescan", "main")
+    await see("The daemon is unavailable.", "main")
+    daemon = startFixtureDaemon()
+    await waitFor(
+      async () =>
+        (await api("/api/daemon/status")).body.data?.state === "connected",
+      "discovery daemon recovery"
+    )
+    await activateControl("Rescan", "main")
+    await waitFor(
+      () =>
+        evaluate(
+          "!document.querySelector('[aria-labelledby=discovery-stack] [role=alert]')"
+        ),
+      "recovered scan"
+    )
+    assert.equal(tokenSeen, false)
+    assert.deepEqual(browserErrors, [])
+    console.log(
+      "discovery mode=" +
+        nextMode +
+        "; fixtures=7; actual rescan/delete=true; copy=true; search and filters=true; ownership and missing directory=true; junction rejection and restoration=true; recovery=true; no terminal or managed process opened=true"
+    )
+    console.log(
+      "discovery measurements=" +
+        JSON.stringify(measurements) +
+        "; themes=Light,Dark,System"
+    )
+    console.log("discovery modal widths=" + JSON.stringify(modalWidths))
+  } else if (terminalFinal) {
     originalClipboard = getClipboard()
     clipboardChanged = true
     const typeCommand = async (text) => {
@@ -1832,8 +2412,12 @@ try {
       await see("Jump to Latest", "[data-service-logs-workspace]")
       await press("Jump to Latest", "[data-service-logs-workspace]")
     }
+    await press("Pause", "[data-service-logs-workspace]")
+    await see("Resume", "[data-service-logs-workspace]")
     await press("Clear View", "[data-service-logs-workspace]")
     await see("No visible output matches", "[data-service-logs-workspace]")
+    await press("Resume", "[data-service-logs-workspace]")
+    await see("tick", "[data-service-logs-workspace]")
     const logsHeight = await evaluate(
       "document.querySelector('[data-bottom-workspace]').getBoundingClientRect().height"
     )

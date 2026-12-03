@@ -1,5 +1,13 @@
 # Daemon development
 
+## Service stack discovery (PR-21)
+
+The fixed authenticated service discovery GET operation performs bounded manifest inspection under the registered project root. It returns technology provenance, manifest state, command descriptors, and sanitized warnings. Unknown stacks and partial scans are typed results. Discovery uses the existing request security boundary and a smaller scan deadline, with up to three independent in-flight scans. See [PR-21 API and filesystem limits](prs/PR-21-service-stack-discovery.md).
+
+If the saved canonical root now resolves elsewhere, discovery returns HTTP 409 `PROJECT_ROOT_CHANGED` before inspecting service manifests. Restoring the original directory allows Rescan to recover. Service directory validation and project-scoped terminal startup also require the saved root to resolve to its original path.
+
+Python requirement parsing checks the scan deadline between lines and yields between batches. Discovery runs TOML parsing in a worker that is terminated on timeout or cancellation, and the scan retains its admission slot until the worker shuts down.
+
 ## Service execution environments (PR-20)
 
 The daemon exposes authenticated service/project-scoped environment profile listing and revision-checked `PUT` save routes, plus explicit row reveal and lock/unlock routes. The fixed Next.js gateway preserves Host, Origin, CSRF, no-store, and response validation. The database stores AES-256-GCM payloads using the dedicated `DEVSTATION_ENV_ENCRYPTION_KEY` from the ignored `.env`; use `npx.cmd tsx scripts/provision-environment-key.ts` only after applying migration and back up the key securely. The key is consumed by the daemon and maintenance scripts, while the Next.js server also loads the root `.env` into its server process; it is never a public browser variable. No verified backup or key rotation exists yet. Missing or incorrect keys fail closed when encrypted values are needed, although the daemon can start before such an operation. A selected profile is loaded at Start/Start All and merged into a filtered child environment; Restart reloads the recorded profile. Existing active processes keep their original environment until restarted. The Windows Job Supervisor receives the environment through process creation, never through command arguments. The independent Ports inventory and Kill Port protections remain.

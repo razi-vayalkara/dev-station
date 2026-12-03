@@ -9,7 +9,10 @@ import type {
 } from "../../../lib/contracts/terminals.ts"
 import { getProject } from "../../../lib/persistence/projects.ts"
 import { NativeTerminal } from "./native.ts"
-import { inspectDirectory } from "../services/filesystem.ts"
+import {
+  inspectDirectory,
+  inspectRegisteredProjectRoot,
+} from "../services/filesystem.ts"
 
 const MAX_SESSIONS = 16,
   MAX_PROJECT_SESSIONS = 4,
@@ -140,7 +143,9 @@ export class TerminalManager extends EventEmitter {
       )
     this.pending++
     const deadline = AbortSignal.timeout(4_000)
-    const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline
+    const signal = requestSignal
+      ? AbortSignal.any([requestSignal, deadline])
+      : deadline
     if (projectId)
       this.startingProjects.set(
         projectId,
@@ -441,7 +446,9 @@ export class TerminalManager extends EventEmitter {
         404
       )
     try {
-      return (await inspectDirectory(path)).displayPath
+      return projectId
+        ? await inspectRegisteredProjectRoot(path)
+        : (await inspectDirectory(path)).displayPath
     } catch {
       throw new TerminalManagerError(
         "DIRECTORY_UNAVAILABLE",
