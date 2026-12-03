@@ -25,7 +25,7 @@ import {
   fetchProjectRuntime,
   runtimeKeys,
 } from "@/lib/services/runtime-browser-client"
-import { QuickPortEditor } from "./quick-port-editor"
+import { useExecutionEnvironment } from "@/lib/services/execution-environment-preference"
 import {
   ServiceControls,
   ServiceStatus,
@@ -49,6 +49,7 @@ export function ServiceDetailsView({
   serviceId: string
 }) {
   const router = useRouter()
+  const [launchEnvironment] = useExecutionEnvironment(projectId)
   const project = useQuery({
     queryKey: projectKeys.detail(projectId),
     queryFn: ({ signal }) => fetchProject(projectId, signal),
@@ -143,8 +144,6 @@ export function ServiceDetailsView({
   const runtime = runtimeQuery.data?.services.find(
     (entry) => entry.projectId === projectId && entry.serviceId === serviceId
   )
-  const active =
-    !runtime || runtimeQuery.isError || activeStatuses.has(runtime.status)
   const uptime =
     runtime?.uptimeMs === null || runtime?.uptimeMs === undefined
       ? "Unavailable"
@@ -183,11 +182,17 @@ export function ServiceDetailsView({
               />
             }
           />
-          <Field
-            label="Configured port"
-            value={item.configuredPort ?? "None"}
-          />
           <Field label="Process ID" value={runtime?.pid ?? "Unavailable"} />
+          <Field
+            label="Launch environment"
+            value={
+              runtime?.launchEnvironment === "TESTING"
+                ? "Testing"
+                : runtime?.launchEnvironment === "DEVELOPMENT"
+                  ? "Development"
+                  : "Not started"
+            }
+          />
           <Field label="Uptime" value={uptime} />
           <Field
             label="Directory availability"
@@ -269,30 +274,6 @@ export function ServiceDetailsView({
             }
           />
           <Field
-            label="Port strategy"
-            value={item.portStrategy.replaceAll("_", " ").toLowerCase()}
-          />
-          <Field
-            label="Port environment variable"
-            value={item.portEnvironmentVariable ?? "None"}
-          />
-          <Field
-            label="Port arguments"
-            value={
-              item.portArguments.length ? (
-                <ol className="list-inside list-decimal font-mono">
-                  {item.portArguments.map((arg, index) => (
-                    <li className="break-all" key={index}>
-                      {arg || "(empty)"}
-                    </li>
-                  ))}
-                </ol>
-              ) : (
-                "None"
-              )
-            }
-          />
-          <Field
             label="Created"
             value={new Date(item.createdAt).toLocaleString()}
           />
@@ -306,14 +287,6 @@ export function ServiceDetailsView({
           <pre className="mt-1 max-w-full overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">
             {createCommandPreview(item)}
           </pre>
-        </div>
-        <div>
-          <p className="text-xs text-muted-foreground">Quick port edit</p>
-          <QuickPortEditor
-            key={`${item.id}:${item.configuredPort}:${item.portStrategy}`}
-            service={item}
-            disabled={active}
-          />
         </div>
       </section>
       <section
@@ -329,29 +302,10 @@ export function ServiceDetailsView({
           service={item}
           runtime={runtime}
           disconnected={runtimeQuery.isError}
+          launchEnvironment={launchEnvironment}
           showDetails={false}
           onRemoved={() => router.replace(`/projects/${projectId}`)}
         />
-        {item.configuredPort !== null && (
-          <Button asChild className="w-fit" variant="outline">
-            <Link href={`/ports?port=${item.configuredPort}`}>
-              Inspect Port
-            </Link>
-          </Button>
-        )}
-        {item.category === "FRONTEND" &&
-          item.configuredPort !== null &&
-          runtime?.status === "RUNNING" && (
-            <Button asChild className="w-fit" variant="outline">
-              <a
-                href={`http://127.0.0.1:${item.configuredPort}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open Application
-              </a>
-            </Button>
-          )}
       </section>
     </div>
   )

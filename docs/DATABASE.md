@@ -1,5 +1,9 @@
 # Database development
 
+## Service environments (PR-20)
+
+`ServiceEnvironmentVariable` belongs to `Service` with cascade deletion. Rows have UUID identity, `DEVELOPMENT` or `TESTING`, display key, uppercase normalized key, AES-256-GCM payload, lock/sensitive flags, position, and timestamps. A unique index on service/profile/normalized key enforces Windows-compatible case-insensitive names. `Service` keeps separate Development and Testing integer revisions for transactional compare-and-swap saves. Migration `20261202120000_service_environments` is additive and applied to both existing databases. Run `npm.cmd run db:migrate:status` and `npm.cmd run db:test:migrate:status` to check. `npx.cmd tsx scripts/migrate-service-port-config.ts development` and `... test` validate and transition compatible legacy port strategies; zero qualifying records were present on 2026-12-02. Legacy configured-port columns remain to preserve collision preflight and expected-port data.
+
 DevStation uses PostgreSQL for durable project and service configuration and Prisma ORM for typed access. Live process handles, PIDs, terminal state, and daemon connectivity do not belong in this database.
 
 ## PR-10 operational security review

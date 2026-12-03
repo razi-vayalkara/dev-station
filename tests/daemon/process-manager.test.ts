@@ -25,80 +25,128 @@ import { createDaemonApp } from "../../daemon/src/app.ts"
 const projectId = "11111111-1111-4111-8111-111111111111"
 const serviceId = "22222222-2222-4222-8222-222222222222"
 
-test("a stalled Windows TCP log receiver is disconnected while the managed process and a healthy viewer progress", { timeout: 18_000 }, async () => {
-  const root = await mkdtemp(join(tmpdir(), "devstation-stalled-log-fixture-"))
-  const trigger = join(root, "start")
-  const program = [
-    "const fs = require('node:fs'); let n = 0; const line = 'x'.repeat(12000) + '\\n';",
-    "const timer = setInterval(() => {",
-    "if (!fs.existsSync(process.argv[1]) || process.stdout.writableNeedDrain) return;",
-    "for (let i = 0; i < 3; i++) {",
-    "if (n++ >= 768) { clearInterval(timer); console.log('fixture-output-finished'); break; }",
-    "if (!process.stdout.write(line)) break;",
-    "}",
-    "}, 5); setInterval(() => {}, 1000);",
-  ].join(" ")
-  const processes = manager(root, [service(root, { arguments: ["-e", program, trigger] })])
-  const token = "s".repeat(43)
-  const host = "127.0.0.1:7701"
-  const app = createDaemonApp({
-    host: "127.0.0.1", port: 7701, authToken: token, url: new URL(`http://${host}`),
-    expectedHost: host, requestTimeoutMs: 1_000, databaseTimeoutMs: 25,
-  }, { processManager: processes })
-  let stalledResponse: ServerResponse | undefined
-  let port = 0
-  const server = serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch(request, env) {
-      if (request.headers.get("x-fixture-receiver") === "paused" && "writableNeedDrain" in env.outgoing) {
-        stalledResponse = env.outgoing as ServerResponse
+test(
+  "a stalled Windows TCP log receiver is disconnected while the managed process and a healthy viewer progress",
+  { timeout: 18_000 },
+  async () => {
+    const root = await mkdtemp(
+      join(tmpdir(), "devstation-stalled-log-fixture-")
+    )
+    const trigger = join(root, "start")
+    const program = [
+      "const fs = require('node:fs'); let n = 0; const line = 'x'.repeat(12000) + '\\n';",
+      "const timer = setInterval(() => {",
+      "if (!fs.existsSync(process.argv[1]) || process.stdout.writableNeedDrain) return;",
+      "for (let i = 0; i < 3; i++) {",
+      "if (n++ >= 768) { clearInterval(timer); console.log('fixture-output-finished'); break; }",
+      "if (!process.stdout.write(line)) break;",
+      "}",
+      "}, 5); setInterval(() => {}, 1000);",
+    ].join(" ")
+    const processes = manager(root, [
+      service(root, { arguments: ["-e", program, trigger] }),
+    ])
+    const token = "s".repeat(43)
+    const host = "127.0.0.1:7701"
+    const app = createDaemonApp(
+      {
+        host: "127.0.0.1",
+        port: 7701,
+        authToken: token,
+        url: new URL(`http://${host}`),
+        expectedHost: host,
+        requestTimeoutMs: 1_000,
+        databaseTimeoutMs: 25,
+      },
+      { processManager: processes }
+    )
+    let stalledResponse: ServerResponse | undefined
+    let port = 0
+    const server = serve(
+      {
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request, env) {
+          if (
+            request.headers.get("x-fixture-receiver") === "paused" &&
+            "writableNeedDrain" in env.outgoing
+          ) {
+            stalledResponse = env.outgoing as ServerResponse
+          }
+          return app.fetch(request, env)
+        },
+      },
+      (info) => {
+        port = info.port
       }
-      return app.fetch(request, env)
-    },
-  }, (info) => { port = info.port })
-  const clients: ReturnType<typeof httpRequest>[] = []
-  let healthyTail = ""
-  let healthyFinished = false
-  const connect = (pause: boolean) => new Promise<void>((resolve, reject) => {
-    const request = httpRequest({
-      hostname: "127.0.0.1", port,
-      path: `/projects/${projectId}/services/${serviceId}/logs/stream`,
-      headers: { Host: host, Authorization: `Bearer ${token}`, "x-fixture-receiver": pause ? "paused" : "reading" },
-    }, (response) => {
-      if (response.statusCode !== 200) { response.resume(); reject(new Error("SSE establishment failed.")); return }
-      if (pause) response.pause()
-      else response.on("data", (chunk: Buffer) => {
-        const combined = healthyTail + chunk.toString("utf8")
-        healthyFinished ||= combined.includes("fixture-output-finished")
-        healthyTail = combined.slice(-32)
+    )
+    const clients: ReturnType<typeof httpRequest>[] = []
+    let healthyTail = ""
+    let healthyFinished = false
+    const connect = (pause: boolean) =>
+      new Promise<void>((resolve, reject) => {
+        const request = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port,
+            path: `/projects/${projectId}/services/${serviceId}/logs/stream`,
+            headers: {
+              Host: host,
+              Authorization: `Bearer ${token}`,
+              "x-fixture-receiver": pause ? "paused" : "reading",
+            },
+          },
+          (response) => {
+            if (response.statusCode !== 200) {
+              response.resume()
+              reject(new Error("SSE establishment failed."))
+              return
+            }
+            if (pause) response.pause()
+            else
+              response.on("data", (chunk: Buffer) => {
+                const combined = healthyTail + chunk.toString("utf8")
+                healthyFinished ||= combined.includes("fixture-output-finished")
+                healthyTail = combined.slice(-32)
+              })
+            response.on("error", () => undefined)
+            resolve()
+          }
+        )
+        clients.push(request)
+        request.on("error", reject)
+        request.end()
       })
-      response.on("error", () => undefined)
-      resolve()
-    })
-    clients.push(request)
-    request.on("error", reject)
-    request.end()
-  })
-  try {
-    await eventually(() => port !== 0)
-    await processes.start(projectId, serviceId)
-    await Promise.all([connect(true), connect(false)])
-    assert.equal(processes.logs.subscriberCount(), 2)
-    await writeFile(trigger, "")
-    await eventually(() => stalledResponse?.writableNeedDrain === true, 8_000)
-    await eventually(() => stalledResponse?.destroyed === true, 8_000)
-    await eventually(() => healthyFinished, 8_000)
-    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "RUNNING")
-    assert.equal(processes.logs.subscriberCount(), 1)
-    assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")
-  } finally {
-    for (const client of clients) client.destroy()
-    if ("closeAllConnections" in server) server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    try { await processes.shutdown() }
-    finally { await rm(root, { recursive: true, force: true }) }
+    try {
+      await eventually(() => port !== 0)
+      await processes.start(projectId, serviceId)
+      await Promise.all([connect(true), connect(false)])
+      assert.equal(processes.logs.subscriberCount(), 2)
+      await writeFile(trigger, "")
+      await eventually(() => stalledResponse?.writableNeedDrain === true, 8_000)
+      await eventually(() => stalledResponse?.destroyed === true, 8_000)
+      await eventually(() => healthyFinished, 8_000)
+      assert.equal(
+        (await processes.getRuntime(projectId, serviceId)).status,
+        "RUNNING"
+      )
+      assert.equal(processes.logs.subscriberCount(), 1)
+      assert.equal(
+        (await processes.stop(projectId, serviceId)).status,
+        "STOPPED"
+      )
+    } finally {
+      for (const client of clients) client.destroy()
+      if ("closeAllConnections" in server) server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      try {
+        await processes.shutdown()
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }
   }
-})
+)
 
 function service(root: string, overrides: Partial<Service> = {}): Service {
   return {
@@ -113,6 +161,8 @@ function service(root: string, overrides: Partial<Service> = {}): Service {
     portStrategy: "MONITOR_ONLY",
     portEnvironmentVariable: null,
     portArguments: [],
+    developmentRevision: 0,
+    testingRevision: 0,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -120,97 +170,262 @@ function service(root: string, overrides: Partial<Service> = {}): Service {
 }
 
 function project(root: string): ProjectRecord {
-  return { id: projectId, name: "fixture", description: null, rootPath: root, createdAt: new Date(), updatedAt: new Date(), _count: { services: 1 } }
+  return {
+    id: projectId,
+    name: "fixture",
+    description: null,
+    rootPath: root,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    _count: { services: 1 },
+  }
 }
 
-function manager(root: string, services: Service[], environment: NodeJS.ProcessEnv = process.env, realResolver = false, logManager?: LogManager) {
+function manager(
+  root: string,
+  services: Service[],
+  environment: NodeJS.ProcessEnv = process.env,
+  realResolver = false,
+  logManager?: LogManager,
+  loadEnvironment?: (
+    projectId: string,
+    serviceId: string,
+    profile: "DEVELOPMENT" | "TESTING"
+  ) => Promise<Record<string, string>>
+) {
   return new ProcessManager({
-    getProject: async (id) => id === projectId ? project(root) : null,
+    getProject: async (id) => (id === projectId ? project(root) : null),
     getService: async (project, id) => {
-      const found = services.find((item) => item.projectId === project && item.id === id)
-      if (!found) throw new ProcessControlError("SERVICE_NOT_FOUND", "Service not found.")
+      const found = services.find(
+        (item) => item.projectId === project && item.id === id
+      )
+      if (!found)
+        throw new ProcessControlError("SERVICE_NOT_FOUND", "Service not found.")
       return found
     },
     listServices: async (id) => {
-      if (id !== projectId) throw new ProcessControlError("PROJECT_NOT_FOUND", "Project not found.")
+      if (id !== projectId)
+        throw new ProcessControlError("PROJECT_NOT_FOUND", "Project not found.")
       return services
     },
-    resolveExecutable: realResolver ? resolveExecutable : async (requested) => ({ requested, resolvedPath: process.execPath, spawnPath: process.execPath, argumentPrefix: [], kind: "native" as const }),
+    resolveExecutable: realResolver
+      ? resolveExecutable
+      : async (requested) => ({
+          requested,
+          resolvedPath: process.execPath,
+          spawnPath: process.execPath,
+          argumentPrefix: [],
+          kind: "native" as const,
+        }),
     protectedPorts: new Set(),
     environment,
     logManager,
+    loadEnvironment,
   })
 }
 
 async function freePort(): Promise<number> {
   const server = createServer()
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen({ host: "127.0.0.1", port: 0 }, () => resolve()) })
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject)
+    server.listen({ host: "127.0.0.1", port: 0 }, () => resolve())
+  })
   const address = server.address()
   const port = typeof address === "object" && address ? address.port : 0
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+  await new Promise<void>((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve()))
+  )
   return port
 }
 
-async function eventually(check: () => boolean | Promise<boolean>, timeoutMs = 2_000): Promise<void> {
+async function eventually(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs = 2_000
+): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!(await check())) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for process state.")
+    if (Date.now() > deadline)
+      throw new Error("Timed out waiting for process state.")
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
 }
 
+test(
+  "actual managed child receives selected profile and restart reloads the running profile",
+  { timeout: 15_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "devstation-env-fixture-"))
+    const program =
+      "setInterval(() => console.log(process.env.DEVSTATION_TEST_PROFILE + ':' + process.env.FIXTURE_MARKER), 60)"
+    const configured = service(root, { arguments: ["-e", program] })
+    const values = { DEVELOPMENT: "first", TESTING: "second" }
+    const processes = manager(
+      root,
+      [configured],
+      process.env,
+      false,
+      undefined,
+      async (_project, _service, profile) => ({
+        DEVSTATION_TEST_PROFILE: profile.toLowerCase(),
+        FIXTURE_MARKER: values[profile],
+      })
+    )
+    try {
+      const development = await processes.start(
+        projectId,
+        serviceId,
+        "DEVELOPMENT"
+      )
+      assert.equal(development.launchEnvironment, "DEVELOPMENT")
+      await eventually(
+        () =>
+          processes.registry
+            .get(serviceId)
+            ?.output.text()
+            .includes("development:first") ?? false
+      )
+      values.DEVELOPMENT = "changed"
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      assert.equal(
+        processes.registry
+          .get(serviceId)
+          ?.output.text()
+          .includes("development:changed"),
+        false
+      )
+      const restarted = await processes.restart(projectId, serviceId)
+      assert.equal(restarted.launchEnvironment, "DEVELOPMENT")
+      await eventually(
+        () =>
+          processes.registry
+            .get(serviceId)
+            ?.output.text()
+            .includes("development:changed") ?? false
+      )
+      await processes.stop(projectId, serviceId)
+      const testing = await processes.start(projectId, serviceId, "TESTING")
+      assert.equal(testing.launchEnvironment, "TESTING")
+      await eventually(
+        () =>
+          processes.registry
+            .get(serviceId)
+            ?.output.text()
+            .includes("testing:second") ?? false
+      )
+      await processes.stop(projectId, serviceId)
+    } finally {
+      await processes.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
+
 function processGone(pid: number): boolean {
-  try { process.kill(pid, 0); return false }
-  catch (error) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ESRCH") return true
     throw error
   }
 }
 
-const listenerSource = "require('http').createServer((_,res)=>res.end(String(process.pid))).listen(Number(process.argv[1]),'127.0.0.1')"
-const rootSource = "require('child_process').spawn(process.execPath,['-e',process.argv[1],process.argv[2]],{detached:true,windowsHide:true,stdio:'ignore'}).unref()"
+const listenerSource =
+  "require('http').createServer((_,res)=>res.end(String(process.pid))).listen(Number(process.argv[1]),'127.0.0.1')"
+const rootSource =
+  "require('child_process').spawn(process.execPath,['-e',process.argv[1],process.argv[2]],{detached:true,windowsHide:true,stdio:'ignore'}).unref()"
 
 async function listenerPid(port: number): Promise<number> {
   let pid = 0
   await eventually(async () => {
-    try { pid = Number(await (await fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(250) })).text()); return pid > 0 }
-    catch { return false }
+    try {
+      pid = Number(
+        await (
+          await fetch(`http://127.0.0.1:${port}`, {
+            signal: AbortSignal.timeout(250),
+          })
+        ).text()
+      )
+      return pid > 0
+    } catch {
+      return false
+    }
   }, 5_000)
   return pid
 }
 
 async function assertListenerGone(port: number, pid: number) {
   await eventually(() => processGone(pid), 5_000)
-  await assert.rejects(fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) }))
+  await assert.rejects(
+    fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) })
+  )
 }
 
 test("a live descendant remains owned after root exit and across restart", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-root-"))
   const port = await freePort()
-  const loggingRoot = rootSource.replace("stdio:'ignore'", "stdio:['ignore','inherit','inherit']")
-  const loggingListener = listenerSource.replace("(_,res)=>res.end(String(process.pid))",
-    "(_,res)=>{console.log('descendant '+process.pid);res.end(String(process.pid))}")
-  const configured = service(root, { arguments: ["-e", loggingRoot, loggingListener, String(port)], configuredPort: port })
+  const loggingRoot = rootSource.replace(
+    "stdio:'ignore'",
+    "stdio:['ignore','inherit','inherit']"
+  )
+  const loggingListener = listenerSource.replace(
+    "(_,res)=>res.end(String(process.pid))",
+    "(_,res)=>{console.log('descendant '+process.pid);res.end(String(process.pid))}"
+  )
+  const configured = service(root, {
+    arguments: ["-e", loggingRoot, loggingListener, String(port)],
+    configuredPort: port,
+  })
   const processes = manager(root, [configured])
-  const unmanaged = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { cwd: root, stdio: "ignore" })
+  const unmanaged = spawn(
+    process.execPath,
+    ["-e", "setInterval(()=>{},1000)"],
+    { cwd: root, stdio: "ignore" }
+  )
   try {
     const first = await processes.start(projectId, serviceId)
     const firstDescendant = await listenerPid(port)
-    await eventually(async () => (await processes.getRuntime(projectId, serviceId)).pid === null)
-    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "RUNNING")
+    await eventually(
+      async () =>
+        (await processes.getRuntime(projectId, serviceId)).pid === null
+    )
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "RUNNING"
+    )
     assert.equal((await processes.getRuntime(projectId, serviceId)).exitCode, 0)
-    const before = processes.logs.snapshot(projectId, serviceId).execution!.latestSequence
+    const before = processes.logs.snapshot(projectId, serviceId).execution!
+      .latestSequence
     assert.equal(await listenerPid(port), firstDescendant)
     await eventually(() => {
       const execution = processes.logs.snapshot(projectId, serviceId).execution
-      return execution?.executionId === first.executionId && execution?.completedAt === null &&
-        execution.records.some((record) => record.sequence > before && record.source === "stdout" &&
-          record.text === `descendant ${firstDescendant}\n`)
+      return (
+        execution?.executionId === first.executionId &&
+        execution?.completedAt === null &&
+        execution.records.some(
+          (record) =>
+            record.sequence > before &&
+            record.source === "stdout" &&
+            record.text === `descendant ${firstDescendant}\n`
+        )
+      )
     })
-    await assert.rejects(processes.start(projectId, serviceId), { code: "SERVICE_ALREADY_RUNNING" })
-    await assert.rejects(processes.withConfigurationMutation(projectId, serviceId, async () => undefined), { code: "ACTIVE_SERVICE_CONFIGURATION_LOCKED" })
-    const ports = process.platform === "win32" ? new PortManager(processes) : undefined
-    const oldOwner = (await ports?.inspect(port))?.listeners.find((item) => item.process.pid === firstDescendant)
+    await assert.rejects(processes.start(projectId, serviceId), {
+      code: "SERVICE_ALREADY_RUNNING",
+    })
+    await assert.rejects(
+      processes.withConfigurationMutation(
+        projectId,
+        serviceId,
+        async () => undefined
+      ),
+      { code: "ACTIVE_SERVICE_CONFIGURATION_LOCKED" }
+    )
+    const ports =
+      process.platform === "win32" ? new PortManager(processes) : undefined
+    const oldOwner = (await ports?.inspect(port))?.listeners.find(
+      (item) => item.process.pid === firstDescendant
+    )
     if (ports) {
       assert.equal(oldOwner?.ownership.executionId, first.executionId)
       assert.ok(oldOwner?.termination.confirmationId)
@@ -219,10 +434,18 @@ test("a live descendant remains owned after root exit and across restart", async
     assert.notEqual(replacement.executionId, first.executionId)
     assert.ok(processGone(firstDescendant))
     const secondDescendant = await listenerPid(port)
-    await eventually(async () => (await processes.getRuntime(projectId, serviceId)).pid === null)
+    await eventually(
+      async () =>
+        (await processes.getRuntime(projectId, serviceId)).pid === null
+    )
     if (ports) {
-      await assert.rejects(ports.terminate(oldOwner!.termination.confirmationId!), { code: "PROCESS_CHANGED" })
-      const current = (await ports.inspect(port)).listeners.find((item) => item.process.pid === secondDescendant)
+      await assert.rejects(
+        ports.terminate(oldOwner!.termination.confirmationId!),
+        { code: "PROCESS_CHANGED" }
+      )
+      const current = (await ports.inspect(port)).listeners.find(
+        (item) => item.process.pid === secondDescendant
+      )
       assert.equal(current?.ownership.executionId, replacement.executionId)
       assert.ok(current?.termination.confirmationId)
       const stopped = await ports.terminate(current.termination.confirmationId)
@@ -235,22 +458,43 @@ test("a live descendant remains owned after root exit and across restart", async
     assert.ok(unmanaged.pid && !processGone(unmanaged.pid))
   } finally {
     unmanaged.kill()
-    if (unmanaged.exitCode === null && unmanaged.signalCode === null) await new Promise<void>((resolve) => unmanaged.once("close", () => resolve()))
-    try { await processes.shutdown() }
-    finally { await rm(root, { recursive: true, force: true }) }
+    if (unmanaged.exitCode === null && unmanaged.signalCode === null)
+      await new Promise<void>((resolve) =>
+        unmanaged.once("close", () => resolve())
+      )
+    try {
+      await processes.shutdown()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 })
 
 test("forced supervisor death closes the job and releases a descendant listener", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-supervisor-"))
   const port = await freePort()
-  const executable = fileURLToPath(new URL("../../dist/daemon/windows/DevStation.JobSupervisor.exe", import.meta.url))
-  const helper = spawn(executable, [process.execPath, "-e", rootSource, listenerSource, String(port)], {
-    cwd: root, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
-  })
+  const executable = fileURLToPath(
+    new URL(
+      "../../dist/daemon/windows/DevStation.JobSupervisor.exe",
+      import.meta.url
+    )
+  )
+  const helper = spawn(
+    executable,
+    [process.execPath, "-e", rootSource, listenerSource, String(port)],
+    {
+      cwd: root,
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    }
+  )
   let protocol = ""
-  helper.stdout.setEncoding("utf8").on("data", (chunk: string) => { protocol += chunk })
-  const closed = new Promise<void>((resolve) => helper.once("close", () => resolve()))
+  helper.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    protocol += chunk
+  })
+  const closed = new Promise<void>((resolve) =>
+    helper.once("close", () => resolve())
+  )
   try {
     const pid = await listenerPid(port)
     await eventually(() => /S \d+\r?\nR 0\r?\n/.test(protocol))
@@ -269,13 +513,22 @@ test("CreateProcess rejection produces a startup failure with no owned execution
   try {
     const executable = join(root, "bad-image.exe")
     await writeFile(executable, "not a PE image")
-    const processes = manager(root, [service(root, { executable })], process.env, true)
-    await assert.rejects(processes.start(projectId, serviceId), { code: "PROCESS_START_FAILED" })
+    const processes = manager(
+      root,
+      [service(root, { executable })],
+      process.env,
+      true
+    )
+    await assert.rejects(processes.start(projectId, serviceId), {
+      code: "PROCESS_START_FAILED",
+    })
     const runtime = await processes.getRuntime(projectId, serviceId)
     assert.equal(runtime.status, "FAILED")
     assert.equal(runtime.pid, null)
     assert.equal(processes.registry.get(serviceId)?.child, null)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 const restrictedJobSource = String.raw`
@@ -339,46 +592,89 @@ internal static class RestrictedJob
 test("an outer Windows job refusing another member fails closed at native startup", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-restricted-"))
   try {
-    const compiler = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+    const compiler = join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "Microsoft.NET",
+      "Framework64",
+      "v4.0.30319",
+      "csc.exe"
+    )
     const fixture = join(root, "RestrictedJob.cs")
     await writeFile(fixture, restrictedJobSource)
     const executable = join(root, "RestrictedJob.exe")
-    const built = spawnSync(compiler, ["/nologo", "/platform:x64", `/out:${executable}`, fixture], { cwd: root, encoding: "utf8", windowsHide: true, timeout: 5_000 })
+    const built = spawnSync(
+      compiler,
+      ["/nologo", "/platform:x64", `/out:${executable}`, fixture],
+      { cwd: root, encoding: "utf8", windowsHide: true, timeout: 5_000 }
+    )
     assert.equal(built.status, 0, built.error?.message ?? built.stdout)
-    const supervisor = fileURLToPath(new URL("../../dist/daemon/windows/DevStation.JobSupervisor.exe", import.meta.url))
-    const result = spawnSync(executable, [supervisor, process.execPath], { cwd: root, encoding: "utf8", windowsHide: true, timeout: 8_000 })
+    const supervisor = fileURLToPath(
+      new URL(
+        "../../dist/daemon/windows/DevStation.JobSupervisor.exe",
+        import.meta.url
+      )
+    )
+    const result = spawnSync(executable, [supervisor, process.execPath], {
+      cwd: root,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 8_000,
+    })
     assert.equal(result.status, 0, result.error?.message ?? result.stdout)
     assert.match(result.stdout.trim(), /^F \d+$/)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("the supervisor preserves empty, quoted, Unicode and trailing slash arguments on both output channels", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-argv-"))
   const values = ["", "a b", 'a"b', "日本語", "C:\\test dir\\", "&|<>^%!"]
-  const program = "console.log(JSON.stringify(process.argv.slice(1)));console.error('fixture-stderr');setInterval(()=>{},1000)"
-  const processes = manager(root, [service(root, { arguments: ["-e", program, ...values] })])
+  const program =
+    "console.log(JSON.stringify(process.argv.slice(1)));console.error('fixture-stderr');setInterval(()=>{},1000)"
+  const processes = manager(root, [
+    service(root, { arguments: ["-e", program, ...values] }),
+  ])
   try {
     await processes.start(projectId, serviceId)
     await eventually(() => {
       const output = processes.registry.get(serviceId)?.output.text() ?? ""
-      return output.includes(JSON.stringify(values)) && output.includes("fixture-stderr")
+      return (
+        output.includes(JSON.stringify(values)) &&
+        output.includes("fixture-stderr")
+      )
     })
   } finally {
-    try { await processes.shutdown() }
-    finally { await rm(root, { recursive: true, force: true }) }
+    try {
+      await processes.shutdown()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 })
 
 test("actual Windows execution retains distinct stdout and stderr and streams later output", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-logs-"))
-  const program = "console.log('stdout 🧪');console.error('stderr <script>');setTimeout(()=>console.log('later output'),600);setInterval(()=>{},1000)"
-  const processes = manager(root, [service(root, { arguments: ["-e", program] })])
+  const program =
+    "console.log('stdout 🧪');console.error('stderr <script>');setTimeout(()=>console.log('later output'),600);setInterval(()=>{},1000)"
+  const processes = manager(root, [
+    service(root, { arguments: ["-e", program] }),
+  ])
   try {
     const runtime = await processes.start(projectId, serviceId)
     await eventually(() => {
-      const records = processes.logs.snapshot(projectId, serviceId).execution?.records ?? []
-      return records.some((record) => record.source === "stdout" && record.text === "stdout 🧪\n") &&
-        records.some((record) => record.source === "stderr" && record.text === "stderr <script>\n")
+      const records =
+        processes.logs.snapshot(projectId, serviceId).execution?.records ?? []
+      return (
+        records.some(
+          (record) =>
+            record.source === "stdout" && record.text === "stdout 🧪\n"
+        ) &&
+        records.some(
+          (record) =>
+            record.source === "stderr" && record.text === "stderr <script>\n"
+        )
+      )
     })
     const snapshot = processes.logs.snapshot(projectId, serviceId)
     assert.equal(snapshot.execution?.executionId, runtime.executionId)
@@ -388,15 +684,25 @@ test("actual Windows execution retains distinct stdout and stderr and streams la
     assert.equal((await iterator.next()).value?.type, "metadata")
     const live = await Promise.race([
       iterator.next(),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for live log output.")), 2_000)),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Timed out waiting for live log output.")),
+          2_000
+        )
+      ),
     ])
     assert.equal(live.value?.type, "record")
-    if (live.value?.type === "record") assert.equal(live.value.record.text, "later output\n")
+    if (live.value?.type === "record")
+      assert.equal(live.value.record.text, "later output\n")
     subscription.close()
     await processes.stop(projectId, serviceId)
     const completed = processes.logs.snapshot(projectId, serviceId).execution
     assert.ok(completed?.completedAt)
-    assert.ok(completed?.records.some((record) => record.source === "system" && /stopped/i.test(record.text)))
+    assert.ok(
+      completed?.records.some(
+        (record) => record.source === "system" && /stopped/i.test(record.text)
+      )
+    )
   } finally {
     await processes.shutdown().catch(() => undefined)
     await rm(root, { recursive: true, force: true })
@@ -404,41 +710,85 @@ test("actual Windows execution retains distinct stdout and stderr and streams la
 })
 
 test("child environments filter daemon secrets and replace Windows keys case-insensitively", () => {
-  const environment = createChildEnvironment({ NODE_ENV: "test", Path: "fixture", DATABASE_URL: "secret", DAEMON_AUTH_TOKEN: "secret", Port: "1" }, { name: "PORT", value: 4100 }, "win32")
+  const environment = createChildEnvironment(
+    {
+      NODE_ENV: "test",
+      Path: "fixture",
+      DATABASE_URL: "secret",
+      DAEMON_AUTH_TOKEN: "secret",
+      DEVSTATION_ENV_ENCRYPTION_KEY: "secret",
+      Port: "1",
+    },
+    { name: "PORT", value: 4100 },
+    "win32"
+  )
   assert.equal(environment.Path, "fixture")
   assert.equal(environment.DATABASE_URL, undefined)
   assert.equal(environment.DAEMON_AUTH_TOKEN, undefined)
+  assert.equal(environment.DEVSTATION_ENV_ENCRYPTION_KEY, undefined)
   assert.equal(environment.Port, undefined)
   assert.equal(environment.PORT, "4100")
 })
 
 test("Windows fixture output remains live under retention pressure and history stays bounded across executions", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-job-log-pressure-"))
-  const logs = new LogManager({ limits: { maxExecutionRecords: 8, maxCompletedContexts: 2, maxAggregateRecords: 20 } })
-  const services = Array.from({ length: 4 }, (_, index) => service(root, {
-    id: `22222222-2222-4222-8222-22222222222${index}`,
-    arguments: ["-e", "for(let i=0;i<100;i++) console.log('fixture '+i);setInterval(()=>{},1000)"],
-  }))
+  const logs = new LogManager({
+    limits: {
+      maxExecutionRecords: 8,
+      maxCompletedContexts: 2,
+      maxAggregateRecords: 20,
+    },
+  })
+  const services = Array.from({ length: 4 }, (_, index) =>
+    service(root, {
+      id: `22222222-2222-4222-8222-22222222222${index}`,
+      arguments: [
+        "-e",
+        "for(let i=0;i<100;i++) console.log('fixture '+i);setInterval(()=>{},1000)",
+      ],
+    })
+  )
   const processes = manager(root, services, process.env, false, logs)
   try {
     for (const configured of services) {
       const runtime = await processes.start(projectId, configured.id)
-      await eventually(() => logs.snapshot(projectId, configured.id).execution?.latestSequence === 101)
+      await eventually(
+        () =>
+          logs.snapshot(projectId, configured.id).execution?.latestSequence ===
+          101
+      )
       const subscriber = logs.subscribe(projectId, configured.id)
       try {
         const reader = subscriber[Symbol.asyncIterator]()
         assert.equal((await reader.next()).value?.type, "metadata")
         assert.deepEqual((await reader.next()).value, {
-          type: "gap", executionId: runtime.executionId, requestedSequence: 0, earliestSequence: 94,
+          type: "gap",
+          executionId: runtime.executionId,
+          requestedSequence: 0,
+          earliestSequence: 94,
         })
-      } finally { subscriber.close() }
-      assert.equal((await processes.getRuntime(projectId, configured.id)).status, "RUNNING")
+      } finally {
+        subscriber.close()
+      }
+      assert.equal(
+        (await processes.getRuntime(projectId, configured.id)).status,
+        "RUNNING"
+      )
       await processes.stop(projectId, configured.id)
     }
-    assert.deepEqual(logs.resourceCounts(), { active: 0, completed: 2, services: 2, records: 16, decoders: 0 })
+    assert.deepEqual(logs.resourceCounts(), {
+      active: 0,
+      completed: 2,
+      services: 2,
+      records: 16,
+      decoders: 0,
+    })
   } finally {
-    try { await processes.shutdown() }
-    finally { await rm(root, { recursive: true, force: true }) }
+    try {
+      await processes.shutdown()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 })
 
@@ -466,7 +816,9 @@ test("resolves an absolute executable path containing spaces and Unicode", async
     const resolved = await resolveExecutable(executable)
     assert.equal(resolved.kind, "native")
     assert.match(resolved.spawnPath, /Tools 日本語/i)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("rejects unsupported command wrappers without invoking a shell", async () => {
@@ -474,51 +826,98 @@ test("rejects unsupported command wrappers without invoking a shell", async () =
   try {
     const wrapper = join(root, "unsafe.cmd")
     await writeFile(wrapper, "@echo off\r\n")
-    await assert.rejects(() => resolveExecutable(wrapper), (error: unknown) => error instanceof ProcessControlError && error.code === "UNSUPPORTED_EXECUTABLE")
-  } finally { await rm(root, { recursive: true, force: true }) }
+    await assert.rejects(
+      () => resolveExecutable(wrapper),
+      (error: unknown) =>
+        error instanceof ProcessControlError &&
+        error.code === "UNSUPPORTED_EXECUTABLE"
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("translates the installed npm wrapper to Node without enabling a shell", async () => {
   const resolved = await resolveExecutable("npm")
   assert.equal(resolved.kind, "node-wrapper")
   assert.equal(resolved.spawnPath.toLowerCase().endsWith("node.exe"), true)
-  assert.equal(resolved.argumentPrefix[0]?.toLowerCase().endsWith("npm-cli.js"), true)
+  assert.equal(
+    resolved.argumentPrefix[0]?.toLowerCase().endsWith("npm-cli.js"),
+    true
+  )
 })
 
 test("launches and stops a real fixture through the translated npm wrapper", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-npm-"))
-  await writeFile(join(root, "package.json"), JSON.stringify({ private: true, scripts: { fixture: "node -e \"setInterval(()=>{},1000)\"" } }))
-  const configured = service(root, { executable: "npm", arguments: ["run", "fixture"] })
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({
+      private: true,
+      scripts: { fixture: 'node -e "setInterval(()=>{},1000)"' },
+    })
+  )
+  const configured = service(root, {
+    executable: "npm",
+    arguments: ["run", "fixture"],
+  })
   const processes = manager(root, [configured], process.env, true)
   try {
     const runtime = await processes.start(projectId, serviceId)
     assert.equal(runtime.status, "RUNNING")
-    await eventually(() => processes.registry.get(serviceId)?.output.text().includes("> fixture") ?? false)
+    await eventually(
+      () =>
+        processes.registry
+          .get(serviceId)
+          ?.output.text()
+          .includes("> fixture") ?? false
+    )
     assert.equal((await processes.stop(projectId, serviceId)).status, "STOPPED")
-  } finally { await processes.shutdown().catch(() => undefined); await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await processes.shutdown().catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("launches real HTTP fixtures with environment and command-argument ports", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-http-"))
-  for (const strategy of ["ENVIRONMENT_VARIABLE", "COMMAND_ARGUMENT"] as const) {
+  for (const strategy of [
+    "ENVIRONMENT_VARIABLE",
+    "COMMAND_ARGUMENT",
+  ] as const) {
     const port = await freePort()
-    const script = strategy === "ENVIRONMENT_VARIABLE"
-      ? "require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.TEST_PORT));setInterval(()=>{},1000)"
-      : "require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.argv[1]));setInterval(()=>{},1000)"
+    const script =
+      strategy === "ENVIRONMENT_VARIABLE"
+        ? "require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.env.TEST_PORT));setInterval(()=>{},1000)"
+        : "require('node:http').createServer((q,r)=>r.end('ok')).listen(Number(process.argv[1]));setInterval(()=>{},1000)"
     const configured = service(root, {
-      arguments: ["-e", script], configuredPort: port, portStrategy: strategy,
-      portEnvironmentVariable: strategy === "ENVIRONMENT_VARIABLE" ? "TEST_PORT" : null,
+      arguments: ["-e", script],
+      configuredPort: port,
+      portStrategy: strategy,
+      portEnvironmentVariable:
+        strategy === "ENVIRONMENT_VARIABLE" ? "TEST_PORT" : null,
       portArguments: strategy === "COMMAND_ARGUMENT" ? ["{{port}}"] : [],
     })
     const processes = manager(root, [configured])
     try {
       await processes.start(projectId, serviceId)
       await eventually(async () => {
-        try { return await fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(250) }).then((response) => response.text()) === "ok" } catch { return false }
+        try {
+          return (
+            (await fetch(`http://127.0.0.1:${port}`, {
+              signal: AbortSignal.timeout(250),
+            }).then((response) => response.text())) === "ok"
+          )
+        } catch {
+          return false
+        }
       })
       await processes.stop(projectId, serviceId)
-      await assert.rejects(() => fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) }))
-    } finally { await processes.shutdown().catch(() => undefined) }
+      await assert.rejects(() =>
+        fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(500) })
+      )
+    } finally {
+      await processes.shutdown().catch(() => undefined)
+    }
   }
   await rm(root, { recursive: true, force: true })
 })
@@ -527,27 +926,49 @@ test("injects configured ports and strips secrets only in the child environment"
   const root = await mkdtemp(join(tmpdir(), "devstation-environment-"))
   const port = await freePort()
   const configured = service(root, {
-    arguments: ["-e", "console.log(JSON.stringify({port:process.env.TEST_PORT,secret:process.env.DATABASE_URL??null,safe:process.env.SAFE_VALUE}));setInterval(()=>{},1000)"],
+    arguments: [
+      "-e",
+      "console.log(JSON.stringify({port:process.env.TEST_PORT,secret:process.env.DATABASE_URL??null,safe:process.env.SAFE_VALUE}));setInterval(()=>{},1000)",
+    ],
     configuredPort: port,
     portStrategy: "ENVIRONMENT_VARIABLE",
     portEnvironmentVariable: "TEST_PORT",
   })
-  const processes = manager(root, [configured], { ...process.env, DATABASE_URL: "must-not-leak", DAEMON_AUTH_TOKEN: "must-not-leak", SAFE_VALUE: "preserved" })
+  const processes = manager(root, [configured], {
+    ...process.env,
+    DATABASE_URL: "must-not-leak",
+    DAEMON_AUTH_TOKEN: "must-not-leak",
+    SAFE_VALUE: "preserved",
+  })
   try {
     await processes.start(projectId, serviceId)
-    await eventually(() => processes.registry.get(serviceId)?.output.text().includes(`\"port\":\"${port}\"`) ?? false)
+    await eventually(
+      () =>
+        processes.registry
+          .get(serviceId)
+          ?.output.text()
+          .includes(`\"port\":\"${port}\"`) ?? false
+    )
     const output = processes.registry.get(serviceId)!.output.text()
     assert.match(output, /"secret":null/)
     assert.match(output, /"safe":"preserved"/)
     await processes.stop(projectId, serviceId)
-  } finally { await processes.shutdown().catch(() => undefined); await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await processes.shutdown().catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("preserves structured command-port argument boundaries", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-arguments-"))
   const port = await freePort()
   const configured = service(root, {
-    arguments: ["-e", "console.log(JSON.stringify(process.argv.slice(1)));setInterval(()=>{},1000)", "value with spaces", "&not-a-command"],
+    arguments: [
+      "-e",
+      "console.log(JSON.stringify(process.argv.slice(1)));setInterval(()=>{},1000)",
+      "value with spaces",
+      "&not-a-command",
+    ],
     configuredPort: port,
     portStrategy: "COMMAND_ARGUMENT",
     portArguments: ["--port", "{{port}}"],
@@ -555,21 +976,42 @@ test("preserves structured command-port argument boundaries", async () => {
   const processes = manager(root, [configured])
   try {
     await processes.start(projectId, serviceId)
-    await eventually(() => processes.registry.get(serviceId)?.output.text().includes(String(port)) ?? false)
-    assert.match(processes.registry.get(serviceId)!.output.text(), new RegExp(`\\[\"value with spaces\",\"&not-a-command\",\"--port\",\"${port}\"\\]`))
+    await eventually(
+      () =>
+        processes.registry
+          .get(serviceId)
+          ?.output.text()
+          .includes(String(port)) ?? false
+    )
+    assert.match(
+      processes.registry.get(serviceId)!.output.text(),
+      new RegExp(
+        `\\[\"value with spaces\",\"&not-a-command\",\"--port\",\"${port}\"\\]`
+      )
+    )
     await processes.stop(projectId, serviceId)
-  } finally { await processes.shutdown().catch(() => undefined); await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await processes.shutdown().catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("rejects an occupied configured port without terminating its external owner", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-port-"))
   const server = createServer()
-  await new Promise<void>((resolve) => server.listen({ host: "127.0.0.1", port: 0 }, () => resolve()))
-  const address = server.address(); const port = typeof address === "object" && address ? address.port : 0
+  await new Promise<void>((resolve) =>
+    server.listen({ host: "127.0.0.1", port: 0 }, () => resolve())
+  )
+  const address = server.address()
+  const port = typeof address === "object" && address ? address.port : 0
   const configured = service(root, { configuredPort: port })
   const processes = manager(root, [configured])
   try {
-    await assert.rejects(() => processes.start(projectId, serviceId), (error: unknown) => error instanceof ProcessControlError && error.code === "PORT_CONFLICT")
+    await assert.rejects(
+      () => processes.start(projectId, serviceId),
+      (error: unknown) =>
+        error instanceof ProcessControlError && error.code === "PORT_CONFLICT"
+    )
     assert.equal(server.listening, true)
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -596,12 +1038,22 @@ test("starts and stops an actual long-running Windows process", async () => {
 
 test("stops the root and multiple descendants in a real owned job", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-tree-"))
-  const script = "const{spawn}=require('node:child_process');const pids=Array.from({length:2},()=>spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}).pid);console.log('DESCENDANTS='+pids.join(','));setInterval(()=>{},1000)"
-  const processes = manager(root, [service(root, { arguments: ["-e", script] })])
+  const script =
+    "const{spawn}=require('node:child_process');const pids=Array.from({length:2},()=>spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'}).pid);console.log('DESCENDANTS='+pids.join(','));setInterval(()=>{},1000)"
+  const processes = manager(root, [
+    service(root, { arguments: ["-e", script] }),
+  ])
   try {
     const started = await processes.start(projectId, serviceId)
-    await eventually(() => /DESCENDANTS=\d+,\d+/.test(processes.registry.get(serviceId)?.output.text() ?? ""))
-    const match = processes.registry.get(serviceId)!.output.text().match(/DESCENDANTS=(\d+),(\d+)/)
+    await eventually(() =>
+      /DESCENDANTS=\d+,\d+/.test(
+        processes.registry.get(serviceId)?.output.text() ?? ""
+      )
+    )
+    const match = processes.registry
+      .get(serviceId)!
+      .output.text()
+      .match(/DESCENDANTS=(\d+),(\d+)/)
     assert.ok(match)
     assert.ok(started.pid)
     const pids = [started.pid, Number(match[1]), Number(match[2])]
@@ -618,12 +1070,30 @@ test("prevents concurrent duplicate starts and locks active configuration", asyn
   const root = await mkdtemp(join(tmpdir(), "devstation-concurrency-"))
   const processes = manager(root, [service(root)])
   try {
-    const outcomes = await Promise.allSettled([processes.start(projectId, serviceId), processes.start(projectId, serviceId)])
-    assert.equal(outcomes.filter((item) => item.status === "fulfilled").length, 1)
-    const rejected = outcomes.find((item): item is PromiseRejectedResult => item.status === "rejected")
+    const outcomes = await Promise.allSettled([
+      processes.start(projectId, serviceId),
+      processes.start(projectId, serviceId),
+    ])
+    assert.equal(
+      outcomes.filter((item) => item.status === "fulfilled").length,
+      1
+    )
+    const rejected = outcomes.find(
+      (item): item is PromiseRejectedResult => item.status === "rejected"
+    )
     assert.ok(rejected?.reason instanceof ProcessControlError)
     assert.equal(rejected.reason.code, "SERVICE_ALREADY_RUNNING")
-    await assert.rejects(() => processes.withConfigurationMutation(projectId, serviceId, async () => undefined), (error: unknown) => error instanceof ProcessControlError && error.code === "ACTIVE_SERVICE_CONFIGURATION_LOCKED")
+    await assert.rejects(
+      () =>
+        processes.withConfigurationMutation(
+          projectId,
+          serviceId,
+          async () => undefined
+        ),
+      (error: unknown) =>
+        error instanceof ProcessControlError &&
+        error.code === "ACTIVE_SERVICE_CONFIGURATION_LOCKED"
+    )
   } finally {
     await processes.shutdown().catch(() => undefined)
     await rm(root, { recursive: true, force: true })
@@ -641,7 +1111,10 @@ test("restart creates a fresh execution only after the previous process exits", 
     assert.notEqual(second.executionId, first.executionId)
     assert.notEqual(second.pid, first.pid)
     previousChild.emit("error", new Error("stale execution event"))
-    assert.equal((await processes.getRuntime(projectId, serviceId)).executionId, second.executionId)
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).executionId,
+      second.executionId
+    )
   } finally {
     await processes.shutdown().catch(() => undefined)
     await rm(root, { recursive: true, force: true })
@@ -651,34 +1124,59 @@ test("restart creates a fresh execution only after the previous process exits", 
 test("project operations preserve partial failures", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-project-operation-"))
   const failedId = "33333333-3333-4333-8333-333333333333"
-  const services = [service(root), service(root, { id: failedId, name: "missing", executable: "missing" })]
+  const services = [
+    service(root),
+    service(root, { id: failedId, name: "missing", executable: "missing" }),
+  ]
   const processes = new ProcessManager({
     getProject: async () => project(root),
     getService: async (_, id) => services.find((item) => item.id === id)!,
     listServices: async () => services,
     resolveExecutable: async (requested) => {
-      if (requested === "missing") throw new ProcessControlError("EXECUTABLE_NOT_FOUND", "Executable missing.")
-      return { requested, resolvedPath: process.execPath, spawnPath: process.execPath, argumentPrefix: [], kind: "native" }
+      if (requested === "missing")
+        throw new ProcessControlError(
+          "EXECUTABLE_NOT_FOUND",
+          "Executable missing."
+        )
+      return {
+        requested,
+        resolvedPath: process.execPath,
+        spawnPath: process.execPath,
+        argumentPrefix: [],
+        kind: "native",
+      }
     },
     protectedPorts: new Set(),
   })
   try {
     const result = await processes.operateProject(projectId, "start")
     assert.equal(result.results.filter((item) => item.ok).length, 1)
-    assert.equal(result.results.find((item) => !item.ok)?.error?.code, "EXECUTABLE_NOT_FOUND")
+    assert.equal(
+      result.results.find((item) => !item.ok)?.error?.code,
+      "EXECUTABLE_NOT_FOUND"
+    )
     await processes.operateProject(projectId, "stop")
-  } finally { await processes.shutdown().catch(() => undefined); await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await processes.shutdown().catch(() => undefined)
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("concurrent services cannot reserve the same configured port", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-managed-port-"))
   const configuredPort = await freePort()
   const otherId = "44444444-4444-4444-8444-444444444444"
-  const processes = manager(root, [service(root, { configuredPort }), service(root, { id: otherId, configuredPort })])
+  const processes = manager(root, [
+    service(root, { configuredPort }),
+    service(root, { id: otherId, configuredPort }),
+  ])
   try {
     const result = await processes.operateProject(projectId, "start")
     assert.equal(result.summary.running, 1)
-    assert.equal(result.results.find((item) => !item.ok)?.error?.code, "PORT_CONFLICT")
+    assert.equal(
+      result.results.find((item) => !item.ok)?.error?.code,
+      "PORT_CONFLICT"
+    )
   } finally {
     await processes.shutdown()
     await rm(root, { recursive: true, force: true })
@@ -688,23 +1186,64 @@ test("concurrent services cannot reserve the same configured port", async () => 
 test("reports unknown when owned process-tree termination cannot be verified", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-unverified-"))
   const fake = Object.assign(new EventEmitter(), {
-    pid: 424242, stdout: new PassThrough(), stderr: new PassThrough(),
-    exitCode: null, signalCode: null, kill: () => false,
+    pid: 424242,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    exitCode: null,
+    signalCode: null,
+    kill: () => false,
   }) as unknown as ChildProcess
   const processes = new ProcessManager({
-    getProject: async () => project(root), getService: async () => service(root), listServices: async () => [service(root)],
-    inspectDirectory: async () => ({ displayPath: root, exists: true, accessible: true, supported: true, isDirectory: true, suggestedName: "fixture" }),
-    resolveExecutable: async (requested) => ({ requested, resolvedPath: process.execPath, spawnPath: process.execPath, argumentPrefix: [], kind: "native" }),
-    adapter: { spawn: () => { queueMicrotask(() => fake.emit("spawn")); return fake }, terminateTree: async () => false },
-    protectedPorts: new Set(), gracefulStopMs: 5, forcedStopMs: 5,
+    getProject: async () => project(root),
+    getService: async () => service(root),
+    listServices: async () => [service(root)],
+    inspectDirectory: async () => ({
+      displayPath: root,
+      exists: true,
+      accessible: true,
+      supported: true,
+      isDirectory: true,
+      suggestedName: "fixture",
+    }),
+    resolveExecutable: async (requested) => ({
+      requested,
+      resolvedPath: process.execPath,
+      spawnPath: process.execPath,
+      argumentPrefix: [],
+      kind: "native",
+    }),
+    adapter: {
+      spawn: () => {
+        queueMicrotask(() => fake.emit("spawn"))
+        return fake
+      },
+      terminateTree: async () => false,
+    },
+    protectedPorts: new Set(),
+    gracefulStopMs: 5,
+    forcedStopMs: 5,
   })
   try {
     await processes.start(projectId, serviceId)
-    await assert.rejects(() => processes.stop(projectId, serviceId), (error: unknown) => error instanceof ProcessControlError && error.code === "PROCESS_TERMINATION_UNVERIFIED")
-    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "UNKNOWN")
-    const generation = (await processes.getRuntime(projectId, serviceId)).executionId
-    await assert.rejects(processes.restart(projectId, serviceId), { code: "PROCESS_TERMINATION_UNVERIFIED" })
-    assert.equal((await processes.getRuntime(projectId, serviceId)).executionId, generation)
+    await assert.rejects(
+      () => processes.stop(projectId, serviceId),
+      (error: unknown) =>
+        error instanceof ProcessControlError &&
+        error.code === "PROCESS_TERMINATION_UNVERIFIED"
+    )
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "UNKNOWN"
+    )
+    const generation = (await processes.getRuntime(projectId, serviceId))
+      .executionId
+    await assert.rejects(processes.restart(projectId, serviceId), {
+      code: "PROCESS_TERMINATION_UNVERIFIED",
+    })
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).executionId,
+      generation
+    )
   } finally {
     fake.emit("exit", 1, null)
     await rm(root, { recursive: true, force: true })
@@ -713,61 +1252,119 @@ test("reports unknown when owned process-tree termination cannot be verified", a
 
 test("shutdown waits for pending Windows ownership startup and termination", async () => {
   const root = "C:\\devstation-fixture"
-  const child = Object.assign(new EventEmitter(), { pid: 414141, stdout: null, stderr: null, exitCode: null as number | null, signalCode: null })
+  const child = Object.assign(new EventEmitter(), {
+    pid: 414141,
+    stdout: null,
+    stderr: null,
+    exitCode: null as number | null,
+    signalCode: null,
+  })
   let enteredSpawn!: () => void
   let enteredStop!: () => void
-  const spawning = new Promise<void>((resolve) => { enteredSpawn = resolve })
-  const terminating = new Promise<void>((resolve) => { enteredStop = resolve })
+  const spawning = new Promise<void>((resolve) => {
+    enteredSpawn = resolve
+  })
+  const terminating = new Promise<void>((resolve) => {
+    enteredStop = resolve
+  })
   const processes = new ProcessManager({
     getProject: async () => project(root),
     getService: async () => service(root),
-    inspectDirectory: async () => ({ displayPath: root, exists: true, accessible: true, supported: true, isDirectory: true, suggestedName: "fixture" }),
-    resolveExecutable: async (requested) => ({ requested, resolvedPath: process.execPath, spawnPath: process.execPath, argumentPrefix: [], kind: "native" }),
+    inspectDirectory: async () => ({
+      displayPath: root,
+      exists: true,
+      accessible: true,
+      supported: true,
+      isDirectory: true,
+      suggestedName: "fixture",
+    }),
+    resolveExecutable: async (requested) => ({
+      requested,
+      resolvedPath: process.execPath,
+      spawnPath: process.execPath,
+      argumentPrefix: [],
+      kind: "native",
+    }),
     adapter: {
-      spawn: () => { enteredSpawn(); return child },
-      terminateTree: async (target) => { assert.equal(target, child); enteredStop(); return true },
+      spawn: () => {
+        enteredSpawn()
+        return child
+      },
+      terminateTree: async (target) => {
+        assert.equal(target, child)
+        enteredStop()
+        return true
+      },
     },
   })
   const launch = processes.start(projectId, serviceId)
   await spawning
   const shutdown = processes.shutdown()
   let mutated = false
-  const edit = processes.withConfigurationMutation(projectId, serviceId, async () => { mutated = true })
+  const edit = processes.withConfigurationMutation(
+    projectId,
+    serviceId,
+    async () => {
+      mutated = true
+    }
+  )
   child.emit("spawn")
   await launch
   await terminating
-  assert.equal((await processes.getRuntime(projectId, serviceId)).status, "STOPPING")
+  assert.equal(
+    (await processes.getRuntime(projectId, serviceId)).status,
+    "STOPPING"
+  )
   assert.equal(mutated, false)
   child.exitCode = 1
   child.emit("exit", 1)
   await shutdown
   await edit
   assert.equal(mutated, true)
-  assert.equal((await processes.getRuntime(projectId, serviceId)).status, "STOPPED")
+  assert.equal(
+    (await processes.getRuntime(projectId, serviceId)).status,
+    "STOPPED"
+  )
 })
 
 test("records unexpected non-zero exits as failures", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-crash-"))
-  const configured = service(root, { arguments: ["-e", "setTimeout(() => process.exit(7), 30)"] })
+  const configured = service(root, {
+    arguments: ["-e", "setTimeout(() => process.exit(7), 30)"],
+  })
   const processes = manager(root, [configured])
   try {
     await processes.start(projectId, serviceId)
-    await eventually(() => processes.registry.get(serviceId)?.status === "FAILED")
+    await eventually(
+      () => processes.registry.get(serviceId)?.status === "FAILED"
+    )
     const runtime = await processes.getRuntime(projectId, serviceId)
     assert.equal(runtime.status, "FAILED")
     assert.equal(runtime.exitCode, 7)
     assert.equal(runtime.terminationReason, "CRASHED")
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("does not report an immediately exited process as running", async () => {
   const root = await mkdtemp(join(tmpdir(), "devstation-immediate-exit-"))
-  const processes = manager(root, [service(root, { arguments: ["-e", "process.exit(0)"] })])
+  const processes = manager(root, [
+    service(root, { arguments: ["-e", "process.exit(0)"] }),
+  ])
   try {
     const result = await processes.start(projectId, serviceId)
-    if (result.status === "RUNNING") await eventually(() => processes.registry.get(serviceId)?.status === "STOPPED")
-    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "STOPPED")
-  } finally { await rm(root, { recursive: true, force: true }) }
+    if (result.status === "RUNNING")
+      await eventually(
+        () => processes.registry.get(serviceId)?.status === "STOPPED"
+      )
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "STOPPED"
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test("shutdown terminates owned processes and rejects new launches", async () => {
@@ -776,7 +1373,17 @@ test("shutdown terminates owned processes and rejects new launches", async () =>
   try {
     await processes.start(projectId, serviceId)
     await processes.shutdown()
-    assert.equal((await processes.getRuntime(projectId, serviceId)).status, "STOPPED")
-    await assert.rejects(() => processes.start(projectId, serviceId), (error: unknown) => error instanceof ProcessControlError && error.code === "DAEMON_SHUTTING_DOWN")
-  } finally { await rm(root, { recursive: true, force: true }) }
+    assert.equal(
+      (await processes.getRuntime(projectId, serviceId)).status,
+      "STOPPED"
+    )
+    await assert.rejects(
+      () => processes.start(projectId, serviceId),
+      (error: unknown) =>
+        error instanceof ProcessControlError &&
+        error.code === "DAEMON_SHUTTING_DOWN"
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

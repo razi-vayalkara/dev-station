@@ -1,12 +1,14 @@
 import type { z } from "zod"
 
-const MAX_JSON_BODY_BYTES = 16 * 1024
+const MAX_JSON_BODY_BYTES = 80 * 1024
 
 export async function parseBoundedJson<T>(
   request: Request,
   schema: z.ZodType<T>
 ) {
-  if (request.headers.get("content-type")?.split(";", 1)[0] !== "application/json")
+  if (
+    request.headers.get("content-type")?.split(";", 1)[0] !== "application/json"
+  )
     return null
   const declared = Number(request.headers.get("content-length"))
   if (Number.isFinite(declared) && declared > MAX_JSON_BODY_BYTES) return null

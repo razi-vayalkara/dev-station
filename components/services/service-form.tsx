@@ -44,11 +44,6 @@ const categories: Array<[ServiceCategory, string]> = [
   ["WORKER", "Worker"],
   ["CUSTOM", "Custom"],
 ]
-const strategies: Array<[PortStrategy, string]> = [
-  ["ENVIRONMENT_VARIABLE", "Environment variable"],
-  ["COMMAND_ARGUMENT", "Command arguments"],
-  ["MONITOR_ONLY", "Monitoring only"],
-]
 
 type Draft = {
   name: string
@@ -280,101 +275,6 @@ export function ServiceFormDialog({
               value={draft.arguments}
               onChange={(value) => set("arguments", value)}
             />
-            <div className="grid gap-4 rounded-lg bg-muted/50 p-3">
-              <label className="grid gap-1 text-sm font-medium">
-                Configured port (optional)
-                <Input
-                  id="service-port"
-                  aria-invalid={!!fieldErrors.configuredPort}
-                  className="font-mono"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={draft.configuredPort}
-                  onChange={(event) =>
-                    set("configuredPort", event.target.value)
-                  }
-                />
-                {fieldErrors.configuredPort && (
-                  <span className="text-xs font-normal text-destructive">
-                    {fieldErrors.configuredPort}
-                  </span>
-                )}
-              </label>
-              {draft.configuredPort !== "" && (
-                <>
-                  <div className="grid gap-1 text-sm font-medium">
-                    <label htmlFor="service-port-strategy">Port strategy</label>
-                    <Select
-                      value={draft.portStrategy}
-                      onValueChange={(value) =>
-                        set("portStrategy", value as PortStrategy)
-                      }
-                    >
-                      <SelectTrigger
-                        id="service-port-strategy"
-                        className="w-full"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {strategies.map(([value, label]) => (
-                          <SelectItem key={value} value={value}>
-                            {label}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  {draft.portStrategy === "ENVIRONMENT_VARIABLE" && (
-                    <label className="grid gap-1 text-sm font-medium">
-                      Environment variable
-                      <Input
-                        id="service-port-environment"
-                        aria-invalid={!!fieldErrors.portEnvironmentVariable}
-                        className="font-mono"
-                        placeholder="PORT"
-                        value={draft.portEnvironmentVariable}
-                        onChange={(event) =>
-                          set("portEnvironmentVariable", event.target.value)
-                        }
-                      />
-                      {fieldErrors.portEnvironmentVariable && (
-                        <span className="text-xs font-normal text-destructive">
-                          {fieldErrors.portEnvironmentVariable}
-                        </span>
-                      )}
-                      <span className="text-xs font-normal text-muted-foreground">
-                        The future runner will inject this only into the child
-                        process. Framework support is not assumed.
-                      </span>
-                    </label>
-                  )}
-                  {draft.portStrategy === "COMMAND_ARGUMENT" && (
-                    <div className="grid gap-1">
-                      <ArgumentEditor
-                        id="port"
-                        label="Port arguments"
-                        value={draft.portArguments}
-                        onChange={(value) => set("portArguments", value)}
-                        placeholder="{{port}}"
-                      />
-                      {fieldErrors.portArguments && (
-                        <span className="text-xs text-destructive">
-                          {fieldErrors.portArguments}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {draft.portStrategy === "MONITOR_ONLY" && (
-                    <p className="text-xs text-muted-foreground">
-                      This is an expected port only. Changing it does not change
-                      the application&apos;s listener.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
             <div className="grid gap-1">
               <span className="text-sm font-medium">Command preview</span>
               <code className="overflow-x-auto rounded-lg bg-muted p-3 text-xs">

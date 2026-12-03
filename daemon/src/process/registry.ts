@@ -1,6 +1,9 @@
 import type { ManagedProcess } from "./adapter.ts"
 
-import type { ServiceRuntime, ServiceRuntimeStatus } from "../../../lib/contracts/runtime.ts"
+import type {
+  ServiceRuntime,
+  ServiceRuntimeStatus,
+} from "../../../lib/contracts/runtime.ts"
 import { BoundedOutput } from "./output.ts"
 
 export interface RuntimeEntry {
@@ -19,25 +22,48 @@ export interface RuntimeEntry {
   lastError: string | null
   resolvedExecutable: string | null
   configuredPort: number | null
+  launchEnvironment: ServiceRuntime["launchEnvironment"]
   stopRequested: boolean
   output: BoundedOutput
 }
 
-function stopped(serviceId: string, projectId: string, configuredPort: number | null): RuntimeEntry {
+function stopped(
+  serviceId: string,
+  projectId: string,
+  configuredPort: number | null
+): RuntimeEntry {
   return {
-    serviceId, projectId, configuredPort,
-    status: "STOPPED", executionId: null, child: null, pid: null,
-    startedAt: null, stoppedAt: null, exitCode: null, terminationReason: null,
-    lastError: null, resolvedExecutable: null, stopRequested: false, output: new BoundedOutput(),
+    serviceId,
+    projectId,
+    configuredPort,
+    launchEnvironment: null,
+    status: "STOPPED",
+    executionId: null,
+    child: null,
+    pid: null,
+    startedAt: null,
+    stoppedAt: null,
+    exitCode: null,
+    terminationReason: null,
+    lastError: null,
+    resolvedExecutable: null,
+    stopRequested: false,
+    output: new BoundedOutput(),
   }
 }
 
 export class RuntimeRegistry {
   private readonly entries = new Map<string, RuntimeEntry>()
 
-  get(serviceId: string): RuntimeEntry | undefined { return this.entries.get(serviceId) }
+  get(serviceId: string): RuntimeEntry | undefined {
+    return this.entries.get(serviceId)
+  }
 
-  read(serviceId: string, projectId: string, configuredPort: number | null): RuntimeEntry {
+  read(
+    serviceId: string,
+    projectId: string,
+    configuredPort: number | null
+  ): RuntimeEntry {
     const entry = this.entries.get(serviceId)
     if (!entry) return stopped(serviceId, projectId, configuredPort)
     return { ...entry, configuredPort }
@@ -45,16 +71,28 @@ export class RuntimeRegistry {
 
   pruneCompleted(): void {
     const limit = 256
-    const completed = [...this.entries.values()].filter((entry) =>
-      entry.child === null && (entry.status === "STOPPED" || entry.status === "FAILED"))
-    for (const entry of completed.slice(0, Math.max(0, completed.length - limit))) {
+    const completed = [...this.entries.values()].filter(
+      (entry) =>
+        entry.child === null &&
+        (entry.status === "STOPPED" || entry.status === "FAILED")
+    )
+    for (const entry of completed.slice(
+      0,
+      Math.max(0, completed.length - limit)
+    )) {
       this.entries.delete(entry.serviceId)
     }
   }
 
-  forget(serviceId: string): void { this.entries.delete(serviceId) }
+  forget(serviceId: string): void {
+    this.entries.delete(serviceId)
+  }
 
-  ensure(serviceId: string, projectId: string, configuredPort: number | null): RuntimeEntry {
+  ensure(
+    serviceId: string,
+    projectId: string,
+    configuredPort: number | null
+  ): RuntimeEntry {
     const existing = this.entries.get(serviceId)
     if (existing) {
       existing.configuredPort = configuredPort
@@ -69,7 +107,9 @@ export class RuntimeRegistry {
     return this.entries.get(serviceId)?.executionId === executionId
   }
 
-  values(): RuntimeEntry[] { return [...this.entries.values()] }
+  values(): RuntimeEntry[] {
+    return [...this.entries.values()]
+  }
 
   snapshot(entry: RuntimeEntry, now = new Date()): ServiceRuntime {
     return {
@@ -80,13 +120,17 @@ export class RuntimeRegistry {
       pid: entry.pid,
       startedAt: entry.startedAt?.toISOString() ?? null,
       stoppedAt: entry.stoppedAt?.toISOString() ?? null,
-      uptimeMs: entry.startedAt && ["STARTING", "RUNNING", "STOPPING"].includes(entry.status)
-        ? Math.max(0, now.getTime() - entry.startedAt.getTime()) : null,
+      uptimeMs:
+        entry.startedAt &&
+        ["STARTING", "RUNNING", "STOPPING"].includes(entry.status)
+          ? Math.max(0, now.getTime() - entry.startedAt.getTime())
+          : null,
       exitCode: entry.exitCode,
       terminationReason: entry.terminationReason,
       lastError: entry.lastError,
       resolvedExecutable: entry.resolvedExecutable,
       configuredPort: entry.configuredPort,
+      launchEnvironment: entry.launchEnvironment,
     }
   }
 }

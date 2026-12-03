@@ -126,11 +126,11 @@ test("compact services retain flat dividers and shared accessible actions", asyn
     "View details",
     "Edit",
     "Remove",
-    "Inspect port",
-    "Open application",
+    "Environment Variables",
   ])
     assert.ok(controls.includes(label), label)
   assert.match(controls, /<ServiceLogViewer/)
+  assert.match(controls, /<EnvironmentVariablesDialog/)
   assert.match(controls, /aria-label=\{label\}/)
   assert.match(controls, /<Tooltip>/)
   assert.match(details, /createCommandPreview\(item\)/)

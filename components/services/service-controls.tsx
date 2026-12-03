@@ -2,11 +2,10 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
-  ExternalLink,
+  Braces,
   Eye,
   FileText,
   LoaderCircle,
-  Network,
   Pencil,
   Play,
   RotateCw,
@@ -32,6 +31,8 @@ import {
 import { RemoveServiceDialog } from "./remove-service-dialog"
 import { ServiceFormDialog } from "./service-form"
 import { ServiceLogViewer } from "./service-log-viewer"
+import { EnvironmentVariablesDialog } from "./environment-variables-dialog"
+import type { ServiceEnvironment } from "@/lib/contracts/service-environments"
 
 export const activeStatuses = new Set([
   "STARTING",
@@ -113,6 +114,7 @@ export function ServiceControls({
   disconnected,
   showDetails = true,
   onRemoved,
+  launchEnvironment = "DEVELOPMENT",
 }: {
   projectName: string
   projectRoot: string
@@ -121,15 +123,22 @@ export function ServiceControls({
   disconnected: boolean
   showDetails?: boolean
   onRemoved?: () => void
+  launchEnvironment?: ServiceEnvironment
 }) {
   const [editing, setEditing] = useState(false)
+  const [editingEnvironment, setEditingEnvironment] = useState(false)
   const [error, setError] = useState("")
   const client = useQueryClient()
   const status = runtime?.status
   const active = !!status && activeStatuses.has(status)
   const mutation = useMutation({
     mutationFn: (operation: "start" | "stop" | "restart") =>
-      operateService(service.projectId, service.id, operation),
+      operateService(
+        service.projectId,
+        service.id,
+        operation,
+        launchEnvironment
+      ),
     retry: false,
     onSuccess: () => setError(""),
     onError: (cause) =>
@@ -208,51 +217,13 @@ export function ServiceControls({
           compact
           icon={<FileText />}
         />
-        {service.configuredPort !== null && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                asChild
-                size="icon"
-                variant="ghost"
-                aria-label={`Inspect port for ${service.name}`}
-              >
-                <Link href={`/ports?port=${service.configuredPort}`}>
-                  <Network />
-                </Link>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              Inspect port {service.configuredPort}
-            </TooltipContent>
-          </Tooltip>
-        )}
-        {service.category === "FRONTEND" &&
-          service.configuredPort !== null &&
-          status === "RUNNING" && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  asChild
-                  size="icon"
-                  variant="ghost"
-                  aria-label={`Open application for ${service.name}`}
-                >
-                  <a
-                    href={`http://127.0.0.1:${service.configuredPort}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Expected local URL; listening readiness is not verified"
-                  >
-                    <ExternalLink />
-                  </a>
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                Open application for {service.name}
-              </TooltipContent>
-            </Tooltip>
-          )}
+        <IconAction
+          label={`Environment Variables for ${service.name}`}
+          disabled={disconnected}
+          onClick={() => setEditingEnvironment(true)}
+        >
+          <Braces />
+        </IconAction>
         <IconAction
           label={`Edit ${service.name}`}
           disabled={configurationLocked}
@@ -278,6 +249,15 @@ export function ServiceControls({
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
+      )}
+      {editingEnvironment && (
+        <EnvironmentVariablesDialog
+          open
+          onOpenChange={setEditingEnvironment}
+          projectId={service.projectId}
+          serviceId={service.id}
+          serviceName={service.name}
+        />
       )}
       {editing && (
         <ServiceFormDialog

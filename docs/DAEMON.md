@@ -1,12 +1,16 @@
 # Daemon development
 
+## Service execution environments (PR-20)
+
+The daemon exposes authenticated service/project-scoped environment profile listing and revision-checked `PUT` save routes, plus explicit row reveal and lock/unlock routes. The fixed Next.js gateway preserves Host, Origin, CSRF, no-store, and response validation. The database stores AES-256-GCM payloads using the dedicated `DEVSTATION_ENV_ENCRYPTION_KEY` from the ignored `.env`; use `npx.cmd tsx scripts/provision-environment-key.ts` only after applying migration and back up the key securely. The key is consumed by the daemon and maintenance scripts, while the Next.js server also loads the root `.env` into its server process; it is never a public browser variable. No verified backup or key rotation exists yet. Missing or incorrect keys fail closed when encrypted values are needed, although the daemon can start before such an operation. A selected profile is loaded at Start/Start All and merged into a filtered child environment; Restart reloads the recorded profile. Existing active processes keep their original environment until restarted. The Windows Job Supervisor receives the environment through process creation, never through command arguments. The independent Ports inventory and Kill Port protections remain.
+
 Interactive sessions use the daemon terminal manager and an x64 Windows terminal helper built by the existing supervisor build command. The shell registry is in memory and independent of managed services. See [terminal ownership and transport](prs/PR-09-powershell-terminals.md).
 
 The authenticated `/system/diagnostics` endpoint is read-only and fixed. It reports the daemon instance UUID, Node version, architecture, active managed-service count, and capacity-reserving terminal count from the live managers. It does not run database work or enumerate the operating system. `/health/live` remains independent of PostgreSQL; `/health/ready` shares one bounded probe even after the HTTP deadline until the underlying Prisma operation actually settles.
 
 The custom web listener configures Node to allow 5,000 ms for headers and 10,000 ms for receipt of the entire HTTP request. Node checks incomplete connections every 500 ms. Expiration can take until the next sweep, plus any event-loop scheduling delay. The 5,000 ms keep-alive timeout applies to idle sockets after a completed response. The general socket inactivity timeout remains disabled.
 
-Once the request is received, SSE responses and native folder-picker responses can remain open under their own lifecycle rules. Upgraded terminal sockets use the WebSocket transport lifecycle. SSE keeps its separate 30-second blocked-write and final-flush deadlines. The web listener still caps headers at 100 and fixed JSON gateways stream-parse at most 16 KiB before Zod validation. The daemon independently enforces its 16 KiB body limit and authenticated Host/Origin policy. See the [Node.js HTTP server documentation](https://nodejs.org/download/release/v22.23.3/docs/api/http.html#httpcreateserveroptions-requestlistener).
+Once the request is received, SSE responses and native folder-picker responses can remain open under their own lifecycle rules. Upgraded terminal sockets use the WebSocket transport lifecycle. SSE keeps its separate 30-second blocked-write and final-flush deadlines. The web listener caps headers at 100. Existing fixed JSON gateways stream-parse at most 16 KiB; the service-environment profile gateway allows up to 80 KiB for its bounded 64-row payload. The daemon independently enforces an 80 KiB body limit and authenticated Host/Origin policy. Environment gateway responses are bounded to 256 KiB. See the [Node.js HTTP server documentation](https://nodejs.org/download/release/v22.23.3/docs/api/http.html#httpcreateserveroptions-requestlistener).
 
 ### Windows folder picker
 
@@ -89,14 +93,18 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 | `GET /projects/:projectId/services` | Ordered persisted service configurations | Parent project must exist |
 | `POST /projects/:projectId/services` | Validate directory and create configuration | Never executes the configured command |
 | `GET /projects/:projectId/services/:serviceId` | One project-owned service | Cross-project access is not allowed |
-| `PATCH /projects/:projectId/services/:serviceId` | Allowlisted configuration update | Validates the complete resulting port strategy |
+| `PATCH /projects/:projectId/services/:serviceId` | Allowlisted configuration update | Preserves internal legacy expected-port fields for existing registrations |
+| `GET /projects/:projectId/services/:serviceId/environments/:environment` | Profile rows and revision; sensitive values omitted | Project-owned service and Development/Testing profile only |
+| `PUT /projects/:projectId/services/:serviceId/environments/:environment` | Atomic revision-checked profile save | Locked rows cannot be changed or omitted |
+| `POST /projects/:projectId/services/:serviceId/environments/:environment/:rowId/reveal` | Explicit single-row plaintext reveal | Row must belong to the service and profile |
+| `POST /projects/:projectId/services/:serviceId/environments/:environment/:rowId/lock` | Revision-checked lock or unlock | Explicit state transition only |
 | `DELETE /projects/:projectId/services/:serviceId` | Remove configuration only | Never deletes files or stops processes |
 | `GET /projects/:projectId/services/runtime` | Runtime snapshots and aggregate counts | Live daemon registry only; no persisted PID adoption |
 | `GET /projects/:projectId/services/:serviceId/runtime` | One project-owned runtime snapshot | Cross-project access is rejected |
-| `POST /projects/:projectId/services/:serviceId/start` | Validate and launch the persisted service | Empty body; no arbitrary executable/argument input |
+| `POST /projects/:projectId/services/:serviceId/start` | Validate and launch the persisted service | Optional strict `{ "environment": "DEVELOPMENT" | "TESTING" }` body; no executable/argument input |
 | `POST /projects/:projectId/services/:serviceId/stop` | Stop the currently owned process tree | Never targets by name or port |
 | `POST /projects/:projectId/services/:serviceId/restart` | Confirm stop, reload configuration, launch a new generation | Refuses replacement after unverified termination |
-| `POST /projects/:projectId/start` | Start all configured services with per-service results | Partial failures are preserved |
+| `POST /projects/:projectId/start` | Start all configured services with per-service results | Optional selected profile body; partial failures are preserved |
 | `POST /projects/:projectId/stop` | Stop all owned project services with per-service results | Uses individual service locks |
 | `GET /projects/:projectId/services/:serviceId/logs` | Latest retained execution snapshot | Bounded in-memory history only |
 | `GET /projects/:projectId/services/:serviceId/logs/stream` | Replayable fetch-based SSE stream | Cursor validation, heartbeat, cancellation, and subscriber limits |
@@ -106,11 +114,11 @@ Every daemon endpoint requires the server-only header `Authorization: Bearer <DA
 
 The browser never calls these endpoints. It calls the fixed same-origin `GET /api/daemon/status` gateway, which can report Not configured, Connected, Degraded, or Disconnected. Connecting is the browser's initial in-flight state.
 
-Project and filesystem calls likewise pass through fixed same-origin Next.js routes. Mutation-style requests require JSON and the gateway CSRF header. The daemon token is constructed only in server code. Gateway responses are `no-store`, upstream contracts are validated, and operating-system errors are reduced to stable application error codes.
+Project and filesystem calls likewise pass through fixed same-origin Next.js routes. Mutations require the gateway CSRF header; operations with a payload require validated JSON, while stop, restart, and reveal require an empty body. The daemon token is constructed only in server code. Gateway responses are `no-store`, upstream contracts are validated, and operating-system errors are reduced to stable application error codes.
 
 Service configuration uses the same fixed-gateway boundary. Every nested operation verifies project ownership. Create and working-directory updates resolve the registered root and candidate, require an accessible directory, and reject resolved paths outside the root. Later directory unavailability is reported without removing stored configuration.
 
-The daemon resolves executable names/paths immediately before launch. Native `.exe`/`.com` targets run without a shell. npm/npx and recognized Corepack pnpm/yarn `.cmd` wrappers are translated to `node.exe` plus a verified installed JavaScript entry point; unsupported wrappers such as Flutter's batch launcher fail closed. Environment-variable port settings affect only a copied, secret-filtered child environment. Command-port settings append a freshly resolved ordered array containing one literal `{{port}}` replacement. Monitoring-only settings record an expected port without changing the command. Port bind preflight is advisory and never kills or reassigns an external owner.
+The daemon resolves executable names/paths immediately before launch. Native `.exe`/`.com` targets run without a shell. npm/npx and recognized Corepack pnpm/yarn `.cmd` wrappers are translated to `node.exe` plus a verified installed JavaScript entry point; unsupported wrappers such as Flutter's batch launcher fail closed. Selected service-profile values overlay a copied, credential-filtered child environment. Legacy environment-variable and command-port strategies remain launch-compatible until migrated by `scripts/migrate-service-port-config.ts`; the migration preserves argument boundaries and expected-port preflight. Port bind preflight is advisory and never kills or reassigns an external owner.
 
 ## Process ownership and runtime state
 
@@ -124,7 +132,7 @@ An unexpected supervisor exit causes `UNKNOWN` when job emptiness was unverified
 
 Use x64 Windows 10/11 or Windows Server 2016+ with the .NET Framework 4.x runtime. The repository's build compiles `daemon/windows/JobSupervisor.cs` using the Windows .NET Framework x64 `csc.exe`. `npm.cmd run daemon:build:supervisor` builds just the supervisor. Development, production daemon builds, and the daemon test command invoke this build. Deploy `dist/daemon/windows/DevStation.JobSupervisor.exe` with the compiled daemon, retaining that relative location. The runtime does not compile or download a helper. If the executable is missing, service launch fails with a build instruction in runtime diagnostics. The implementation uses first-party Windows APIs and has no third-party native dependencies or separate license payload. ARM64, 32-bit host distributions, and application control policies that prohibit the locally built executable have not been verified.
 
-Configuration updates, quick-port changes, and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded execution-specific memory; only sanitized lifecycle diagnostics reach ordinary HTTP responses. Persistent log history remains out of scope.
+Executable configuration updates and removal share the service lifecycle lock and return `ACTIVE_SERVICE_CONFIGURATION_LOCKED` while execution is active or unresolved. Environment-profile saves have separate revision checks and are allowed while a service runs; they affect its next start or restart. Project-level operations reuse individual locks. Stdout/stderr are consumed into bounded execution-specific memory; only sanitized lifecycle diagnostics reach ordinary HTTP responses. Persistent log history remains out of scope.
 
 ## Managed service logs
 
