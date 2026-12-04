@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
@@ -1713,20 +1714,63 @@ try {
     await key(" ", "Space", 32)
     await verifyDeletion(next)
     await selection("Newest")
-    await see("PS ", ".xterm-rows")
-    await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
-    await command("Input.insertText", {
-      text: "Write-Output ('DELETE_ROOT_'+$PID)",
-    })
-    await key("Enter", "Enter", 13)
-    await see("DELETE_ROOT_", ".xterm-rows")
-    let pid
-    await waitFor(async () => {
-      pid = await evaluate(
-        "Number(document.querySelector('.xterm-rows')?.innerText.match(/DELETE_ROOT_(\\d+)/)?.[1])"
+    const nonce = randomBytes(6).toString("hex")
+    const pidFile = `delete-pid-${nonce}.txt`
+    const pidPath = join(projectRoot, pidFile)
+    const terminalStatus = async () => {
+      const { body } = await api(`/api/terminals/${newest.id}`)
+      return { status: body.data?.status, attached: body.data?.attached }
+    }
+    const rendered = (text) =>
+      evaluate(
+        `document.querySelector('.xterm-rows')?.textContent.includes(${literal(text)})`
       )
-      return pid > 0
-    }, "native PowerShell PID from fixture")
+    let phase = "PowerShell attachment"
+    let pid
+    let outputMarker
+    try {
+      await waitFor(async () => {
+        const { status, attached } = await terminalStatus()
+        return status === "RUNNING" && attached && (await rendered("PS "))
+      }, phase)
+      phase = "fresh PowerShell PID fixture"
+      await assert.rejects(lstat(pidPath), { code: "ENOENT" })
+      phase = "PowerShell input echo"
+      assert.ok(
+        await evaluate(`(() => {
+        const input = document.querySelector('[data-terminal-panel] .xterm-helper-textarea')
+        input?.focus()
+        return !!input && document.activeElement === input
+      })()`)
+      )
+      await command("Input.insertText", {
+        text: `$PID | Out-File -LiteralPath '${pidFile}' -Encoding ascii -NoClobber -ErrorAction Stop; Write-Output ('DEL_'+'${nonce}:'+$PID)`,
+      })
+      await waitFor(() => rendered(pidFile), phase)
+      await key("Enter", "Enter", 13)
+      phase = "native PowerShell PID file"
+      await waitFor(async () => {
+        const value = (await readFile(pidPath, "utf8")).match(
+          /^([1-9]\d{0,9})\r?\n$/
+        )
+        if (!value) return false
+        pid = Number(value[1])
+        return pid <= 0xffffffff
+      }, phase)
+      outputMarker = `DEL_${nonce}:${pid}`
+      phase = "native PowerShell result in the browser"
+      await waitFor(() => rendered(outputMarker), phase)
+    } catch (error) {
+      console.error("Terminal deletion fixture:", {
+        phase,
+        ...(await terminalStatus().catch(() => ({}))),
+        pidReported: outputMarker !== undefined,
+        textareaFocused: await evaluate(
+          "document.activeElement?.classList.contains('xterm-helper-textarea')"
+        ).catch(() => undefined),
+      })
+      throw error
+    }
     assert.doesNotThrow(() => process.kill(pid, 0))
     for (const [label, arrow, code] of [
       ["Resize bottom workspace", "ArrowUp", 38],
@@ -1777,7 +1821,10 @@ try {
     )
     await press("Open terminal workspace", "footer")
     await selection("Newest")
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after reattachment"
+    )
     assert.equal(
       (await api(`/api/terminals/${newest.id}`)).body.data.instanceId,
       newest.instanceId
@@ -1840,7 +1887,10 @@ try {
       `${compactGroup("Newest")}.querySelector('[role=menuitem]')`,
       "restore selected terminal"
     )
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after restoring the selected terminal"
+    )
     await openCompact("Compact")
     const compactDelete = `${compactGroup("Compact")}.querySelector('[aria-label="Delete terminal"]')`
     try {
@@ -1861,7 +1911,10 @@ try {
       throw error
     }
     await verifyDeletion(compactFixture)
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after deleting the inactive terminal"
+    )
     await openCompact("Newest")
     const compact = `document.querySelector('[role=group][aria-label="Newest"] [aria-label="Delete terminal"]')`
     assert.ok(
