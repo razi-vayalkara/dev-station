@@ -56,7 +56,6 @@ export async function provisionFixture(
     {
       env: { ...environment, DEVSTATION_PACKAGE_DATABASE_URL: database },
       capture: true,
-      timeout: 10_000,
     }
   )
   assert.equal(

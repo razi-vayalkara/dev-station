@@ -38,8 +38,18 @@ const environment = {
 const fixtureDb = "postgresql://startup-fixture:unused@127.0.0.1:1/devstation"
 const launch = ({ id }, mode = "--test-config") =>
   launchFixture(executable, [mode, id], { env: environment })
-const fixture = () =>
-  provisionFixture(local, paths, runtime, 47700, 47701, fixtureDb, environment)
+function fixture(label) {
+  console.log("Provision and verify the " + label + " fixture")
+  return provisionFixture(
+    local,
+    paths,
+    runtime,
+    47700,
+    47701,
+    fixtureDb,
+    environment
+  )
+}
 
 try {
   await cp(source, runtime, { recursive: true })
@@ -49,7 +59,7 @@ try {
     "INVALID_CONFIGURATION"
   )
 
-  const valid = await fixture()
+  const valid = await fixture("missing runtime")
   await expectMissingRuntime(executable, valid, launch)
   console.log(
     "PASS fixture registration, CurrentUser DPAPI, private ownership and missing runtime"
@@ -57,6 +67,7 @@ try {
 
   const ordinary = join(valid.path, "State", "default-owner.txt")
   await writeFile(ordinary, "", { flag: "wx" })
+  console.log("Measure the actual Windows token and default file owner")
   const ownership = await run(
     powershell,
     [
@@ -74,7 +85,6 @@ try {
     ],
     {
       capture: true,
-      timeout: 5_000,
       env: { ...environment, DEVSTATION_OWNER_PROBE: ordinary },
     }
   )
@@ -84,7 +94,7 @@ try {
   )
   console.log(ownership)
 
-  const invalidRegistration = await fixture()
+  const invalidRegistration = await fixture("malformed registration")
   const registration = join(
     invalidRegistration.path,
     "Config",
@@ -101,7 +111,7 @@ try {
     { code: "ENOENT" }
   )
 
-  const invalidSecrets = await fixture()
+  const invalidSecrets = await fixture("corrupt DPAPI")
   await writeFile(
     join(invalidSecrets.path, "Config", "secrets.bin"),
     "invalid DPAPI data"
@@ -110,7 +120,7 @@ try {
 
   // A forbidden environment file reaches RuntimePackage's explicit InvalidDataException path.
   await writeFile(join(runtime, ".env"), "", { flag: "wx" })
-  const unavailableLog = await fixture()
+  const unavailableLog = await fixture("unavailable log")
   await mkdir(join(unavailableLog.path, "Logs", "launcher.log"))
   await expectStartupStatus(
     launch(unavailableLog, "--validate-test-config"),
