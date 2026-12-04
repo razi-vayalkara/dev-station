@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query"
 import { RotateCw } from "lucide-react"
 import { useTheme } from "next-themes"
 import type { ReactNode } from "react"
+import { RuntimeShutdown } from "./runtime-shutdown"
 
 import { Button } from "@/components/ui/button"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -64,7 +65,13 @@ function PreferenceSelect<Key extends keyof Preferences>({
   )
 }
 
-export function SettingsPanel({ applicationVersion }: { applicationVersion: string }) {
+export function SettingsPanel({
+  applicationVersion,
+  launcherManaged = false,
+}: {
+  applicationVersion: string
+  launcherManaged?: boolean
+}) {
   const { theme, setTheme } = useTheme()
   const { preferences, persistenceAvailable } = usePreferences()
   const query = useQuery({
@@ -117,6 +124,7 @@ export function SettingsPanel({ applicationVersion }: { applicationVersion: stri
         </p>
       </section>
 
+      {launcherManaged && <RuntimeShutdown />}
       <section className="space-y-3 rounded-xl border bg-card p-5 text-card-foreground">
         <h2 className="text-sm font-semibold">File &amp; Folder Selection</h2>
         <div className="sm:max-w-sm">

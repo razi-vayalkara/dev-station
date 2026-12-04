@@ -59,6 +59,18 @@ export class TerminalManager extends EventEmitter {
   private readonly startingProjects = new Map<string, number>()
   private readonly removingProjects = new Set<string>()
   private shuttingDown = false
+  private workloadRevision = 0
+
+  workload() {
+    return {
+      revision: this.workloadRevision,
+      pending: Math.max(0, this.pending - [...this.sessions.values()]
+        .filter(({ metadata }) => metadata.status === "STARTING").length),
+      entries: this.list()
+        .filter(({ status }) => !["EXITED", "FAILED"].includes(status))
+        .map(({ instanceId, name, status }) => ({ instanceId, name, status })),
+    }
+  }
 
   list(): TerminalSession[] {
     return [...this.sessions.values()]
@@ -144,6 +156,7 @@ export class TerminalManager extends EventEmitter {
         429
       )
     this.pending++
+    this.workloadRevision++
     const deadline = AbortSignal.timeout(4_000)
     const signal = requestSignal
       ? AbortSignal.any([requestSignal, deadline])
@@ -282,6 +295,12 @@ export class TerminalManager extends EventEmitter {
   }
 
   attach(id: string) {
+    if (this.shuttingDown)
+      throw new TerminalManagerError(
+        "DAEMON_SHUTTING_DOWN",
+        "The daemon is shutting down.",
+        503
+      )
     const runtime = this.required(id)
     if (!["RUNNING", "DETACHED"].includes(runtime.metadata.status))
       throw new TerminalManagerError(
@@ -366,11 +385,15 @@ export class TerminalManager extends EventEmitter {
   }
   async shutdown() {
     this.beginShutdown()
-    await Promise.allSettled(
+    const outcomes = await Promise.allSettled(
       [...this.sessions.values()]
         .filter((r) => !["EXITED", "FAILED"].includes(r.metadata.status))
         .map((r) => this.terminate(r.metadata.id))
     )
+    return {
+      verified: this.pending === 0 && outcomes.every((result) =>
+        result.status === "fulfilled" && result.value.exit?.cleanupVerified),
+    }
   }
 
   private bind(runtime: Runtime) {

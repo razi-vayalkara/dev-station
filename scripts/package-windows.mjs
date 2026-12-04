@@ -27,6 +27,7 @@ import {
   entryPoints,
   fileList,
   helpers,
+  launcherRelease,
   manifestName,
   nodeRelease,
   readJson,
@@ -42,6 +43,7 @@ import {
   run,
   system32,
 } from "./windows-package-process.mjs"
+import { stageWindowsLauncher } from "./build-windows-launcher.mjs"
 
 const root = await realpath(fileURLToPath(new URL("../", import.meta.url)))
 const dist = join(root, "dist")
@@ -373,11 +375,8 @@ async function promote(stage, work) {
         (await realpath(output)) === output,
       "Invalid existing package output"
     )
-    assert.equal(
-      (await readJson(join(output, manifestName))).formatVersion,
-      1,
-      "Refusing to replace directory without a runtime manifest"
-    )
+    await verifyManifest(output, { allowLegacy: true })
+    await verifyNodeExecutable(runtimePath(output, entryPoints.node))
     await rename(output, previous)
   }
   try {
@@ -516,6 +515,8 @@ try {
       npm: await npm(["--version"], root, env, true),
       next: metadata.dependencies.next,
       typescript: ts.version,
+      dotnetSdk: launcherRelease.sdkVersion,
+      dotnetRuntime: launcherRelease.runtimeVersion,
       csc: await run(
         powershell,
         [
@@ -537,9 +538,14 @@ try {
     sourceCommit,
     "Source commit moved during build"
   )
+  await stageWindowsLauncher(root, stage, build.version, { env, signal })
   await writeJson(join(stage, "build-info.json"), build)
   await writeJson(join(stage, "third-party.json"), {
     node: { license: nodeRelease.license },
+    dotnet: {
+      license: launcherRelease.license,
+      notices: launcherRelease.notices,
+    },
     direct: {
       application: Object.keys(metadata.dependencies).filter(
         (name) => !["shadcn", "tw-animate-css"].includes(name)

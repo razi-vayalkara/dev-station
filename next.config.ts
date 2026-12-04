@@ -9,6 +9,10 @@ const distDir =
 const nextConfig: NextConfig = {
   outputFileTracingRoot: process.cwd(),
   turbopack: { root: process.cwd() },
+  // Installed binaries can be read-only. Keep regenerated route entries in memory.
+  ...(process.env.DEVSTATION_LAUNCHER_MODE === "1" && {
+    experimental: { isrFlushToDisk: false },
+  }),
   ...(distDir ? { distDir } : {}),
 }
 

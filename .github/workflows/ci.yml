@@ -55,6 +55,56 @@ jobs:
         timeout-minutes: 1
         run: node scripts/verify-native-terminal-execution.mjs --early
 
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        timeout-minutes: 3
+        with:
+          dotnet-version: "10.0.404"
+
+      - name: Restore the dependency-free PipeProbe
+        timeout-minutes: 1
+        working-directory: tests/launcher/feasibility
+        run: |
+          $sdk = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $sdk -ne '10.0.404') { throw 'PipeProbe requires SDK 10.0.404.' }
+          dotnet restore PipeProbe.csproj --configfile NuGet.Config --verbosity normal
+          exit $LASTEXITCODE
+
+      - name: Build PipeProbe without restore
+        timeout-minutes: 2
+        working-directory: tests/launcher/feasibility
+        run: |
+          dotnet build PipeProbe.csproj --no-restore --configuration Release --disable-build-servers --verbosity normal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $null = Get-Item -LiteralPath 'bin/Release/net10.0-windows/PipeProbe.dll' -ErrorAction Stop
+
+      - name: Verify launcher Job Objects
+        timeout-minutes: 1
+        run: |
+          node scripts/build-windows-supervisor.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/launcher/feasibility/jobs.mjs --built-helpers
+          exit $LASTEXITCODE
+
+      - name: Verify authenticated pipes with the compiled PipeProbe
+        timeout-minutes: 2
+        working-directory: tests/launcher/feasibility
+        run: ./Invoke-PipeProbe.ps1
+
+      - name: Verify launcher startup error categories and private fixture ownership
+        timeout-minutes: 2
+        working-directory: windows/launcher
+        run: |
+          $sdk = Get-Command dotnet.exe -CommandType Application | Select-Object -First 1
+          $env:DOTNET_ROOT_X64 = Split-Path -Parent $sdk.Source
+          $version = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne '10.0.404') { throw 'Launcher startup verification requires SDK 10.0.404.' }
+          $nuget = (Resolve-Path '../../tests/launcher/feasibility/NuGet.Config').Path
+          $output = '../../dist/launcher-startup-probe'
+          dotnet build DevStation.Launcher.csproj --configuration Release --disable-build-servers --artifacts-path $output --output "$output/winexe" -p:SelfContained=false -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false -p:RuntimeIdentifier= "-p:RestoreConfigFile=$nuget"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../../scripts/verify-windows-launcher-startup.mjs "$output/winexe"
+          exit $LASTEXITCODE
+
       - name: Install locked dependencies
         timeout-minutes: 15
         run: npm.cmd ci
@@ -155,6 +205,12 @@ jobs:
           $env:DEVSTATION_BROWSER = $edge
           $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
           npm.cmd run package:windows:verify
+
+      - name: Verify packaged launcher and Chrome authorization
+        timeout-minutes: 3
+        run: |
+          $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
+          node scripts/verify-windows-launcher.mjs
 
       - name: Remove native comparison files
         if: ${{ always() && steps.tested_helper.outputs.directory != '' }}

@@ -1,0 +1,142 @@
+﻿using System.Text;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace DevStation.Launcher;
+
+internal sealed record ProcessStamp(int Pid,
+    [property: JsonNumberHandling(JsonNumberHandling.WriteAsString | JsonNumberHandling.AllowReadingFromString)] long Created,
+    string Image)
+{
+    internal static ProcessStamp From(WindowsPeer peer) => new(peer.Pid, peer.CreationTime, peer.Image);
+    internal bool Matches(WindowsPeer peer) => peer.IsLive && peer.Pid == Pid && peer.CreationTime == Created &&
+        peer.Image.Equals(Image, StringComparison.OrdinalIgnoreCase);
+}
+
+internal sealed record InstanceRecord(Guid InstallationId, string Generation, string Phase, string Build,
+    int Session, int WebPort, int DaemonPort, string ActivationPipe, ProcessStamp Owner,
+    ProcessStamp? Daemon = null, ProcessStamp? Web = null, ProcessStamp? Browser = null);
+
+internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity identity)
+{
+    private string RecordPath => Path.Combine(config.State, "instance.json");
+
+    internal FileStream? TryLock()
+    {
+        string path = Path.Combine(config.State, "owner.lock");
+        if (File.Exists(path)) SafePaths.Verify(path);
+        try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33) { return null; }
+    }
+
+    internal InstanceRecord? Read()
+    {
+        try
+        {
+            var bytes = LauncherConfiguration.ReadPrivate(RecordPath, identity.UserSid, 16 * 1024);
+            var record = JsonSerializer.Deserialize<InstanceRecord>(bytes, ControlChannel.Json) ?? throw new InvalidDataException();
+            if (record.InstallationId != config.Installation.Id ||
+                !Guid.TryParseExact(record.Generation, "N", out _) ||
+                record.ActivationPipe != "DevStation.activate." + record.Generation ||
+                record.Owner is null || record.Session < 0 || record.WebPort is < 1 or > 65535 ||
+                record.DaemonPort is < 1 or > 65535 || record.Phase is not ("starting" or "running" or "stopping" or "uncertain"))
+                throw new InvalidDataException();
+            return record;
+        }
+        catch (FileNotFoundException) { return null; }
+    }
+
+    internal void Write(InstanceRecord record)
+    {
+        var user = new SecurityIdentifier(identity.UserSid);
+        var security = new FileSecurity();
+        security.SetOwner(user);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var principal in new[] { user, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) })
+            security.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl, AccessControlType.Allow));
+
+        string scratch = Path.Combine(config.State, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var file = new FileInfo(scratch).Create(FileMode.CreateNew, FileSystemRights.Write,
+                FileShare.None, 4096, FileOptions.None, security))
+            {
+                JsonSerializer.Serialize(file, record, ControlChannel.Json);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(scratch, RecordPath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(scratch);
+        }
+    }
+
+    internal void Clear() => File.Delete(RecordPath);
+
+    internal async Task RecoverAsync()
+    {
+        var previous = Read();
+        if (previous is null) return;
+        if (previous.Phase == "uncertain" || Live(previous.Owner))
+            throw new LauncherException("OWNERSHIP_UNCERTAIN", "A previous DevStation instance still has unresolved ownership.");
+        // Kernel job handle rundown can lag behind release of the controller's file lock.
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            if (!Live(previous.Daemon) && !Live(previous.Web) && !TcpOwnership.PortOccupied(previous.WebPort) &&
+                !TcpOwnership.PortOccupied(previous.DaemonPort))
+            {
+                Clear();
+                return;
+            }
+            await Task.Delay(100);
+        }
+        throw new LauncherException("STALE_OWNERSHIP", "A previous DevStation process or listener has not cleared.");
+    }
+
+    private static bool Live(ProcessStamp? stamp)
+    {
+        if (stamp is null) return false;
+        try
+        {
+            using var peer = new WindowsPeer(stamp.Pid);
+            return stamp.Matches(peer);
+        }
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode is 87 or 1168)
+        {
+            return false;
+        }
+    }
+
+    internal void Log(string code, int daemonPid = 0, int webPid = 0)
+    {
+        try
+        {
+            SafePaths.Verify(config.Logs, directory: true);
+            string log = Path.Combine(config.Logs, "launcher.log");
+            if (File.Exists(log))
+            {
+                SafePaths.Verify(log);
+                if (new FileInfo(log).Length >= 1024 * 1024)
+                {
+                    for (int number = 4; number >= 1; number--)
+                    {
+                        string from = number == 1 ? log : log + "." + (number - 1);
+                        if (File.Exists(from))
+                        {
+                            SafePaths.Verify(from);
+                            File.Move(from, log + "." + number, overwrite: true);
+                        }
+                    }
+                }
+            }
+            File.AppendAllText(log, $"{DateTimeOffset.UtcNow:O} {code} daemon={daemonPid} web={webPid}{Environment.NewLine}", Encoding.UTF8);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // State ownership and cleanup never depend on logging.
+        }
+    }
+}

@@ -267,11 +267,7 @@ async function nativeCase(Terminal, launch, directory, modulePath) {
         1,
       ])
       await wait(
-        () =>
-          output.matchSuffix(
-            marker,
-            new RegExp(`^${terminal.pid}(?=\\r?\\n)`)
-          ) && output.summary.prompt,
+        () => output.hasPowerShellResult(terminal.pid),
         `Independent ${marker.split("_")[0]} output or prompt missing`
       )
     }

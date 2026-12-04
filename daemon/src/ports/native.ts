@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { isIP } from "node:net"
 import { fileURLToPath } from "node:url"
+import { createChildEnvironment } from "../process/environment.ts"
 
 import type {
   AddressFamily,
@@ -83,6 +84,7 @@ function run(
     const child = spawn(executable, arguments_, {
       shell: false,
       windowsHide: true,
+      env: createChildEnvironment(process.env),
       stdio: ["ignore", "pipe", "ignore"],
     })
     const chunks: Buffer[] = []

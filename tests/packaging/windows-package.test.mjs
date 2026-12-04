@@ -8,6 +8,7 @@ import {
   createManifest,
   entryPoints,
   helpers,
+  launcherRelease,
   manifestName,
   nodeRelease,
   requiredFiles,
@@ -33,6 +34,10 @@ async function fixture(t) {
     prismaVersion: "7.10.1",
     helpers,
     migrations,
+    toolchain: {
+      dotnetSdk: launcherRelease.sdkVersion,
+      dotnetRuntime: launcherRelease.runtimeVersion,
+    },
   }
   const node = {
     ...nodeRelease,
@@ -67,7 +72,13 @@ async function fixture(t) {
     })
   }
   await writeJson(join(root, "build-info.json"), build)
-  await writeJson(join(root, "third-party.json"), { dependencies: [] })
+  await writeJson(join(root, "third-party.json"), {
+    dependencies: [],
+    dotnet: {
+      license: launcherRelease.license,
+      notices: launcherRelease.notices,
+    },
+  })
   async function save(change = () => {}) {
     await rm(join(root, manifestName), { force: true })
     const manifest = await createManifest(root, build, node, [])
@@ -153,9 +164,18 @@ test("rejects changed entry-point commands", async (t) => {
   await assert.rejects(verifyManifest(root), /Invalid runtime entry points/)
 })
 
+test("rejects a launcher with incorrect runtime provenance", async (t) => {
+  const { root, save } = await fixture(t)
+  await save((manifest) => {
+    manifest.launcher = { ...manifest.launcher, runtimeVersion: "10.0.0" }
+  })
+  await assert.rejects(verifyManifest(root), /Inconsistent launcher provenance/)
+})
+
 for (const [name, path] of [
   ["a runtime file", entryPoints.web.path],
   ["a native helper", helpers[0]],
+  ["the launcher executable", entryPoints.launcher],
   ["the generated Prisma client", "dist/generated/prisma/client.js"],
   ["a Prisma runtime dependency", "node_modules/@prisma/client/package.json"],
   ["the migration CLI", entryPoints.migrate.path],

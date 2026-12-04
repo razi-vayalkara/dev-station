@@ -18,7 +18,23 @@ export const nodeRelease = {
   license: "node/LICENSE",
 }
 
-export const entryPoints = {
+export const launcherRelease = {
+  sdkVersion: "10.0.404",
+  runtimeVersion: "10.0.15",
+  rid: "win-x64",
+  sdkArchive:
+    "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-x64.zip",
+  sdkArchiveSha512:
+    "330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee",
+  runtimePackage:
+    "https://api.nuget.org/v3-flatcontainer/microsoft.netcore.app.runtime.win-x64/10.0.15/microsoft.netcore.app.runtime.win-x64.10.0.15.nupkg",
+  runtimePackageSha512:
+    "MEGAkRGHrAXYA2t/Lo0mDxH+/O5NLqgWTcVh70iOZJTpoOCL/jKfOgDqYoDi3W9WcnviL4DhMl+5lWC8cxttSw==",
+  license: "dotnet/LICENSE.TXT",
+  notices: "dotnet/THIRD-PARTY-NOTICES.TXT",
+}
+
+const legacyEntryPoints = {
   node: "node/node.exe",
   web: {
     path: "scripts/web-server.mjs",
@@ -31,6 +47,7 @@ export const entryPoints = {
     config: "prisma7.config.ts",
   },
 }
+export const entryPoints = { ...legacyEntryPoints, launcher: "DevStation.exe" }
 
 export const helpers = [
   "JobSupervisor",
@@ -41,7 +58,7 @@ export const helpers = [
 export const manifestName = "runtime-manifest.json"
 export const embeddedPostgresPayload =
   /^node_modules\/(?:@electric-sql\/pglite(?:-tools)?\/dist\/|@prisma\/dev\/dist\/runtime-assets\/).+\.(?:wasm|data|tar\.gz)$/i
-export const requiredFiles = [
+const legacyRequiredFiles = [
   entryPoints.node,
   entryPoints.web.path,
   entryPoints.daemon.path,
@@ -70,6 +87,15 @@ export const requiredFiles = [
   "node_modules/@prisma/engines/schema-engine-windows.exe",
   "node_modules/pg/package.json",
   "node_modules/ws/package.json",
+]
+export const requiredFiles = [
+  ...legacyRequiredFiles,
+  entryPoints.launcher,
+  launcherRelease.license,
+  launcherRelease.notices,
+  "lib/launcher/runtime-control.ts",
+  "lib/launcher/web-control-http.ts",
+  "dist/lib/launcher/runtime-control.js",
 ]
 
 export function runtimePath(root, relative) {
@@ -184,9 +210,10 @@ export async function createManifest(root, build, node, dependencies) {
   for (const relative of await fileList(root))
     files.push(await describeFile(root, relative))
   return {
-    formatVersion: 1,
+    formatVersion: 2,
     build,
     node,
+    launcher: launcherRelease,
     entryPoints,
     inventory: "third-party.json",
     dependencyCount: dependencies.length,
@@ -194,7 +221,7 @@ export async function createManifest(root, build, node, dependencies) {
   }
 }
 
-export async function verifyManifest(root) {
+export async function verifyManifest(root, { allowLegacy = false } = {}) {
   const rootStat = await lstat(root)
   assert(
     rootStat.isDirectory() && !rootStat.isSymbolicLink(),
@@ -211,10 +238,14 @@ export async function verifyManifest(root) {
   )
   assert(actual.includes(manifestName), "Missing runtime manifest")
   const manifest = await readJson(join(root, manifestName))
-  assert.equal(manifest.formatVersion, 1)
+  const legacy = allowLegacy && manifest.formatVersion === 1
+  assert(
+    legacy || manifest.formatVersion === 2,
+    "Unsupported runtime manifest version"
+  )
   assert.deepEqual(
     manifest.entryPoints,
-    entryPoints,
+    legacy ? legacyEntryPoints : entryPoints,
     "Invalid runtime entry points"
   )
   assert.equal(manifest.inventory, "third-party.json")
@@ -227,7 +258,7 @@ export async function verifyManifest(root) {
     )
     expected.set(file.path, file)
   }
-  for (const file of requiredFiles)
+  for (const file of legacy ? legacyRequiredFiles : requiredFiles)
     assert(expected.has(file), `Missing required file: ${file}`)
   assert(
     actual.some(
@@ -254,6 +285,20 @@ export async function verifyManifest(root) {
   const daemon = await readJson(join(root, "dist", "package.json"))
   const inventory = await readJson(join(root, manifest.inventory))
   assert.deepEqual(build, manifest.build, "Inconsistent build metadata")
+  if (!legacy) {
+    assert.deepEqual(
+      manifest.launcher,
+      launcherRelease,
+      "Inconsistent launcher provenance"
+    )
+    assert.equal(build.toolchain?.dotnetSdk, launcherRelease.sdkVersion)
+    assert.equal(build.toolchain?.dotnetRuntime, launcherRelease.runtimeVersion)
+    assert.deepEqual(inventory.dotnet, {
+      license: launcherRelease.license,
+      notices: launcherRelease.notices,
+    })
+    await verifyX64Executable(runtimePath(root, entryPoints.launcher))
+  }
   assert.equal(
     application.version,
     build.version,

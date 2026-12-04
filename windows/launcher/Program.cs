@@ -1,0 +1,72 @@
+﻿using System.Runtime.InteropServices;
+using System.Text;
+
+namespace DevStation.Launcher;
+
+internal static class Program
+{
+    [STAThread]
+    private static async Task<int> Main(string[] arguments)
+    {
+        bool interactive = arguments.Length == 0;
+        void Notify(string message)
+        {
+            if (interactive) MessageBoxW(IntPtr.Zero, message, "DevStation", 0x10);
+        }
+
+        InstanceStore? store = null;
+        int Fail(string code, string message)
+        {
+            if (!interactive) WriteStatus(code);
+            store?.Log(code);
+            Notify(message);
+            return 1;
+        }
+
+        try
+        {
+            string image = SafePaths.Canonical(Environment.ProcessPath ?? throw new IOException());
+            string root = Path.GetDirectoryName(image) ?? throw new IOException();
+            var identity = LogonIdentity.Current();
+            bool validateFixture = arguments is ["--validate-test-config", _];
+            if (validateFixture) arguments = ["--test-config", arguments[1]];
+            var config = LauncherConfiguration.Load(root, arguments, identity);
+            if (validateFixture)
+            {
+                WriteStatus("CONFIGURATION_VALID");
+                return 0;
+            }
+            store = new InstanceStore(config, identity);
+            var package = RuntimePackage.Verify(root);
+            await new RuntimeController(config, package, identity).RunAsync(Notify);
+            return 0;
+        }
+        catch (LauncherException error)
+        {
+            return Fail(error.Code, error.Message);
+        }
+        catch (Exception)
+        {
+            return Fail("INTERNAL_STARTUP_ERROR",
+                "DevStation could not open its packaged runtime. Check the installation and try again.");
+        }
+    }
+
+    private static void WriteStatus(string code)
+    {
+        try
+        {
+            // WinExe has no console, but a caller can supply an inherited standard error pipe.
+            using var output = Console.OpenStandardError();
+            output.Write(Encoding.ASCII.GetBytes($"DEVSTATION_LAUNCHER {code}\n"));
+            output.Flush();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // A caller that supplies no output handle still receives the exit code.
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr window, string text, string caption, uint type);
+}
