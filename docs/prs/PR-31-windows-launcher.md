@@ -192,9 +192,9 @@ The full launcher smoke passed in 91.7 seconds. It exercised missing and corrupt
 
 A duplicate-launch failure during development was traced to Windows discarding an unread response at named-pipe disconnect. The controller now waits for the authenticated secondary to close its end, within the activation deadline. [Windows named-pipe disconnect semantics](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-disconnectnamedpipe)
 
-The hosted workflow retains the 45-minute Windows job and its existing tests and cleanup. The additions are a three-minute SDK setup cap, a two-minute early native/IPC check and a three-minute packaged launcher step. The early PowerShell check still runs first. These are step deadlines, and the aggregate actual hosted duration must be measured in a feature-branch run. Hosted nested-job compatibility and the complete hosted sequence remain unverified.
+The hosted workflow retains the 45-minute Windows job and its existing tests and cleanup. The original additions were a three-minute SDK setup cap, a two-minute early native/IPC check and a three-minute packaged launcher step. The early PowerShell check still runs first. The hosted feasibility and acceptance results below record the subsequent split of the early check and the successful feature-branch run.
 
-The standard-user desktop interaction check is pending. The Computer Use native pipe returned Windows error 2 after retry and kernel reset. Outstanding desktop cases include visual App Mode, closing and reopening a visible window with workloads running, browser storage persistence, focus and native folder selection. An isolated Windows account or VM with Chrome absent remains necessary for the missing-Chrome acceptance case.
+The initial Computer Use attempt hit Windows error 2 after retry and kernel reset. The later [desktop acceptance record](#desktop-acceptance-results) combines manual UI confirmation with live process and endpoint checks. An isolated Windows account or VM with Chrome absent remains necessary for an end-to-end missing-Chrome dialog check.
 
 ### Changed files
 
@@ -213,7 +213,7 @@ The native fixture substituted an empty Chrome installation location and exercis
 
 The publication review reran **320 automated tests** with zero failures or skips across 259 daemon/native, 23 persistence unit, 15 PostgreSQL integration and 23 packaging cases. Typechecks and lint passed. An initial sandboxed daemon run hit an access-denied error in the PSReadLine history file during its Ctrl+C test. The standard Windows rerun passed all 259 cases. Both disposable database roles applied all five migrations, and the direct inbox PowerShell check and all four native terminal cases passed again. The earlier relocated PR-30 and Unicode launcher results above remain the relocation evidence.
 
-The reviewed source was rebuilt locally. The resulting package contains **29,995 files** and **859,946,378 bytes** excluding the manifest. The 73,684,735-byte executable has SHA-256 `6301ffc3ae3e6ccb4a0fc97bfb23285eb5d537d994d528c0f4dccb355c3fbbc2` and the manifest has SHA-256 `b1bcc91e920a51570dc2815b010dd4117d0b12006e9982e81f1fa3fa8acc2c19`. This evidence belongs to the local review build. Record the source SHA and digests from the committed-source build used for desktop signoff.
+The reviewed source was rebuilt locally. The resulting package contains **29,995 files** and **859,946,378 bytes** excluding the manifest. The 73,684,735-byte executable has SHA-256 `6301ffc3ae3e6ccb4a0fc97bfb23285eb5d537d994d528c0f4dccb355c3fbbc2` and the manifest has SHA-256 `b1bcc91e920a51570dc2815b010dd4117d0b12006e9982e81f1fa3fa8acc2c19`. The [desktop acceptance record](#desktop-acceptance-results) contains the separate committed-source build and its digests.
 
 The first review smoke reached graceful shutdown, then timed out waiting for a daemon after forced controller exit while other verification was running. The isolated rerun passed startup and bind-race rollback, duplicate launch, real Chrome authorization, stale workload confirmation, graceful shutdown and all three forced-exit recovery cases in **85.8 seconds**. That run measured **4,469 ms** to first readiness, **5,075 ms** to subsequent readiness and a **44,089,344-byte** private working set. The configured extraction directory remained empty. The cause of the single timeout was undetermined and should be watched in hosted crash-recovery results.
 
@@ -221,7 +221,9 @@ The successful pre-launcher hosted Windows job took approximately 6 minutes 20 s
 
 ### Manual desktop acceptance
 
-Run from `E:\DEV\devstation\next` in a standalone Windows PowerShell session under a standard Windows account. Use the fresh package at `E:\DEV\devstation\next\dist\package\windows-x64\DevStation.exe`, installed Google-signed Chrome, and an isolated local PostgreSQL cluster. Set `PGBIN` and the major version below for the installed PostgreSQL tools. Select two free loopback ports. This procedure creates a new cluster, database credentials, environment key and fixture profile. Keep this shell open through cleanup.
+Run from `E:\DEV\devstation\next` under a standard Windows account. Use the fresh package at `E:\DEV\devstation\next\dist\package\windows-x64\DevStation.exe`, installed Google-signed Chrome, and an isolated local PostgreSQL cluster. Set `PGBIN` and the major version below for the installed PostgreSQL tools. Check that loopback ports 47700, 47701, and 47702 are free. This procedure creates a new cluster, database credentials, environment key and fixture profile. Keep this shell open through cleanup.
+
+The provisioning command explicitly starts inbox **Windows PowerShell 5.1**. The provisioner uses a .NET Framework filesystem security overload that is unavailable in PowerShell 7.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -249,16 +251,21 @@ try {
     & $node --experimental-transform-types node_modules/prisma/build/index.js migrate deploy --config prisma7.config.ts
     if ($LASTEXITCODE) { throw 'Disposable database migration failed.' }
 } finally { Pop-Location }
-$fixture = & .\scripts\provision-windows-launcher-test.ps1 -RuntimeRoot $runtime `
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$provisioner = (Resolve-Path 'scripts\provision-windows-launcher-test.ps1').Path
+$fixture = & $windowsPowerShell -NoProfile -NonInteractive -File $provisioner -RuntimeRoot $runtime `
     -FixtureId $fixtureId -WebPort 47700 -DaemonPort 47701 -DisposableDatabase
-$serviceFile = Join-Path $scratch 'service.cjs'
+if ($LASTEXITCODE -ne 0 -or -not $fixture) { throw 'Disposable launcher configuration provisioning failed.' }
+$workload = Join-Path $scratch 'Acceptance workload'
+New-Item -ItemType Directory -Path $workload | Out-Null
+$serviceFile = Join-Path $workload 'service.cjs'
 'require("node:http").createServer((_,res)=>res.end(String(process.pid))).listen(47702,"127.0.0.1")' |
     Set-Content -LiteralPath $serviceFile -Encoding ascii
 Start-Process -FilePath $launcher -ArgumentList '--test-config', $fixtureId
 ```
 
 1. Keep a regular Chrome window open. Verify the new DevStation app window shows the loopback workspace without the usual Chrome tabs and address bar. Confirm the regular Chrome window remains usable.
-2. Register the scratch directory as a project. Add a custom service with the absolute bundled `$node` executable, `$serviceFile` as its argument, and the scratch directory as its working directory. Start it and record the PID returned by `(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:47702).Content`. Open a PowerShell terminal and run `$PID`. Record the launcher generation from `$fixture\State\instance.json`.
+2. Register `$workload` as a project. Add a custom service with the absolute bundled `$node` executable, `$serviceFile` as its argument, and `$workload` as its working directory. Start it and record the PID returned by `curl.exe -fsS http://127.0.0.1:47702`. Open a PowerShell terminal and run `$PID`. Record the launcher generation from `$fixture\State\instance.json`.
 3. Change a Settings preference in the app window. Close that window using its close button and rerun the same `Start-Process` command. Verify the preference, service PID, terminal PID and generation are unchanged. Verify the regular Chrome window retains its own browser state.
 4. In Settings, select the native folder picker. Open the project-creation picker, select the scratch directory and verify the returned folder. Cancel the project form if the directory is already registered.
 5. Open **Shut down DevStation**. Verify the service and terminal appear in the workload preview. Cancel and confirm both are still running. Open it again and confirm. Verify the service endpoint closes, the terminal and runtime PIDs exit, and the fixture log records `GRACEFUL_CLEANUP_VERIFIED`. Verify regular Chrome remains open.
@@ -322,3 +329,33 @@ The exact early CI commands passed locally in 24.77 seconds with Administrators 
 The hosted runner had Administrators enabled and assigned the Administrators group as the owner of an ordinary file. The explicit owner and ACL check passed under that token, and the packaged missing-runtime fixture reached `INVALID_RUNTIME` before the full launcher lifecycle scenarios passed. The same run then reached the existing three-minute step deadline during teardown, 100 seconds after its last lifecycle PASS line. The old verifier did not log teardown phases. The revised verifier captures stderr only for fixtures that assert a startup category, so Chrome from a positive lifecycle case cannot keep the test's capture pipe open. It closes both test WebSockets explicitly, bounds waits on held controller and inspector children, and verifies and stops only the recorded fixture browser identities. It checks and removes fixture directories in a separate bounded process and reports each phase and its final cleanup result. The existing CI deadline, acceptance assertions, and unconditional database and native comparison cleanup remain in effect. [Hosted ownership confirmation and teardown timeout](https://github.com/razi-vayalkara/dev-station/actions/runs/47362239211/job/145142583077)
 
 The teardown revision passed the local packaged smoke and explicit cleanup checks. One hosted retry hit the unchanged packaging PowerShell deadline, and the next reached the unchanged Edge gate and failed on DevTools navigation before the launcher smoke. A third attempt hit a new ten-second fixture provisioner deadline in the early gate before any fixture PASS line. The provisioner again uses the original package verifier's 60-second PowerShell subprocess bound, with a fixed phase checkpoint before each early fixture operation and the same two-minute outer CI deadline. [Packaging timeout](https://github.com/razi-vayalkara/dev-station/actions/runs/47366649308/job/145158133374) · [Edge navigation timeout](https://github.com/razi-vayalkara/dev-station/actions/runs/47366649308/job/145162480602) · [Provisioner timeout](https://github.com/razi-vayalkara/dev-station/actions/runs/47366649308/job/145169745980)
+
+### Desktop acceptance results
+
+The December 4, 2026 desktop run used the Windows x64 package built from `984df44590244e0b6ddd816839df7a96856ef30c` at `E:\DEV\devstation\next\dist\package\windows-x64`. The host reported Windows build 26300, Chrome 158.0.8127.37, and interactive Windows session 1. The branch tip at signoff was `d71dceb11c0a5f9b4fb11710a53c5344d8469f80`. Changes between the two commits affect verification scripts and documentation only. Hosted CI on the branch tip passed all 320 tests, the existing Windows gates, and the complete packaged-launcher smoke and teardown in 71 seconds. [Hosted Windows job](https://github.com/razi-vayalkara/dev-station/actions/runs/47370744102/job/145172652832)
+
+| Desktop package evidence | SHA-256 |
+| --- | --- |
+| `DevStation.exe` | `2b4c6be909c1530b178c251d73ca9b9ec30e717ba528c264499ba3cdc58bcfe6` |
+| `runtime-manifest.json` | `65e484e37fa9232fc72bd4a3bccf9521fa249f2612b91a58be9c7cc6724b1794` |
+
+The existing fixture `b58bc0ba899d419abd155a25bbe3597e` ran with web on 47700, daemon on 47701, and disposable PostgreSQL on 53520 with all five migrations already applied. The workspace opened in Chrome App Mode, and application interaction and project creation were confirmed manually. The initial refusal on port 47702 was traced to test setup. The registered project had zero services, and the temporary directory contained no service script. A separate disposable project and custom service used the packaged `node.exe`, with the absolute `Acceptance workload\service.cjs` path as its argument and `Acceptance workload` as its working directory. The service log recorded its loopback listener, and the endpoint returned the service PID.
+
+| Process | PID | Creation FILETIME or identity evidence |
+| --- | --- | --- |
+| Launcher | 25672 | `134408755571449505`, packaged `DevStation.exe` |
+| Daemon | 1676 | `134408755592052889`, packaged `node.exe` |
+| Web | 27348 | `134408755608344412`, packaged `node.exe` |
+| Managed HTTP service | 52564 | `134408778910392616`, confirmed by the endpoint and listener ownership on 47702 |
+| PowerShell terminal | 35832 | `134408778914431285`, Windows PowerShell 5.1.26100.9818 |
+| Dedicated Chrome | 18628 before close, 56064 after reopen | App Mode used the same fixture `Browser` directory |
+| Regular Chrome | 11864 | `134404257769342738`, original identity survived the test and fixture cleanup |
+| Disposable PostgreSQL | 28980 | `134408753109332183`, original identity and listener on 53520 survived launcher shutdown |
+
+The PowerShell terminal executed `Get-Command`, `Out-File`, `Get-ChildItem`, and `Write-Output`. The probe file contained `FILE_OK`. Closing the DevStation window with its X button left the workloads running, and relaunching the same fixture reopened a visible app window. The controller, daemon, web, service and terminal retained their original PIDs. The service and terminal creation times still matched. Runtime generation `e0cd106d40b04480820e735c6e8b20fd` was unchanged. The Light theme selected before closing was confirmed after reopening. The native Windows folder picker returned the disposable test directory.
+
+The shutdown preview showed one running service, `Desktop acceptance HTTP`, and one active terminal, `PR-31 desktop PowerShell`. Canceling preserved the same generation, service endpoint and workload identities. After confirmation, the launcher logged `GRACEFUL_CLEANUP_VERIFIED` at 17:18:53.2887022 UTC and removed the instance record. All 11 tracked runtime processes exited, including both native supervisors, the service, the terminal and their associated console hosts. The terminal socket closed, and ports 47700–47702 stopped listening. Regular Chrome still held its original process identity, and `pg_isready` reported that the original PostgreSQL listener was accepting connections on 53520.
+
+A local different-user client opened the activation pipe transport and received EOF before exchanging any data. The same-user control remained connected awaiting a request through the bounded read. The loopback SMB pipe path returned access denied. A same-origin non-Chrome HTTP request to the shutdown preview returned HTTP 403. **Remote pipe rejection from a separate machine remains pending.**
+
+After the interactive checks, cleanup closed the isolated fixture Chrome processes, stopped and removed the disposable PostgreSQL cluster, and removed both the fixture configuration directory and the temporary desktop test directory. A final check found no listeners on the four test ports and confirmed that regular Chrome PID 11864 was still live.
