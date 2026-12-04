@@ -66,18 +66,6 @@ export function terminalOutputSummary(marker, statement) {
     markEnter() {
       enter = true
     },
-    hasPowerShellResult(pid) {
-      if (!marker || !pid) return false
-      const post = strip(afterEnter)
-      const offset = post.lastIndexOf(marker)
-      const result = marker + pid
-      // The next prompt can be rendered after a bare carriage return.
-      return (
-        offset >= 0 &&
-        post.startsWith(result, offset) &&
-        /^[\r\n]+PS [^>]{0,512}>/.test(post.slice(offset + result.length))
-      )
-    },
     matchSuffix(prefix, pattern) {
       if (!prefix) return undefined
       const offset = plain.lastIndexOf(prefix)

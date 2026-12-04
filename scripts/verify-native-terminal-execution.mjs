@@ -23,11 +23,27 @@ const { values } = parseArgs({
     early: { type: "boolean" },
     package: { type: "string" },
     "test-helper": { type: "string" },
+    columns: { type: "string", default: "101" },
+    rows: { type: "string", default: "11" },
+    "chunk-bytes": { type: "string" },
+    "trace-output": { type: "boolean" },
   },
 })
 assert.equal(process.platform, "win32")
 assert.equal(process.versions.node, nodeRelease.version)
 assert.ok((await stat(powershell)).isFile(), "Windows PowerShell is missing")
+function integerOption(name, min, max) {
+  const number = Number(values[name])
+  assert(
+    Number.isInteger(number) && number >= min && number <= max,
+    `Invalid --${name}`
+  )
+  return number
+}
+const columns = integerOption("columns", 10, 500)
+const rows = integerOption("rows", 4, 200)
+const chunkBytes =
+  values["chunk-bytes"] && integerOption("chunk-bytes", 1, 8192)
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const helperName = "DevStation.TerminalSupervisor.exe"
@@ -223,32 +239,48 @@ async function waitFor(check, exited, deadline, message) {
 }
 
 async function nativeCase(Terminal, launch, directory, modulePath) {
+  const { nativeTerminalScreen } =
+    await import("./verify-native-terminal-screen.mjs")
   const { commands, pidFile } = await probe(directory)
+  const screen = nativeTerminalScreen(columns, rows)
   const terminal = new Terminal({
     executable: launch.powershell,
     arguments: launch.powershellArguments,
     cwd: directory,
     env: { ...controlledEnvironment(directory), ...modulePath },
-    columns: 101,
-    rows: 11,
+    columns,
+    rows,
   })
   let output = terminalOutputSummary()
   const receipts = []
   let exited
+  let startupCode
+  let testFailure
   const closed = new Promise((resolve) =>
     terminal.once("exit", (code, verified) => {
       exited = { code, verified }
       resolve()
     })
   )
-  terminal.on("data", (bytes) => output.observe(bytes))
+  const observe = (bytes) => {
+    output.observe(bytes)
+    const size = chunkBytes || bytes.length
+    for (let i = 0; i < bytes.length; i += size)
+      screen.observe(bytes.subarray(i, i + size))
+  }
+  terminal.on("data", observe)
+  terminal.once("startupError", (error) => {
+    startupCode = /^[A-Z0-9_]{1,32}$/.test(error.code ?? "")
+      ? error.code
+      : (/Windows error (\d+)\./.exec(error.message)?.[1] ?? "unknown")
+  })
   terminal.on("inputAccepted", (bytes) => receipts.push(bytes))
   const deadline = performance.now() + 8_000
   const wait = (check, message) =>
     waitFor(check, () => exited, deadline, message)
   try {
     await wait(
-      () => terminal.pid && output.summary.prompt,
+      () => terminal.pid && screen.hasPrompt(),
       "PowerShell prompt missing"
     )
     for (const { statement, marker } of commands) {
@@ -256,6 +288,11 @@ async function nativeCase(Terminal, launch, directory, modulePath) {
       const offset = receipts.length
       assert.ok(terminal.write(Buffer.from(statement)))
       await wait(() => receipts.length > offset, "Statement receipt missing")
+      await wait(
+        () => screen.ready(),
+        "Pre-Enter terminal output was not processed"
+      )
+      screen.markEnter(marker, terminal.pid)
       output.markEnter()
       assert.ok(terminal.write(Buffer.from("\r")))
       await wait(
@@ -267,9 +304,11 @@ async function nativeCase(Terminal, launch, directory, modulePath) {
         1,
       ])
       await wait(
-        () => output.hasPowerShellResult(terminal.pid),
+        () => screen.hasResult(),
         `Independent ${marker.split("_")[0]} output or prompt missing`
       )
+      if (values["trace-output"])
+        console.log(JSON.stringify(screen.diagnostics()))
     }
     await verifyPid(pidFile, terminal.pid)
     process.kill(terminal.pid, 0)
@@ -277,26 +316,38 @@ async function nativeCase(Terminal, launch, directory, modulePath) {
       `${directory.split(/[\\/]/).at(-1)}: ordinary commands, exact PID markers, ordered receipts ${receipts.join(", ")}, live PID file verified`
     )
   } catch (error) {
-    throw new Error(
-      `${directory}: ${error.message} ${JSON.stringify(output.summary)}`,
+    testFailure = new Error(
+      `${directory}: ${error.message} ${JSON.stringify({ ...output.summary, startupCode, rendered: screen.diagnostics() })}`,
       { cause: error }
     )
+    throw testFailure
   } finally {
-    if (!exited) terminal.terminate()
-    const terminated = await Promise.race([
-      closed.then(() => true),
-      delay(5_000, false, { ref: false }),
-    ])
-    if (!terminated) {
-      terminal.force()
-      await Promise.race([closed, delay(5_000, undefined, { ref: false })])
+    terminal.off("data", observe)
+    screen.dispose()
+    try {
+      if (!exited) terminal.terminate()
+      const terminated = await Promise.race([
+        closed.then(() => true),
+        delay(5_000, false, { ref: false }),
+      ])
+      if (!terminated) {
+        terminal.force()
+        await Promise.race([closed, delay(5_000, undefined, { ref: false })])
+      }
+      if (terminal.pid) verifyExit(terminal.pid)
+      assert.ok(
+        terminated && exited?.verified,
+        "Native supervisor did not verify cleanup within the deadline"
+      )
+      console.log("Native supervisor and shell cleanup verified")
+    } catch (error) {
+      if (testFailure)
+        throw new AggregateError(
+          [testFailure, error],
+          "Native terminal verification and cleanup failed"
+        )
+      throw error
     }
-    if (terminal.pid) verifyExit(terminal.pid)
-    assert.ok(
-      terminated && exited?.verified,
-      "Native supervisor did not verify cleanup within the deadline"
-    )
-    console.log("Native supervisor and shell cleanup verified")
   }
 }
 

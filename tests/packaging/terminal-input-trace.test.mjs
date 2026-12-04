@@ -1,46 +1,77 @@
 import assert from "node:assert/strict"
+import { setTimeout as delay } from "node:timers/promises"
 import { test } from "node:test"
+import { nativeTerminalScreen } from "../../scripts/verify-native-terminal-screen.mjs"
 import { terminalOutputSummary } from "../../scripts/verify-terminal-input-trace.mjs"
 
 const marker = "SECOND_0123456789ab:"
 const pid = 24680
+const result = marker + pid
 const prompt = "PS C:\\fixture\\installé 日本語>"
+const echo = "Write-Output ('SECOND_'+'0123456789ab:'+$PID)"
 
-test("PowerShell result survives a ConPTY redraw before the next prompt", () => {
-  const output = terminalOutputSummary(marker)
-  output.observe(Buffer.from(prompt))
-  output.markEnter()
+function fixture(t, columns = 101) {
+  const screen = nativeTerminalScreen(columns, 11)
+  t.after(() => screen.dispose())
+  async function write(text, size = Infinity) {
+    const bytes = Buffer.from(text)
+    for (let i = 0; i < bytes.length; i += size)
+      screen.observe(bytes.subarray(i, i + size))
+    while (!screen.ready()) await delay(1)
+  }
+  return { screen, write }
+}
 
-  // Reproduce the carriage return without LF and split the CSI and UTF-8 bytes.
-  const capture = Buffer.from(`\r\n${marker}${pid}\r\x1b[32m${prompt}`)
-  for (const byte of capture.subarray(0, -1))
-    output.observe(Buffer.from([byte]))
-  assert.equal(output.hasPowerShellResult(pid), false)
-  output.observe(capture.subarray(-1))
-
-  assert.equal(output.summary.result, true)
-  assert.equal(output.summary.promptAfterEnter, true)
-  assert.equal(output.matchSuffix(marker, /^24680(?=\r?\n)/), undefined)
-  assert.equal(output.hasPowerShellResult(pid), true)
+test("exact PowerShell result survives cursor positioning and a redrawn prompt", async (t) => {
+  const { screen, write } = fixture(t)
+  await write(prompt)
+  assert(screen.hasPrompt())
+  screen.markEnter(marker, pid)
+  // Paint a wrong last digit, correct it in place, and move to the next
+  // row with CUP. There is no literal newline between result and prompt.
+  const redraw = `\x1b[2;1H${marker}24689\x1b[1D0\x1b[3;1H\x1b[32m`
+  await write(redraw + prompt.slice(0, -1), 1)
+  assert.equal(screen.hasResult(), false)
+  await write(">")
+  assert.equal(screen.hasResult(), true)
+  const old = terminalOutputSummary(marker)
+  old.markEnter()
+  old.observe(Buffer.from(redraw + prompt))
+  assert.equal(old.matchSuffix(marker, /^24680(?=\r?\n)/), undefined)
+  const evidence = JSON.stringify(screen.diagnostics())
+  assert(evidence.includes("RESULT"))
+  assert(evidence.includes("[3;1H"))
+  assert(!evidence.includes("fixture"))
 })
 
-test("PowerShell verification requires the exact post-Enter PID and a following prompt", () => {
-  const echo = "Write-Output ('SECOND_'+'0123456789ab:'+$PID)"
-  const cases = [
-    [`${marker}${pid}\r\n${prompt}`, "", false],
-    [prompt, `${echo}\r\n${prompt}`, false],
-    ["", `FIRST_0123456789ab:${pid}\r${prompt}`, false],
-    ["", `${marker}${pid}9\r${prompt}`, false],
-    ["", `${marker}13579\r\n${prompt}`, false],
-    ["", `${prompt}\r\n${marker}${pid}\r\n`, false],
-    ["", `${marker}${pid}\r\n${prompt}`, true],
-  ]
+test("soft wraps and split UTF-8 or ANSI bytes preserve both logical lines", async (t) => {
+  const { screen, write } = fixture(t, 18)
+  screen.markEnter(marker, pid)
+  await write(`\x1b[31m${result}\r\n\x1b[0m${prompt}`, 1)
+  assert(screen.hasResult())
+})
 
-  for (const [beforeEnter, afterEnter, expected] of cases) {
-    const output = terminalOutputSummary(marker, echo)
-    output.observe(Buffer.from(beforeEnter))
-    output.markEnter()
-    output.observe(Buffer.from(afterEnter))
-    assert.equal(output.hasPowerShellResult(pid), expected)
+test("a stale result cannot be used for a new command", async (t) => {
+  const { screen, write } = fixture(t)
+  await write(`\r\n${result}\r\n${prompt}\x1b[1;1H`)
+  assert.throws(() => screen.markEnter(marker, pid), /not fresh at Enter/)
+})
+
+test("echo, wrong result, unrelated intervening output and incomplete prompt fail", async (t) => {
+  for (const text of [
+    `${echo}\r\n${prompt}`,
+    `FIRST_0123456789ab:${pid}\r\n${prompt}`,
+    `${result}9\r\n${prompt}`,
+    `${marker}13579\r\n${prompt}`,
+    `prefix${result}\r\n${prompt}`,
+    `${result}\r\nunrelated\r\n${prompt}`,
+    `${prompt}\r\n${result}\r\n`,
+    `${result}\r\n${prompt.slice(0, -1)}`,
+    `${result}\r${prompt}`,
+  ]) {
+    const { screen, write } = fixture(t)
+    screen.markEnter(marker, pid)
+    await write(text)
+    assert.equal(screen.hasResult(), false)
   }
 })
