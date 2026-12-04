@@ -143,6 +143,7 @@ if (!values["integrity-only"]) {
       "verify-logs-browser.mjs",
       "verify-logs-tcp.mjs",
       "verify-http-reception.mjs",
+      "verify-terminal-input-trace.mjs",
     ]) {
       await copyFile(
         fileURLToPath(new URL(`./${name}`, import.meta.url)),

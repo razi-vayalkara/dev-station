@@ -2,7 +2,7 @@ import "dotenv/config"
 
 import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import {
   lstat,
   mkdir,
@@ -64,6 +64,16 @@ const nativeDesktop =
   nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
+const terminalTrace =
+  packaged &&
+  terminalDelete &&
+  !process.argv.includes("--no-terminal-input-trace")
+const traceImport = terminalTrace
+  ? [
+      "--import",
+      new URL("./verify-terminal-input-trace.mjs", import.meta.url).href,
+    ]
+  : []
 const projectParent = discoveryOnly ? join(fixture, "registered") : fixture
 const projectRoot = join(projectParent, "Log Project Unicode")
 let daemon
@@ -113,20 +123,52 @@ async function freePort() {
   return port
 }
 
-function start(executable, arguments_, environment, stdio = "ignore") {
+function start(
+  executable,
+  arguments_,
+  environment,
+  stdio = "ignore",
+  traceRole
+) {
   const child = spawn(executable, arguments_, {
-    env: environment,
+    env: traceRole
+      ? { ...environment, DEVSTATION_TERMINAL_TRACE_ROLE: traceRole }
+      : environment,
     windowsHide: true,
-    stdio,
+    stdio: traceRole ? [stdio, stdio, stdio, "ipc"] : stdio,
   })
   child.on("error", () => {})
   return child
+}
+
+function requestTrace(child, type, data) {
+  if (!child?.connected) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      clearTimeout(timer)
+      child.off("message", reply)
+      resolve(value)
+    }
+    const reply = (message) => {
+      if (message?.terminalTraceReply === type) finish(message.value)
+    }
+    const timer = setTimeout(finish, 1_000)
+    child.on("message", reply)
+    try {
+      child.send({ terminalTraceRequest: type, data }, (error) => {
+        if (error) finish()
+      })
+    } catch {
+      finish()
+    }
+  })
 }
 
 function startNext(environment) {
   return start(
     process.execPath,
     [
+      ...traceImport,
       "--experimental-transform-types",
       packaged ? resolve("scripts/web-server.mjs") : "scripts/web-server.mjs",
       nextMode,
@@ -136,7 +178,8 @@ function startNext(environment) {
       app.port,
     ],
     environment,
-    nextMode === "dev" || packaged ? "inherit" : "ignore"
+    nextMode === "dev" || packaged ? "inherit" : "ignore",
+    terminalTrace ? "web" : undefined
   )
 }
 
@@ -658,6 +701,7 @@ try {
     start(
       process.execPath,
       [
+        ...traceImport,
         packaged
           ? resolve("dist/daemon/src/index.js")
           : "dist/daemon/src/index.js",
@@ -674,7 +718,8 @@ try {
             }
           : {}),
       },
-      packaged ? "inherit" : "ignore"
+      packaged ? "inherit" : "ignore",
+      terminalTrace ? "daemon" : undefined
     )
   daemon = startFixtureDaemon()
   next = startNext(environment)
@@ -1610,7 +1655,7 @@ try {
       assert.equal(response.status, 201)
       return body.data
     }
-    const next = await createNamed("Next")
+    const nextSession = await createNamed("Next")
     const neighbor = await createNamed("Neighbor")
     const active = await createNamed("Active")
     const newest = await createNamed("Newest")
@@ -1715,6 +1760,40 @@ try {
     const pidPath = join(projectRoot, pidFile)
     const quotedPidPath = pidPath.replaceAll("'", "''")
     const statement = `$PID | Out-File -LiteralPath '${quotedPidPath}' -Encoding ascii -NoClobber -ErrorAction Stop; Write-Output ('DEL_'+'${nonce}:'+$PID)`
+    const expectedInput = Buffer.from(statement)
+    const resultPrefix = `DEL_${nonce}:`
+    let browserWire
+    if (terminalTrace) {
+      const { terminalOutputSummary } =
+        await import("./verify-terminal-input-trace.mjs")
+      browserWire = terminalOutputSummary(resultPrefix)
+      const target = {
+        id: newest.id,
+        instanceId: newest.instanceId,
+        bytes: expectedInput.length,
+        sha256: createHash("sha256").update(expectedInput).digest("hex"),
+        marker: resultPrefix,
+      }
+      await Promise.all([
+        requestTrace(next, "arm", target),
+        requestTrace(daemon, "arm", target),
+      ])
+    }
+    const reportTrace = async () => {
+      if (!terminalTrace) return
+      const [web, daemonTrace] = await Promise.all([
+        requestTrace(next, "snapshot"),
+        requestTrace(daemon, "snapshot"),
+      ])
+      console.log(
+        "Terminal input trace:",
+        JSON.stringify({
+          web: web ?? "trace unavailable",
+          daemon: daemonTrace ?? "trace unavailable",
+          browserWire: browserWire.summary,
+        })
+      )
+    }
     const terminalStatus = async () => {
       const { body } = await api(`/api/terminals/${newest.id}`)
       return { status: body.data?.status, attached: body.data?.attached }
@@ -1729,7 +1808,6 @@ try {
     let pidFileState = "not read"
     const terminalEndpoint = `ws://${app.host}/api/terminals/connect`
     const pendingSockets = new Set()
-    const expectedInput = Buffer.from(statement)
     let attachment
     let connectionFailure
     let inputPhase = "idle"
@@ -1762,7 +1840,15 @@ try {
         method === "Network.webSocketFrameSent" &&
         requestId === attachment?.requestId &&
         inputPhase !== "idle"
-      if ((!awaitingAttachment && !observingInput) || response?.opcode !== 1)
+      const observingOutput =
+        browserWire &&
+        method === "Network.webSocketFrameReceived" &&
+        requestId === attachment?.requestId &&
+        inputPhase !== "idle"
+      if (
+        (!awaitingAttachment && !observingInput && !observingOutput) ||
+        response?.opcode !== 1
+      )
         return
       let frame
       try {
@@ -1771,6 +1857,15 @@ try {
         return
       }
       if (frame?.v !== 1) return
+      if (
+        observingOutput &&
+        frame.type === "output" &&
+        frame.attachmentId === attachment.id &&
+        typeof frame.data === "string"
+      ) {
+        browserWire.observe(Buffer.from(frame.data, "base64"))
+        return
+      }
       if (awaitingAttachment && frame.type === "attached") {
         pendingSockets.delete(requestId)
         if (
@@ -1821,7 +1916,7 @@ try {
     try {
       await focusDelete("Next")
       await key(" ", "Space", 32)
-      await verifyDeletion(next)
+      await verifyDeletion(nextSession)
       await selection("Newest")
       phase = "PowerShell attachment and prompt"
       await waitForProbe(async () => {
@@ -1875,6 +1970,8 @@ try {
       phase = "native PowerShell result in the browser"
       await waitForProbe(() => rendered(outputMarker))
       assert.ok(enterSent, "Unexpected terminal input after Enter")
+      if (process.argv.includes("--terminal-input-diagnostics"))
+        await reportTrace()
     } catch (error) {
       console.error("Terminal deletion fixture:", {
         phase,
@@ -1885,12 +1982,13 @@ try {
         commandSent: inputBytes === expectedInput.length,
         enterSent,
         pidFileState,
-        outputMarkerSeen: await rendered(`DEL_${nonce}:`).catch(() => false),
+        outputMarkerSeen: await rendered(resultPrefix).catch(() => false),
         pidReported: outputMarker !== undefined,
         textareaFocused: await evaluate(
           "document.activeElement?.classList.contains('xterm-helper-textarea')"
         ).catch(() => undefined),
       })
+      await reportTrace().catch(() => undefined)
       throw error
     } finally {
       socket.off("message", observeInput)
