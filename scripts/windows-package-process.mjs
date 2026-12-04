@@ -1,15 +1,12 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { dirname, join } from "node:path"
+import { powershell } from "../daemon/src/terminals/powershell.ts"
+
+export { powershell }
 
 export const windows = process.env.SystemRoot ?? "C:\\Windows"
 export const system32 = join(windows, "System32")
-export const powershell = join(
-  system32,
-  "WindowsPowerShell",
-  "v1.0",
-  "powershell.exe"
-)
 
 export function controlledEnvironment(temp) {
   const allowed =

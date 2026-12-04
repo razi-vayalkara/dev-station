@@ -51,6 +51,10 @@ jobs:
           node --version
           npm.cmd --version
 
+      - name: Verify Windows PowerShell inbox startup
+        timeout-minutes: 1
+        run: node scripts/verify-native-terminal-execution.mjs --early
+
       - name: Install locked dependencies
         timeout-minutes: 15
         run: npm.cmd ci
@@ -126,9 +130,8 @@ jobs:
         timeout-minutes: 20
         run: npm.cmd run package:windows
 
-      - name: Compare tested and packaged native terminal execution
-        id: native_comparison
-        timeout-minutes: 7
+      - name: Verify tested and packaged native terminal execution
+        timeout-minutes: 2
         env:
           DEVSTATION_NATIVE_PROBE_ROOT: ${{ steps.tested_helper.outputs.directory }}
           TESTED_HELPER_SHA256: ${{ steps.tested_helper.outputs.sha256 }}
@@ -140,16 +143,8 @@ jobs:
           if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ne $env:TESTED_HELPER_SHA256) {
             throw 'The tested terminal supervisor changed after preservation.'
           }
-          & .\dist\package\windows-x64\node\node.exe scripts/verify-native-terminal-execution.mjs --test-helper $helper --module-resolution
-          switch ($LASTEXITCODE) {
-            0 { 'result=passed' >> $env:GITHUB_OUTPUT; exit 0 }
-            10 {
-              'result=case-failures' >> $env:GITHUB_OUTPUT
-              Write-Host 'Native execution cases failed with verified cleanup. Continuing to full relocated acceptance before reporting failure.'
-              exit 0
-            }
-            default { throw "Native comparison infrastructure or cleanup failed (exit $LASTEXITCODE)." }
-          }
+          & .\dist\package\windows-x64\node\node.exe scripts/verify-native-terminal-execution.mjs --test-helper $helper
+          exit $LASTEXITCODE
 
       - name: Verify relocated production package, TCP streaming, and headless Edge
         timeout-minutes: 12
@@ -160,10 +155,6 @@ jobs:
           $env:DEVSTATION_BROWSER = $edge
           $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
           npm.cmd run package:windows:verify
-
-      - name: Report native comparison failures
-        if: ${{ !cancelled() && steps.native_comparison.outputs.result == 'case-failures' }}
-        run: throw 'One or more native execution cases failed. See the native comparison step for execution and cleanup evidence.'
 
       - name: Remove native comparison files
         if: ${{ always() && steps.tested_helper.outputs.directory != '' }}
