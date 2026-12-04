@@ -2,13 +2,13 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises"
-import { createRequire } from "node:module"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
-import { join, sep } from "node:path"
+import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
 import pg from "pg"
+import { verifyPackagedDependencies } from "./verify-package-paths.mjs"
 
 const db = new pg.Client({
   connectionString: process.env.DATABASE_URL,
@@ -93,22 +93,14 @@ async function stop(child, graceful = false) {
 
 async function verifyApplication() {
   const root = process.cwd()
-  const moduleRoot =
-    (await realpath(join(root, "node_modules"))).toLowerCase() + sep
-  const require = createRequire(join(root, "package.json"))
-  for (const dependency of [
+  await verifyPackagedDependencies(root, [
     "next",
     "@hono/node-server",
     "@prisma/client/runtime/client",
     "@prisma/adapter-pg",
     "pg",
     "ws",
-  ]) {
-    assert(
-      require.resolve(dependency).toLowerCase().startsWith(moduleRoot),
-      `${dependency} resolved outside the relocated package`
-    )
-  }
+  ])
   const build = JSON.parse(
     await readFile(join(root, "build-info.json"), "utf8")
   )

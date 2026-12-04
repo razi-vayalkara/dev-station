@@ -139,6 +139,7 @@ if (!values["integrity-only"]) {
     await mkdir(fixtures)
     for (const name of [
       "verify-packaged-app.mjs",
+      "verify-package-paths.mjs",
       "verify-logs-browser.mjs",
       "verify-logs-tcp.mjs",
       "verify-http-reception.mjs",
