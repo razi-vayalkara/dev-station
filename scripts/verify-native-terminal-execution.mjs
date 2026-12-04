@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import {
   powershell,
-  powershellInitialization,
+  powershellInboxImports,
 } from "../daemon/src/terminals/powershell.ts"
 import { terminalOutputSummary } from "./verify-terminal-input-trace.mjs"
 import { controlledEnvironment } from "./windows-package-process.mjs"
@@ -82,12 +82,9 @@ function verifyExit(pid) {
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" })
 }
 
-async function earlyCase(
-  fixture,
-  label,
-  timeout,
-  { cache, holdForCache, management } = {}
-) {
+async function early(fixture) {
+  const timeout = 12_000
+  const label = "production inbox startup"
   const directory = join(fixture, label)
   const { commands, operations, pidFile } = await probe(directory)
   const checkpoints = []
@@ -96,15 +93,10 @@ async function earlyCase(
       "script entry",
       "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'",
     ],
-    ["trusted Utility import", powershellInitialization],
-    ...(management
-      ? [
-          [
-            "trusted Management import",
-            String.raw`Microsoft.PowerShell.Core\Import-Module -Name ($PSHOME + '\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1') -Global -ErrorAction Stop`,
-          ],
-        ]
-      : []),
+    ...powershellInboxImports.map(([name, command]) => [
+      `trusted ${name} import`,
+      command,
+    ]),
     ...operations,
     ["successful completion", ""],
   ]
@@ -116,8 +108,7 @@ async function earlyCase(
         `[Console]::WriteLine(${psQuote(message)}); [Console]::Out.Flush()`
       return [emit(before), command, emit(after)].filter(Boolean)
     })
-    // Windows PowerShell writes the analysis cache on a background thread.
-    .concat(holdForCache ? ["Start-Sleep -Seconds 15", "exit 0"] : ["exit 0"])
+    .concat("exit 0")
     .join("; ")
   const started = performance.now()
   const child = spawn(
@@ -131,10 +122,7 @@ async function earlyCase(
     ],
     {
       cwd: directory,
-      env: {
-        ...controlledEnvironment(directory),
-        ...(cache ? { PSModuleAnalysisCachePath: cache } : {}),
-      },
+      env: controlledEnvironment(directory),
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     }
@@ -218,48 +206,12 @@ async function earlyCase(
     )
     await verifyPid(pidFile, child.pid)
     console.log(`${label}: exact command output and fresh PID file verified`)
-    return { passed: true, last }
   } catch (error) {
-    console.log(`${label}: ${error.message}`)
-    return { passed: false, last }
+    throw new Error(
+      `Production PowerShell startup failed at ${last}: ${error.message}`,
+      { cause: error }
+    )
   }
-}
-
-async function early(fixture) {
-  const current = await earlyCase(fixture, "production Utility startup", 60_000)
-  const cacheDirectory = join(fixture, "private cache")
-  await mkdir(cacheDirectory)
-  const cache = join(cacheDirectory, "ModuleAnalysisCache")
-  const cold = await earlyCase(fixture, "private cache cold", 60_000, {
-    cache,
-    holdForCache: true,
-  })
-  const populated =
-    (
-      await stat(cache).catch((error) => {
-        if (error.code !== "ENOENT") throw error
-      })
-    )?.size > 0
-  console.log(`Private cache populated before second launch: ${populated}`)
-  const subsequent = await earlyCase(
-    fixture,
-    populated ? "private cache warm" : "private cache subsequent",
-    25_000,
-    { cache }
-  )
-  if (
-    !current.passed &&
-    !(cold.passed && subsequent.passed) &&
-    current.last === "CHECKPOINT before Get-ChildItem"
-  ) {
-    await earlyCase(fixture, "Utility and Management startup", 45_000, {
-      management: true,
-    })
-  }
-  assert.ok(
-    current.passed,
-    `Production PowerShell startup failed at ${current.last}`
-  )
 }
 
 async function waitFor(check, exited, deadline, message) {
