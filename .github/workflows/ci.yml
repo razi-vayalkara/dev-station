@@ -52,7 +52,8 @@ jobs:
           npm.cmd --version
 
       - name: Verify Windows PowerShell inbox startup
-        timeout-minutes: 1
+        # Reserve time for the bounded cold-start and private-cache comparisons.
+        timeout-minutes: 4
         run: node scripts/verify-native-terminal-execution.mjs --early
 
       - name: Install locked dependencies
