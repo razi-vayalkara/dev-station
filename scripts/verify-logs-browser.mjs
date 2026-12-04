@@ -8,6 +8,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   rmdir,
@@ -57,6 +58,8 @@ if (packaged) {
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalDelete = process.argv.includes("--terminal-delete")
+const terminalExecution = process.argv.includes("--terminal-execution-probes")
+if (terminalExecution) assert.ok(packaged && !terminalDelete)
 const terminalFinal = process.argv.includes("--terminal-final")
 const discoveryOnly = process.argv.includes("--discovery")
 const nativePickerOnly = process.argv.includes("--native-picker")
@@ -64,10 +67,7 @@ const nativeDesktop =
   nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
-const terminalTrace =
-  packaged &&
-  terminalDelete &&
-  !process.argv.includes("--no-terminal-input-trace")
+const terminalTrace = packaged && (terminalDelete || terminalExecution)
 const traceImport = terminalTrace
   ? [
       "--import",
@@ -226,12 +226,16 @@ function command(method, params = {}, timeoutMs = 30_000) {
   })
 }
 
-async function evaluate(expression) {
-  const result = await command("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  })
+async function evaluate(expression, timeoutMs) {
+  const result = await command(
+    "Runtime.evaluate",
+    {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    },
+    timeoutMs
+  )
   assert.ok(
     !result.exceptionDetails,
     `Browser evaluation failed: ${expression}`
@@ -432,7 +436,7 @@ async function openBrowser(profile) {
   }
   for (const domain of ["Page", "Runtime", "Network"])
     await command(`${domain}.enable`, {}, 60_000)
-  if (terminalFinal || terminalsOnly || terminalDelete)
+  if (terminalFinal || terminalsOnly || terminalDelete || terminalExecution)
     await command("Page.bringToFront")
   await command("Browser.grantPermissions", {
     origin: app.origin,
@@ -695,7 +699,7 @@ try {
     ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
   }
   const terminalHome = join(fixture, "terminal-profile")
-  if (terminalsOnly || terminalDelete)
+  if (terminalsOnly || terminalDelete || terminalExecution)
     await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   const startFixtureDaemon = () =>
     start(
@@ -710,7 +714,7 @@ try {
         ...environment,
         ...(nativePickerOnly ? desktopAccount : {}),
         NODE_ENV: "test",
-        ...(terminalsOnly || terminalDelete
+        ...(terminalsOnly || terminalDelete || terminalExecution
           ? {
               USERPROFILE: terminalHome,
               APPDATA: join(terminalHome, "AppData", "Roaming"),
@@ -734,6 +738,7 @@ try {
     !tcpOnly &&
     !terminalsOnly &&
     !terminalDelete &&
+    !terminalExecution &&
     !terminalFinal &&
     !discoveryOnly
   )
@@ -929,7 +934,53 @@ try {
     )
   }
 
-  if (discoveryOnly) {
+  if (terminalExecution) {
+    const {
+      executionProbes,
+      verifyBrowserExecutionProbes,
+      verifyNativeProbeControls,
+    } = await import("./verify-terminal-execution.mjs")
+    const root = await realpath(projectRoot)
+    const probes = await executionProbes(root)
+    const rawDeadline = process.argv.find((arg) =>
+      arg.startsWith("--probe-deadline=")
+    )
+    const deadline = rawDeadline
+      ? Number(rawDeadline.split("=")[1]) - 40_000
+      : Date.now() + 150_000
+    assert.ok(Number.isSafeInteger(deadline))
+    await openBrowser(join(fixture, "edge-profile"))
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      mobile: false,
+      deviceScaleFactor: 1,
+    })
+    await verifyBrowserExecutionProbes({
+      probes,
+      socket,
+      app,
+      projectId,
+      serviceId,
+      api,
+      command,
+      evaluate,
+      navigate,
+      see,
+      deadline:
+        deadline -
+        Math.min(45_000, Math.max(0, Math.floor((deadline - Date.now()) / 3))),
+      trace: (role, type, data) =>
+        requestTrace(role === "web" ? next : daemon, type, data),
+    })
+    await verifyNativeProbeControls(
+      probes,
+      root,
+      terminalHome,
+      projectId,
+      deadline
+    )
+  } else if (discoveryOnly) {
     const longName = "check-" + "a".repeat(220)
     const manifest = join(projectRoot, "package.json")
     await writeFile(
@@ -1763,16 +1814,23 @@ try {
     const expectedInput = Buffer.from(statement)
     const resultPrefix = `DEL_${nonce}:`
     let browserWire
+    let nativeReceipts
     if (terminalTrace) {
-      const { terminalOutputSummary } =
+      const { hasTerminalInputReceipts, terminalOutputSummary } =
         await import("./verify-terminal-input-trace.mjs")
-      browserWire = terminalOutputSummary(resultPrefix)
+      browserWire = terminalOutputSummary(resultPrefix, statement)
+      nativeReceipts = async () =>
+        hasTerminalInputReceipts(
+          await requestTrace(daemon, "snapshot"),
+          expectedInput.length
+        )
       const target = {
         id: newest.id,
         instanceId: newest.instanceId,
         bytes: expectedInput.length,
         sha256: createHash("sha256").update(expectedInput).digest("hex"),
         marker: resultPrefix,
+        statement,
       }
       await Promise.all([
         requestTrace(next, "arm", target),
@@ -1906,6 +1964,7 @@ try {
           return
         }
         enterSent = true
+        browserWire?.markEnter()
       }
     }
     const waitForProbe = async (check) => {
@@ -1970,6 +2029,10 @@ try {
       phase = "native PowerShell result in the browser"
       await waitForProbe(() => rendered(outputMarker))
       assert.ok(enterSent, "Unexpected terminal input after Enter")
+      if (nativeReceipts) {
+        phase = "native PowerShell statement and Enter write receipts"
+        await waitForProbe(nativeReceipts)
+      }
       if (process.argv.includes("--terminal-input-diagnostics"))
         await reportTrace()
     } catch (error) {

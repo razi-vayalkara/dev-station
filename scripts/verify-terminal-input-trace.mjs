@@ -1,7 +1,39 @@
 import { createHash } from "node:crypto"
 import { StringDecoder } from "node:string_decoder"
 
-export function terminalOutputSummary(marker) {
+export function hasTerminalInputReceipts(snapshot, statementBytes) {
+  if (!snapshot || snapshot.truncated) return false
+  const generation = snapshot.records.findLast(
+    ({ stage }) => stage === "attachment"
+  )?.generation
+  if (!generation) return false
+  const records = snapshot.records.filter(
+    (record) => record.generation === generation && !record.focus
+  )
+  const inputs = records.filter(({ stage }) => stage === "managerAdmitted")
+  const receipts = records.filter(({ stage }) => stage === "conptyWriteReceipt")
+  const enter = inputs.at(-1)
+  const statement = inputs.slice(0, -1)
+  return Boolean(
+    enter?.enter === true &&
+    enter.bytes === 1 &&
+    enter.statementMatched &&
+    statement.at(-1)?.statementMatched &&
+    statement.every((input) => !input.enter) &&
+    statement.reduce((bytes, input) => bytes + input.bytes, 0) ===
+      statementBytes &&
+    inputs.length === receipts.length &&
+    inputs.every(
+      (input, i) =>
+        receipts[i].matchesAdmittedLength &&
+        receipts[i].index === input.index &&
+        receipts[i].bytes === input.bytes &&
+        receipts[i].enter === input.enter
+    )
+  )
+}
+
+export function terminalOutputSummary(marker, statement) {
   const decoder = new StringDecoder("utf8")
   const summary = {
     bytes: 0,
@@ -10,26 +42,78 @@ export function terminalOutputSummary(marker) {
     continuation: false,
     parserError: false,
     fileError: false,
+    prompt: false,
+    afterEnterBytes: 0,
+    afterEnterNewline: false,
+    promptAfterEnter: false,
+    focusModeRequested: false,
+    bellAfterEnter: false,
   }
-  let tail = ""
+  if (statement)
+    Object.assign(summary, { echoPrefix: false, completeEcho: false })
+  let tail = "",
+    plain = "",
+    afterEnter = "",
+    enter = false
+  const strip = (text) =>
+    text.replace(
+      /\x1b(?:\][^\x07]*?(?:\x07|\x1b\\)|[PX^_][\s\S]*?\x1b\\|\[[0-?]*[ -/]*[@-~]|[()][\x20-\x7e])/g,
+      ""
+    )
+  const prompt = /(?:^|[\r\n])PS [^>]{0,512}>/
   return {
     summary,
+    markEnter() {
+      enter = true
+    },
+    matchSuffix(prefix, pattern) {
+      if (!prefix) return undefined
+      const offset = plain.lastIndexOf(prefix)
+      return offset < 0
+        ? undefined
+        : plain
+            .slice(offset + prefix.length)
+            .match(pattern)
+            ?.slice(1)
+    },
     observe(bytes) {
       summary.bytes += bytes.length
       summary.chunks++
-      const text = tail + decoder.write(bytes)
-      const plain = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-      summary.result ||= plain.includes(marker)
+      const text = decoder.write(bytes)
+      tail = (tail + text).slice(-8192)
+      summary.focusModeRequested ||= /\x1b\[\?(?:\d+;)*1004(?:;\d+)*h/.test(
+        tail
+      )
+      plain = strip(tail)
+      const unwrapped = plain.replace(/[\r\n]/g, "")
+      summary.result ||= Boolean(
+        marker &&
+        (/^\d+$/.test(marker)
+          ? plain.split(/[\r\n]+/).some((line) => line.trim() === marker)
+          : unwrapped.includes(marker))
+      )
+      summary.prompt ||= prompt.test(plain)
+      if (statement) {
+        summary.echoPrefix ||= unwrapped.includes(statement.slice(0, 16))
+        summary.completeEcho ||= unwrapped.includes(statement)
+      }
+      if (enter) {
+        summary.afterEnterBytes += bytes.length
+        afterEnter = (afterEnter + text).slice(-8192)
+        const post = strip(afterEnter)
+        summary.afterEnterNewline ||= /[\r\n]/.test(post)
+        summary.bellAfterEnter ||= post.includes("\x07")
+        summary.promptAfterEnter ||= prompt.test(post)
+      }
       summary.continuation ||= /(?:^|[\r\n])>>\s/.test(plain)
       summary.parserError ||=
-        /ParserError|IncompleteParseException|MissingEndParenthesis|TerminatorExpectedAtEndOfString/.test(
+        /ParserError|IncompleteParseException|MissingEndParenthesis|TerminatorExpectedAtEndOfString|CommandNotFoundException|FullyQualifiedErrorId/.test(
           plain
         )
       summary.fileError ||=
         /\[Out-File\]|FileOpenFailure|DirectoryNotFoundException|UnauthorizedAccessException/.test(
           plain
         )
-      tail = text.slice(-1024)
     },
   }
 }
@@ -70,7 +154,13 @@ async function installTrace(role) {
   process.on("message", (message) => {
     attempt(() => {
       const type = message?.terminalTraceRequest
-      if (type === "arm" && !target) target = message.data
+      if (type === "arm") {
+        target = message.data
+        attachment = undefined
+        records.length = 0
+        streams.clear()
+        output = undefined
+      }
       if (type === "arm" || type === "snapshot")
         process.send(
           {
@@ -234,6 +324,8 @@ async function installTrace(role) {
               focus: entry.focus,
               matchesAdmittedLength: args[1] === entry.bytes,
             })
+          if (entry?.enter && session.generation === entry.generation)
+            session.output?.markEnter()
         }
         if (session.output && session.generation === generation) {
           if (args[0] === "data") session.output.observe(args[1])
@@ -264,7 +356,7 @@ async function installTrace(role) {
       session.pending.push(activeInput)
       if (activeInput && session.generation !== activeInput.generation) {
         session.generation = activeInput.generation
-        session.output = terminalOutputSummary(target.marker)
+        session.output = terminalOutputSummary(target.marker, target.statement)
         output = session.output
       }
     })

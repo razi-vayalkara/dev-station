@@ -19,15 +19,22 @@ import {
   verifyNodeExecutable,
 } from "./windows-package-runtime.mjs"
 
+// Keep room for cleanup and reporting inside the existing 12-minute CI step.
+const diagnosticStepDeadline = Date.now() + 12 * 60_000 - 45_000
 const { values } = parseArgs({
   options: {
     "integrity-only": { type: "boolean" },
     "native-picker": { type: "boolean" },
+    "terminal-execution-probes": { type: "boolean" },
   },
 })
 assert(
   !(values["integrity-only"] && values["native-picker"]),
   "The native picker check requires the smoke environment"
+)
+assert(
+  !(values["integrity-only"] && values["terminal-execution-probes"]),
+  "Terminal execution probes require the smoke environment"
 )
 assert.equal(process.platform, "win32", "Runtime verification requires Windows")
 const source = fileURLToPath(
@@ -144,6 +151,7 @@ if (!values["integrity-only"]) {
       "verify-logs-tcp.mjs",
       "verify-http-reception.mjs",
       "verify-terminal-input-trace.mjs",
+      "verify-terminal-execution.mjs",
     ]) {
       await copyFile(
         fileURLToPath(new URL(`./${name}`, import.meta.url)),
@@ -166,7 +174,39 @@ if (!values["integrity-only"]) {
       APPDATA: process.env.APPDATA,
       LOCALAPPDATA: process.env.LOCALAPPDATA,
     })
-    await execute([browser, "--packaged", "--terminal-delete"], 240_000)
+    const collectExecutionProbes = async () => {
+      const started = Date.now()
+      const deadline = Math.min(started + 210_000, diagnosticStepDeadline)
+      if (deadline - started < 60_000)
+        throw new Error(
+          "Insufficient remaining verification time for terminal execution probes."
+        )
+      await execute(
+        [
+          browser,
+          "--packaged",
+          "--terminal-execution-probes",
+          `--probe-deadline=${deadline}`,
+        ],
+        deadline - started
+      )
+    }
+    try {
+      await execute([browser, "--packaged", "--terminal-delete"], 240_000)
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        await collectExecutionProbes().catch((probeError) => {
+          console.error(
+            probeError.message ===
+              "Insufficient remaining verification time for terminal execution probes."
+              ? probeError.message
+              : "Terminal execution probes did not complete."
+          )
+        })
+      }
+      throw error
+    }
+    if (values["terminal-execution-probes"]) await collectExecutionProbes()
     console.log(
       "Packaged migration, relocated production smoke, TCP and headless Edge verification passed."
     )
