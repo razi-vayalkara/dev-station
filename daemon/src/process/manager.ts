@@ -211,6 +211,36 @@ export class ProcessManager {
   private readonly preparations = new Map<string, Preparation>()
   private restartingPreparations = 0
   private shuttingDown = false
+  private workloadRevision = 0
+  private readonly starting = new Map<string, number>()
+
+  workload() {
+    return {
+      revision: this.workloadRevision,
+      pending: [...this.starting.keys()],
+      entries: this.registry.values().filter(active).map((entry) => ({
+        id: entry.serviceId,
+        execution: entry.executionId,
+        label: entry.serviceName ?? "Managed service",
+        status: entry.status,
+        step: entry.preparation?.completedSteps,
+      })),
+    }
+  }
+
+  private async trackStartup<T>(id: string, run: () => Promise<T>): Promise<T> {
+    if (this.shuttingDown)
+      throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
+    this.workloadRevision++
+    this.starting.set(id, (this.starting.get(id) ?? 0) + 1)
+    try {
+      return await run()
+    } finally {
+      const remaining = (this.starting.get(id) ?? 1) - 1
+      if (remaining) this.starting.set(id, remaining)
+      else this.starting.delete(id)
+    }
+  }
 
   activeCount(): number {
     return this.registry.values().filter((entry) => active(entry)).length
@@ -444,7 +474,7 @@ export class ProcessManager {
     environment: ServiceEnvironment = "DEVELOPMENT",
     admission?: AbortSignal
   ): Promise<ServiceRuntime> {
-    return this.locks.run(serviceId, async () => {
+    return this.trackStartup(serviceId, () => this.locks.run(serviceId, async () => {
       try {
         return await this.startUnlocked(
           projectId,
@@ -456,7 +486,7 @@ export class ProcessManager {
       } finally {
         this.registry.pruneCompleted()
       }
-    })
+    }))
   }
 
   private async startUnlocked(
@@ -1237,7 +1267,7 @@ export class ProcessManager {
     serviceId: string,
     admission?: AbortSignal
   ): Promise<ServiceRuntime> {
-    return this.locks.run(serviceId, async () => {
+    return this.trackStartup(serviceId, () => this.locks.run(serviceId, async () => {
       const { project, service } = await this.loadForStartup(
         projectId,
         serviceId,
@@ -1266,6 +1296,8 @@ export class ProcessManager {
             snapshot.inheritedEnvironment
           )
         checkAdmission(admission)
+        if (this.shuttingDown)
+          throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
         const reservePreparation = snapshot.commands.length > 0
         if (reservePreparation) {
           this.checkPreparationCapacity()
@@ -1288,7 +1320,7 @@ export class ProcessManager {
       } finally {
         this.registry.pruneCompleted()
       }
-    })
+    }))
   }
 
   async operateProject(
@@ -1301,7 +1333,7 @@ export class ProcessManager {
     results: ServiceOperationItem[]
     summary: ProjectRuntimeSummary
   }> {
-    return this.projectLocks.run(
+    const run = () => this.projectLocks.run(
       projectId,
       () =>
         this.operateProjectUnlocked(
@@ -1312,6 +1344,7 @@ export class ProcessManager {
         ),
       operation === "stop" ? "stop" : "normal"
     )
+    return operation === "start" ? this.trackStartup("project:" + projectId, run) : run()
   }
 
   private async operateProjectUnlocked(
@@ -1383,7 +1416,7 @@ export class ProcessManager {
     this.logs.forgetService(serviceId.toLowerCase())
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(): Promise<{ verified: boolean }> {
     this.beginShutdown()
     const owned = this.registry.values().filter(active)
     const outcomes = await Promise.allSettled(
@@ -1397,5 +1430,9 @@ export class ProcessManager {
         "PROCESS_STOP_FAILED",
         "One or more managed processes could not be stopped."
       )
+    return {
+      verified: !this.registry.values().some((entry) => entry.status === "UNKNOWN") &&
+        ![...this.preparations.values()].some((entry) => entry.pending) && this.starting.size === 0,
+    }
   }
 }

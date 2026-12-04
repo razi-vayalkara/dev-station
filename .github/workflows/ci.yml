@@ -55,6 +55,24 @@ jobs:
         timeout-minutes: 1
         run: node scripts/verify-native-terminal-execution.mjs --early
 
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        timeout-minutes: 3
+        with:
+          dotnet-version: "10.0.404"
+
+      - name: Verify launcher Job Objects and authenticated pipes
+        timeout-minutes: 2
+        run: |
+          node scripts/build-windows-supervisor.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/launcher/feasibility/jobs.mjs --built-helpers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $node = (Get-Command node.exe).Source
+          $client = (Resolve-Path tests/launcher/feasibility/pipe-client.mjs).Path
+          Push-Location tests/launcher/feasibility
+          try { dotnet run --project PipeProbe.csproj -- $node $client; exit $LASTEXITCODE }
+          finally { Pop-Location }
+
       - name: Install locked dependencies
         timeout-minutes: 15
         run: npm.cmd ci
@@ -155,6 +173,12 @@ jobs:
           $env:DEVSTATION_BROWSER = $edge
           $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
           npm.cmd run package:windows:verify
+
+      - name: Verify packaged launcher and Chrome authorization
+        timeout-minutes: 3
+        run: |
+          $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
+          node scripts/verify-windows-launcher.mjs
 
       - name: Remove native comparison files
         if: ${{ always() && steps.tested_helper.outputs.directory != '' }}

@@ -54,6 +54,11 @@ test(
       assert.equal(unresolved.id, retained.id)
       assert.equal(unresolved.status, "UNKNOWN")
       assert.equal(unresolved.exit?.cleanupVerified, false)
+      manager.beginShutdown()
+      assert.throws(() => manager.attach(retained.id), {
+        code: "DAEMON_SHUTTING_DOWN",
+      })
+      assert.equal((await manager.shutdown()).verified, false)
     } finally {
       await manager.shutdown()
     }

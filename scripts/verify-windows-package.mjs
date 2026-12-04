@@ -18,6 +18,7 @@ import {
   verifyManifest,
   verifyNodeExecutable,
 } from "./windows-package-runtime.mjs"
+import { verifyLauncherVersion } from "./build-windows-launcher.mjs"
 
 // Keep room for cleanup and reporting inside the existing 12-minute CI step.
 const diagnosticStepDeadline = Date.now() + 12 * 60_000 - 45_000
@@ -42,19 +43,27 @@ const source = fileURLToPath(
 )
 const manifest = await verifyManifest(source)
 await verifyNodeExecutable(runtimePath(source, entryPoints.node))
+await verifyLauncherVersion(
+  runtimePath(source, entryPoints.launcher),
+  manifest.build.version,
+  {}
+)
 const sizes = {}
 for (const file of manifest.files) {
-  const group = file.path.startsWith("dist/daemon/windows/")
-    ? "native helpers"
-    : file.path.startsWith("dist/")
-      ? "compiled daemon and shared modules"
-      : file.path.startsWith("node_modules/")
-        ? "runtime dependencies"
-        : file.path.startsWith(".next/")
-          ? "Next.js output"
-          : file.path.startsWith("node/")
-            ? "bundled Node.js"
-            : "other runtime files"
+  const group =
+    file.path === entryPoints.launcher || file.path.startsWith("dotnet/")
+      ? "launcher and .NET notices"
+      : file.path.startsWith("dist/daemon/windows/")
+        ? "native helpers"
+        : file.path.startsWith("dist/")
+          ? "compiled daemon and shared modules"
+          : file.path.startsWith("node_modules/")
+            ? "runtime dependencies"
+            : file.path.startsWith(".next/")
+              ? "Next.js output"
+              : file.path.startsWith("node/")
+                ? "bundled Node.js"
+                : "other runtime files"
   sizes[group] = (sizes[group] ?? 0) + file.size
 }
 console.log(
