@@ -7,6 +7,7 @@ import { timeout } from "hono/timeout"
 
 import type { DaemonConfig } from "./config/environment.ts"
 import { DAEMON_VERSION } from "./config/environment.ts"
+import { readBuildIdentity } from "../../lib/build-identity.ts"
 import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
 import { FolderPicker } from "./services/folder-picker.ts"
@@ -151,6 +152,7 @@ export function createDaemonApp(
         architecture: architecture(),
         activeManagedServices: processManager.activeCount(),
         activeTerminalSessions: terminalManager.activeCount(),
+        build: readBuildIdentity(),
       },
     })
   )

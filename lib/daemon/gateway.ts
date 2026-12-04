@@ -1,4 +1,5 @@
 import type { DaemonStatusData } from "../contracts/daemon.ts"
+import { readBuildIdentity } from "../build-identity.ts"
 import {
   DaemonConfigurationError,
   type Environment,
@@ -33,6 +34,7 @@ function webRuntime() {
     platform: process.platform,
     architecture: process.arch,
     uptimeSeconds: Math.max(0, Math.round(process.uptime() * 10) / 10),
+    build: readBuildIdentity(),
   }
 }
 

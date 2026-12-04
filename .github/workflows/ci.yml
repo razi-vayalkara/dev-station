@@ -67,10 +67,6 @@ jobs:
 
       - name: Apply and check isolated database migrations
         run: |
-          npm.cmd run db:migrate:deploy
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm.cmd run db:migrate:status
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm.cmd run db:test:migrate:deploy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm.cmd run db:test:migrate:status
@@ -93,32 +89,22 @@ jobs:
       - name: PostgreSQL integration tests
         run: npm.cmd run test:persistence:integration
 
-      - name: Build frontend for production
-        timeout-minutes: 15
-        run: npm.cmd run build
+      - name: Verify packaging failure detection
+        run: npm.cmd run test:package
 
-      - name: Build daemon and native helpers for production
-        run: |
-          npm.cmd run daemon:build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($helper in 'JobSupervisor', 'PortManager', 'TerminalSupervisor', 'FolderPicker') {
-            if (-not (Test-Path -LiteralPath "dist/daemon/windows/DevStation.$helper.exe" -PathType Leaf)) {
-              throw "Build did not produce the $helper executable."
-            }
-          }
+      - name: Build and stage the Windows x64 production package
+        timeout-minutes: 20
+        run: npm.cmd run package:windows
 
-      - name: Verify production TCP and streaming
-        timeout-minutes: 5
-        run: npm.cmd run logs:verify:tcp
-
-      - name: Verify terminal deletion in headless Edge
-        timeout-minutes: 5
+      - name: Verify relocated production package, TCP streaming, and headless Edge
+        timeout-minutes: 12
         run: |
           $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
           if (-not (Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
           Write-Host "Microsoft Edge $((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
           $env:DEVSTATION_BROWSER = $edge
-          npm.cmd run logs:verify:browser -- --terminal-delete
+          $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
+          npm.cmd run package:windows:verify
 
       - name: Stop isolated PostgreSQL
         if: ${{ always() }}
