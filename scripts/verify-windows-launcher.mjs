@@ -8,18 +8,17 @@ import {
   mkdtemp,
   mkdir,
   realpath,
-  rm,
   stat,
   writeFile,
 } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import pg from "pg"
-import { WebSocket as TerminalSocket } from "ws"
+import { WebSocket } from "ws"
 import {
   controlledEnvironment,
   disposableDatabaseUrl,
@@ -52,7 +51,7 @@ const chrome = join(
   process.env.ProgramFiles,
   "Google/Chrome/Application/chrome.exe"
 )
-const local = await localAppData()
+const local = await realpath(await localAppData())
 const temp = await realpath(tmpdir())
 const workspace = await mkdtemp(join(temp, "devstation-launcher-smoke-"))
 const root = values.relocate
@@ -66,6 +65,7 @@ const roaming = join(workspace, "PowerShell roaming profile")
 const fixtures = []
 let inspector
 let protocol
+let terminalSocket
 const controllers = new Set()
 const browserStamps = new Map()
 
@@ -102,12 +102,13 @@ async function fixture(
   )
 }
 
-function launch(config, mode = "--test-config") {
+function launch(config, mode = "--test-config", captureStatus = false) {
   const processFixture = launchFixture(
     config.executable ?? executable,
     [mode, config.id],
     {
       cwd: workspace,
+      captureStatus,
       env: {
         ...process.env,
         APPDATA: roaming,
@@ -120,6 +121,10 @@ function launch(config, mode = "--test-config") {
   )
   controllers.add(processFixture.child)
   return processFixture
+}
+
+function launchForStatus(config, mode) {
+  return launch(config, mode, true)
 }
 
 async function eventually(check, label, timeout = 15_000) {
@@ -168,23 +173,37 @@ async function running(config, process) {
   )
 }
 
-async function browserCommand(method, params) {
+async function browserCommand(method, params, timeout = 8000) {
   const id = ++protocol.sequence
   return new Promise((resolve, reject) => {
+    const { socket } = protocol
+    function finish() {
+      clearTimeout(timer)
+      socket.removeEventListener("message", listener)
+      socket.removeEventListener("close", disconnected)
+      socket.removeEventListener("error", disconnected)
+    }
+    function disconnected() {
+      finish()
+      reject(new Error("Chrome disconnected during " + method))
+    }
     const listener = ({ data }) => {
       const message = JSON.parse(data)
       if (message.id !== id) return
-      clearTimeout(timer)
-      protocol.socket.removeEventListener("message", listener)
+      finish()
       if (message.error) reject(new Error("Chrome command failed: " + method))
       else resolve(message.result)
     }
     const timer = setTimeout(() => {
-      protocol.socket.removeEventListener("message", listener)
+      finish()
       reject(new Error("Chrome command timed out: " + method))
-    }, 8000)
-    protocol.socket.addEventListener("message", listener)
-    protocol.socket.send(JSON.stringify({ id, method, params }))
+    }, timeout)
+    socket.addEventListener("message", listener)
+    socket.addEventListener("close", disconnected)
+    socket.addEventListener("error", disconnected)
+    socket.send(JSON.stringify({ id, method, params }), (error) => {
+      if (error) disconnected()
+    })
   })
 }
 
@@ -234,9 +253,12 @@ async function connectChrome(origin) {
     if (!response?.ok) return
     return (await response.json()).find((target) => target.type === "page")
   }, "independent Chrome page")
-  const socket = new WebSocket(page.webSocketDebuggerUrl)
-  await once(socket, "open")
+  const socket = new WebSocket(page.webSocketDebuggerUrl, {
+    handshakeTimeout: 8000,
+  })
+  socket.on("error", () => undefined)
   protocol = { sequence: 0, socket }
+  await once(socket, "open")
   await browserCommand("Page.navigate", { url: origin + "/settings" })
   await eventually(
     () =>
@@ -386,7 +408,7 @@ async function windowsMetrics(pid) {
   return JSON.parse(result)
 }
 
-async function closeFixtureBrowser(stamp) {
+async function closeFixtureBrowser(stamp, graceful = true) {
   const command = `
     $ErrorActionPreference = 'Stop'
     $p = Get-Process -Id ([int]$env:DEVSTATION_FIXTURE_BROWSER_PID) -ErrorAction SilentlyContinue
@@ -395,7 +417,7 @@ async function closeFixtureBrowser(stamp) {
       $null = $p.Handle
       if ($p.HasExited -or $p.Path -ne $env:DEVSTATION_FIXTURE_BROWSER_IMAGE -or
           $p.StartTime.ToUniversalTime().ToFileTimeUtc() -ne [long]$env:DEVSTATION_FIXTURE_BROWSER_CREATED) { exit 0 }
-      if (-not $p.CloseMainWindow() -and -not $p.HasExited) { $p.Kill() }
+      if (($env:DEVSTATION_FIXTURE_BROWSER_GRACEFUL -ne '1' -or -not $p.CloseMainWindow()) -and -not $p.HasExited) { $p.Kill() }
       if (-not $p.WaitForExit(5000)) {
         if (-not $p.HasExited) { $p.Kill() }
         if (-not $p.WaitForExit(3000)) { throw 'Fixture browser is still running.' }
@@ -409,14 +431,33 @@ async function closeFixtureBrowser(stamp) {
     powershell,
     ["-NoProfile", "-NonInteractive", "-Command", command],
     {
+      timeout: 12_000,
       env: {
         ...process.env,
         DEVSTATION_FIXTURE_BROWSER_PID: String(stamp.pid),
         DEVSTATION_FIXTURE_BROWSER_CREATED: String(stamp.created),
         DEVSTATION_FIXTURE_BROWSER_IMAGE: stamp.image,
+        DEVSTATION_FIXTURE_BROWSER_GRACEFUL: graceful ? "1" : "0",
       },
     }
   )
+}
+
+function stillRunning(child) {
+  return child?.pid && child.exitCode === null && child.signalCode === null
+}
+
+async function stopChild(child, grace = 0) {
+  if (grace && stillRunning(child))
+    await once(child, "exit", { signal: AbortSignal.timeout(grace) }).catch(
+      (error) => {
+        if (error.name !== "AbortError") throw error
+      }
+    )
+  if (!stillRunning(child)) return
+  child.kill()
+  if (stillRunning(child))
+    await once(child, "exit", { signal: AbortSignal.timeout(5000) })
 }
 
 try {
@@ -442,27 +483,27 @@ try {
     )
   const [web, daemon] = await ports()
   if (!values["lifecycle-only"]) {
-    const missing = launch({ id: randomUUID().replaceAll("-", "") })
+    const missing = launchForStatus({ id: randomUUID().replaceAll("-", "") })
     await expectStartupStatus(missing, "INVALID_CONFIGURATION")
     const invalid = await fixture(web, daemon)
     await writeFile(
       join(invalid.path, "Config", "secrets.bin"),
       "invalid DPAPI data"
     )
-    await expectStartupStatus(launch(invalid), "INVALID_CONFIGURATION")
+    await expectStartupStatus(launchForStatus(invalid), "INVALID_CONFIGURATION")
     const partial = join(workspace, "DevStation partial runtime")
     await mkdir(partial)
     const copiedExe = join(partial, "DevStation.exe")
     await copyFile(executable, copiedExe)
     const missingRuntime = await fixture(web, daemon, database, partial)
     missingRuntime.executable = copiedExe
-    await expectMissingRuntime(copiedExe, missingRuntime, launch)
+    await expectMissingRuntime(copiedExe, missingRuntime, launchForStatus)
     console.log("PASS missing and corrupt configuration and missing runtime")
 
     const occupied = await reserve()
     try {
       const collision = await fixture(occupied.address().port, daemon)
-      await expectStartupStatus(launch(collision), "PORT_OCCUPIED")
+      await expectStartupStatus(launchForStatus(collision), "PORT_OCCUPIED")
       assert.match(await log(collision), /PORT_OCCUPIED/)
       assert.equal(occupied.listening, true)
     } finally {
@@ -471,7 +512,7 @@ try {
     console.log("PASS occupied port and unrelated listener preservation")
 
     const bindRace = await fixture(web, daemon)
-    const lateController = launch(bindRace)
+    const lateController = launchForStatus(bindRace)
     const bindState = await eventually(async () => {
       const state = await readState(bindRace)
       if (state?.owner.pid === lateController.child.pid && state.daemon)
@@ -494,7 +535,7 @@ try {
     await new Promise((done) => unused.close(done))
     const unreachable = await fixture(web, daemon, offline.href)
     await expectStartupStatus(
-      launch(unreachable),
+      launchForStatus(unreachable),
       "DATABASE_NOT_READY",
       1,
       70_000
@@ -567,11 +608,12 @@ try {
     `/api/terminals/${terminal.id}/attach`,
     {}
   )
-  const ws = new TerminalSocket(
+  const ws = new WebSocket(
     config.origin.replace("http:", "ws:") + "/api/terminals/connect",
     ["devstation-terminal-v1", ticket],
     { origin: config.origin }
   )
+  terminalSocket = ws
   ws.on("error", () => undefined)
   let shellOutput = "",
     attachment
@@ -722,54 +764,48 @@ try {
   )
 } finally {
   const failures = []
-  for (const child of controllers) {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      try {
-        const exited = once(child, "exit")
-        child.kill()
-        await exited
-      } catch (error) {
-        failures.push(error)
-      }
-    }
+  async function settle(operations) {
+    for (const result of await Promise.allSettled(operations))
+      if (result.status === "rejected") failures.push(result.reason)
   }
-  if (protocol) {
-    await browserCommand("Browser.close").catch(() => undefined)
-    protocol.socket.close()
-  }
-  if (
-    inspector?.pid &&
-    inspector.exitCode === null &&
-    inspector.signalCode === null
-  ) {
-    await Promise.race([once(inspector, "exit"), delay(3000)])
-    if (inspector.exitCode === null && inspector.signalCode === null)
-      inspector.kill()
-  }
-  for (const stamp of browserStamps.values()) {
-    try {
-      await closeFixtureBrowser(stamp)
-    } catch (error) {
-      failures.push(error)
-    }
-  }
-  for (const path of fixtures) {
-    try {
-      const actual = await realpath(path).catch((error) => {
-        if (error.code !== "ENOENT") throw error
-      })
-      if (!actual) continue
-      assert.equal(
-        dirname(actual).toLowerCase(),
-        (await realpath(local)).toLowerCase()
-      )
-      await rm(actual, { recursive: true, maxRetries: 10, retryDelay: 200 })
-    } catch (error) {
-      failures.push(error)
-    }
-  }
-  assert.equal(dirname(await realpath(workspace)), temp)
-  await rm(workspace, { recursive: true, maxRetries: 5, retryDelay: 200 })
+
+  console.log("Clean up launcher fixture sockets and controllers")
+  terminalSocket?.terminate()
+  await settle([...controllers].map((child) => stopChild(child)))
+  for (const child of controllers) child.stderr?.destroy()
+  console.log("Close and verify independent and launcher fixture browsers")
+  if (protocol?.socket.readyState === WebSocket.OPEN)
+    await browserCommand("Browser.close", undefined, 2000).catch(
+      () => undefined
+    )
+  protocol?.socket.terminate()
+  await settle([
+    stopChild(inspector, 3000),
+    ...[...browserStamps.values()].map((stamp) =>
+      closeFixtureBrowser(stamp, false)
+    ),
+  ])
+
+  console.log("Remove and verify launcher fixture directories")
+  const directoryCleanup = `
+    import { removeSmokeDirectories } from ${JSON.stringify(new URL("./windows-launcher-fixtures.mjs", import.meta.url).href)}
+    await removeSmokeDirectories(JSON.parse(process.env.DEVSTATION_SMOKE_DIRECTORIES))
+  `
+  await settle([
+    run(process.execPath, ["--input-type=module", "--eval", directoryCleanup], {
+      env: {
+        ...process.env,
+        DEVSTATION_SMOKE_DIRECTORIES: JSON.stringify({
+          local,
+          temp,
+          workspace,
+          fixtures,
+        }),
+      },
+      timeout: 25_000,
+    }),
+  ])
   if (failures.length)
     throw new AggregateError(failures, "Launcher fixture cleanup failed")
+  console.log("PASS verified fixture process and directory cleanup")
 }

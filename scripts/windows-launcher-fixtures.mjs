@@ -2,8 +2,8 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { readFile, stat } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { readFile, realpath, rm, stat } from "node:fs/promises"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { powershell, run } from "./windows-package-process.mjs"
 
@@ -73,24 +73,30 @@ export async function provisionFixture(
   }
 }
 
-export function launchFixture(executable, args, { cwd, env } = {}) {
+export function launchFixture(
+  executable,
+  args,
+  { cwd, env, captureStatus = true } = {}
+) {
   const child = spawn(executable, args, {
     cwd,
     env,
     windowsHide: true,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "ignore", captureStatus ? "pipe" : "ignore"],
   })
   let status = ""
-  child.stderr.setEncoding("ascii").on("data", (chunk) => {
+  child.stderr?.setEncoding("ascii").on("data", (chunk) => {
     if (status.length < 128) status += chunk.slice(0, 128 - status.length)
   })
   const exit = once(child, "exit")
-  const outcome = once(child, "close").then(([code, signal]) => {
-    const match = /^DEVSTATION_LAUNCHER ([A-Z_]{1,48})\n$/.exec(status)
-    return { code, signal, status: match?.[1] ?? null }
-  })
+  const outcome =
+    captureStatus &&
+    once(child, "close").then(([code, signal]) => {
+      const match = /^DEVSTATION_LAUNCHER ([A-Z_]{1,48})\n$/.exec(status)
+      return { code, signal, status: match?.[1] ?? null }
+    })
   exit.catch(() => undefined)
-  outcome.catch(() => undefined)
+  if (outcome) outcome.catch(() => undefined)
   return { child, exit, outcome, started: performance.now() }
 }
 
@@ -100,9 +106,20 @@ export async function expectStartupStatus(
   code = 1,
   timeout = 12_000
 ) {
-  const timer = setTimeout(() => process.child.kill(), timeout)
+  assert(process.outcome, "Startup status capture is required")
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    process.child.stderr.destroy()
+    process.child.kill()
+  }, timeout)
   try {
-    assert.deepEqual(await process.outcome, { code, signal: null, status })
+    const result = await process.outcome
+    assert(
+      !expired,
+      "Launcher did not finish startup status reporting before the deadline"
+    )
+    assert.deepEqual(result, { code, signal: null, status })
   } finally {
     clearTimeout(timer)
   }
@@ -126,4 +143,44 @@ export async function expectMissingRuntime(executable, config, launch) {
     "utf8"
   )
   assert.match(contents, /\bINVALID_RUNTIME\b/)
+}
+
+export async function removeSmokeDirectories({
+  local,
+  temp,
+  workspace,
+  fixtures,
+}) {
+  const localRoot = (await realpath(local)).toLowerCase()
+  const tempRoot = (await realpath(temp)).toLowerCase()
+  const results = await Promise.allSettled(
+    [...fixtures, workspace].map(async (path) => {
+      const actual = await realpath(path).catch((error) => {
+        if (error.code !== "ENOENT") throw error
+      })
+      if (!actual) return
+      const parent = dirname(actual).toLowerCase()
+      const name = basename(actual)
+      assert.equal(
+        actual.toLowerCase(),
+        path.toLowerCase(),
+        "Unexpected smoke fixture path"
+      )
+      assert(
+        path === workspace
+          ? parent === tempRoot &&
+              /^devstation-launcher-smoke-[a-zA-Z0-9]{6}$/.test(name)
+          : parent === localRoot &&
+              /^DevStation\.Test\.[a-f0-9]{32}$/.test(name)
+      )
+      await rm(actual, { recursive: true, maxRetries: 10, retryDelay: 200 })
+      await assert.rejects(stat(path), { code: "ENOENT" })
+    })
+  )
+  const failures = results.filter((result) => result.status === "rejected")
+  if (failures.length)
+    throw new AggregateError(
+      failures.map((result) => result.reason),
+      "Smoke directory removal failed"
+    )
 }
