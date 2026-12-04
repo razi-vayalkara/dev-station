@@ -30,6 +30,7 @@ const { values } = parseArgs({
   options: {
     package: { type: "string" },
     "test-helper": { type: "string" },
+    "module-resolution": { type: "boolean" },
   },
 })
 assert.equal(process.platform, "win32")
@@ -52,7 +53,12 @@ const compiler = join(
   "v4.0.30319",
   "csc.exe"
 )
-const diagnosticDeadline = Date.now() + 150_000
+const focused = values["module-resolution"] === true
+const diagnosticDeadline = performance.now() + (focused ? 400_000 : 150_000)
+const focusedWorkMs = 8_000
+const focusedMetadataMs = 1_500
+const terminationMs = 5_000
+const caseReserveMs = 20_000
 const fixture = await mkdtemp(
   join(
     process.env.DEVSTATION_NATIVE_PROBE_ROOT || tmpdir(),
@@ -60,6 +66,9 @@ const fixture = await mkdtemp(
   )
 )
 const exec = promisify(execFile)
+const utility = "Microsoft.PowerShell.Utility"
+const inboxModules = join(dirname(powershell), "Modules")
+const psQuote = (value) => "'" + value.replaceAll("'", "''") + "'"
 const filter =
   /^(?:DEVSTATION_|DAEMON_|(?:TEST_)?DATABASE_URL$|DIRECT_URL$|PGPASSWORD$|PRISMA_)/i
 
@@ -105,12 +114,13 @@ function keepFrom(target, source, keys) {
 }
 
 async function waitFor(check, timeout) {
-  const until = Date.now() + timeout
-  do {
-    if (check()) return true
-    await delay(25)
-  } while (Date.now() < until)
-  return false
+  const until = performance.now() + timeout
+  while (!check()) {
+    const remaining = until - performance.now()
+    if (remaining <= 0) return false
+    await delay(Math.min(25, remaining))
+  }
+  return true
 }
 
 async function compileObserver() {
@@ -266,12 +276,17 @@ function observe(Terminal, options, statement, marker) {
 
 async function runCase(config, observer) {
   const started = performance.now()
+  const workDeadline = focused ? started + focusedWorkMs : Infinity
+  const waitForWork = (check, timeout) =>
+    waitFor(check, Math.min(timeout, workDeadline - performance.now()))
   const { Terminal } = config
   const metadataToken = `META_${randomBytes(5).toString("hex")}`
   const metadataCommand = `[Console]::WriteLine(('META_'+'${metadataToken.slice(5)}'+':'+$PSVersionTable.PSVersion+':'+(Get-Module PSReadLine).Version+':'+[Console]::InputEncoding.CodePage+':'+[Console]::OutputEncoding.CodePage))`
-  const statement = config.hostOutput
-    ? "[Console]::WriteLine(12345 + 67890)"
-    : "Write-Output (12345 + 67890)"
+  const statement =
+    config.statement ??
+    (config.hostOutput
+      ? "[Console]::WriteLine(12345 + 67890)"
+      : "Write-Output (12345 + 67890)")
   const { terminal, output, receipts, getExit } = observe(
     Terminal,
     {
@@ -285,7 +300,7 @@ async function runCase(config, observer) {
       rows: config.rows,
     },
     statement,
-    "80235"
+    config.marker ?? "80235"
   )
   let phase = "helper startup"
   let exited
@@ -295,6 +310,8 @@ async function runCase(config, observer) {
   let beforeInput
   let result
   let metadata
+  let pidFile
+  let discovery
   const caseInfo = {
     case: config.name,
     changedFrom: config.changedFrom,
@@ -303,17 +320,18 @@ async function runCase(config, observer) {
     rows: config.rows,
     readiness: config.readiness,
     focus: config.focus === true,
+    modulePath: config.modulePath,
     input: config.noninteractive
       ? "startup command"
       : (config.split ?? "combined"),
   }
   try {
-    assert.ok(await waitFor(() => terminal.pid || getExit(), 5_000))
+    assert.ok(await waitForWork(() => terminal.pid || getExit(), 5_000))
     assert.ok(terminal.pid)
     if (!config.noninteractive) {
       phase = config.readiness
       if (config.readiness === "prompt")
-        assert.ok(await waitFor(() => output.summary.prompt, 5_000))
+        assert.ok(await waitForWork(() => output.summary.prompt, 5_000))
       if (config.snapshot)
         beforeInput = await consoleSnapshot(observer, terminal)
       phase = "input receipt"
@@ -324,13 +342,13 @@ async function runCase(config, observer) {
         assert.ok(terminal.write(Buffer.from(statement)))
         if (config.split === "receipt")
           assert.ok(
-            await waitFor(
+            await waitForWork(
               () => receipts.length === focusReceipts.length + 1,
               3_000
             )
           )
         if (config.split === "echo")
-          assert.ok(await waitFor(() => output.summary.completeEcho, 3_000))
+          assert.ok(await waitForWork(() => output.summary.completeEcho, 3_000))
         enterDelayMs = Math.round(performance.now() - firstSend)
         output.markEnter()
         assert.ok(terminal.write(Buffer.from("\r")))
@@ -343,27 +361,57 @@ async function runCase(config, observer) {
         ? [...focusReceipts, Buffer.byteLength(statement), 1]
         : [...focusReceipts, Buffer.byteLength(statement) + 1]
       assert.ok(
-        await waitFor(() => receipts.length === expectedReceipts.length, 3_000)
+        await waitForWork(
+          () => receipts.length === expectedReceipts.length,
+          3_000
+        )
       )
       assert.deepEqual(receipts, expectedReceipts)
     }
     phase = "execution"
-    result = await waitFor(() => output.summary.result, 5_000)
-    if (result) phase = "passed"
+    result = await waitForWork(() => output.summary.result, 5_000)
+    const executionWindowMs = Math.round(
+      performance.now() - (firstSend ?? started)
+    )
+    if (config.discovery) {
+      discovery = await readDiscovery(config.discovery)
+      result &&= Object.values(discovery).every(
+        (value) => value !== "unavailable"
+      )
+    }
+    if (config.pidFile) {
+      const contents = await readFile(config.pidFile, "utf8").catch((error) => {
+        if (error.code === "ENOENT") return undefined
+        throw error
+      })
+      pidFile =
+        contents === undefined
+          ? "missing"
+          : /^\d+\r?\n?$/.test(contents) &&
+              Number(contents.trim()) === terminal.pid
+            ? "matches live shell"
+            : "invalid or mismatched"
+      result &&= pidFile === "matches live shell"
+      if (result) process.kill(terminal.pid, 0)
+    }
     const evidence = { ...output.summary }
     const inputReceipts = [...receipts]
     if (config.snapshot || !result)
       shellState = await consoleSnapshot(observer, terminal)
     if (result && !config.noninteractive) {
       terminal.write(Buffer.from(metadataCommand + "\r"))
-      await waitFor(() => {
-        metadata = output.matchSuffix(
-          metadataToken,
-          /^:([\d.]+):([\d.]*):(\d+):(\d+)(?=\r?\n)/
-        )
-        return metadata
-      }, 3_000)
+      await waitFor(
+        () => {
+          metadata = output.matchSuffix(
+            metadataToken,
+            /^:([\d.]+):([\d.]*):(\d+):(\d+)(?=\r?\n)/
+          )
+          return metadata
+        },
+        focused ? focusedMetadataMs : 3_000
+      )
     }
+    if (result) phase = "passed"
     console.log(
       "Native execution case:",
       JSON.stringify({
@@ -371,8 +419,11 @@ async function runCase(config, observer) {
         phase,
         startupToInputMs: firstSend && Math.round(firstSend - started),
         enterDelayMs,
+        executionWindowMs,
         receipts: inputReceipts,
         output: evidence,
+        pidFile,
+        discovery,
         consoleBeforeInput: beforeInput ?? null,
         consoleAfterExecutionWindow: shellState ?? null,
         interactive: config.noninteractive
@@ -387,7 +438,8 @@ async function runCase(config, observer) {
             : "unavailable",
       })
     )
-  } catch {
+  } catch (error) {
+    if (error.code !== "ERR_ASSERTION" && error.code !== "ESRCH") throw error
     console.log(
       "Native execution case:",
       JSON.stringify({
@@ -395,15 +447,17 @@ async function runCase(config, observer) {
         phase,
         receipts,
         output: output.summary,
+        discovery,
         interactive: "unavailable",
       })
     )
   } finally {
     try {
       if (!getExit()) terminal.terminate()
-      if (!(await waitFor(() => getExit(), 5_000))) {
+      const exitedInTime = await waitFor(() => getExit(), terminationMs)
+      if (!exitedInTime) {
         terminal.force()
-        await waitFor(() => getExit(), 5_000)
+        await waitFor(() => getExit(), terminationMs)
       }
       if (terminal.pid)
         assert.throws(() => process.kill(terminal.pid, 0), { code: "ESRCH" })
@@ -412,6 +466,8 @@ async function runCase(config, observer) {
         "Native supervisor did not verify test-owned cleanup"
       )
       exited = true
+      if (focused && !exitedInTime)
+        throw new Error("Native supervisor exceeded its termination deadline")
     } finally {
       console.log(
         "Native execution cleanup:",
@@ -420,6 +476,190 @@ async function runCase(config, observer) {
     }
   }
   return phase === "passed"
+}
+
+function modulePathKinds(env) {
+  const value = Object.entries(env).find(
+    ([key]) => key.toUpperCase() === "PSMODULEPATH"
+  )?.[1]
+  if (value === undefined) return { state: "unset" }
+  const kinds = value
+    .split(";")
+    .filter(Boolean)
+    .map((entry) => {
+      const path = entry.toLowerCase().replaceAll("/", "\\").replace(/\\+$/, "")
+      if (path === inboxModules.toLowerCase()) return "inbox"
+      if (/\\windowspowershell\\modules$/.test(path))
+        return "windows-powershell"
+      if (/\\powershell\\(?:[^\\]+\\)?modules$/.test(path))
+        return "powershell-7-style"
+      return "other"
+    })
+  return { state: value === "" ? "empty" : "present", kinds }
+}
+
+async function discoveryProbe(kind) {
+  const nonce = randomBytes(5).toString("hex")
+  const script = join(fixture, `module-${nonce}.ps1`)
+  const log = join(fixture, `module-${nonce}.txt`)
+  const marker = `DONE_${nonce}`
+  const report = (name, value) =>
+    `[IO.File]::AppendAllText(${psQuote(log)}, ('${name}:'+(${value})+[Environment]::NewLine))`
+  // Record sanitized partial observations before each potentially blocked lookup.
+  const classify = `function modKind($p) {
+    if (!$p) { return 'none' }
+    if ($p -match ('^'+[regex]::Escape($PSHOME+'\\Modules')+'(?:\\\\|$)')) { return 'inbox' }
+    if ($p -match '\\\\WindowsPowerShell\\\\Modules(?:\\\\|$)') { return 'windows-powershell' }
+    if ($p -match '\\\\PowerShell\\\\(?:[^\\\\]+\\\\)?Modules(?:\\\\|$)') { return 'powershell-7-style' }
+    return 'other'
+  }`
+  const initial = [
+    classify,
+    "$roots=foreach($p in ($env:PSModulePath -split ';')) { modKind $p }",
+    report("search", "$roots -join ','"),
+    "$loaded=foreach($m in (Microsoft.PowerShell.Core\\Get-Module -Name Microsoft.PowerShell.Utility,PSReadLine)) { $m.Name+'@'+$m.Version+'@'+(modKind $m.Path) }",
+    report("loaded", "$loaded -join ','"),
+  ]
+  const observe =
+    kind === "inventory"
+      ? "$seen=foreach($m in (Microsoft.PowerShell.Core\\Get-Module -ListAvailable -Name Microsoft.PowerShell.Utility,PSReadLine)) { $m.Name+'@'+$m.Version+'@'+(modKind $m.Path) }"
+      : "$c=Microsoft.PowerShell.Core\\Get-Command -Name Write-Output -ErrorAction Stop; $seen=$c.Name+'@'+$c.CommandType+'@'+$c.ModuleName+'@'+$c.Module.Version+'@'+(modKind $c.Module.Path)"
+  await writeFile(
+    script,
+    [
+      "$ErrorActionPreference='Stop'",
+      ...initial,
+      observe,
+      report(kind, "$seen -join ','"),
+      `[Console]::WriteLine(('DONE_'+'${nonce}'))`,
+    ].join("\r\n"),
+    { flag: "wx" }
+  )
+  return {
+    statement: `& ([scriptblock]::Create([IO.File]::ReadAllText(${psQuote(script)})))`,
+    marker,
+    discovery: { log, kind },
+  }
+}
+
+async function readDiscovery({ log, kind }) {
+  const contents = await readFile(log, "utf8").catch((error) => {
+    if (error.code === "ENOENT") return ""
+    throw error
+  })
+  const fields = new Map(
+    Array.from(
+      contents.matchAll(/^(\w+):([A-Za-z0-9.,@-]{0,1024})\r?$/gm),
+      ([, name, value]) => [name, value || "none"]
+    )
+  )
+  return Object.fromEntries(
+    ["search", "loaded", kind].map((name) => [
+      name,
+      fields.get(name) ?? "unavailable",
+    ])
+  )
+}
+
+async function moduleResolutionCases(base, testTerminal, inherited, filtered) {
+  const unset = keepFrom(base.env, filtered, ["PSMODULEPATH"])
+  const restored = keepFrom(unset, inherited, ["PSMODULEPATH"])
+  const environments = {
+    inherited: keepFrom(base.env, inherited, ["PSMODULEPATH"]),
+    unset,
+    restored,
+    "inbox-only": { ...unset, PSModulePath: inboxModules },
+  }
+  const ordinary = "Write-Output (12345 + 67890)"
+  const consoleOutput = "[Console]::WriteLine(12345 + 67890)"
+  const qualified = `${utility}\\${ordinary}`
+  const trustedImport = `$ErrorActionPreference='Stop'; Import-Module -Name ${psQuote(join(inboxModules, utility, utility + ".psd1"))}; ${qualified}`
+  const cases = []
+  const append = (name, environment, statement, extra = {}) => {
+    const env = environments[environment]
+    cases.push({
+      ...base,
+      name,
+      changedFrom: base.name,
+      env,
+      modulePath: environment,
+      statement,
+      ...extra,
+    })
+  }
+  const hasInheritedPath = modulePathKinds(inherited).state !== "unset"
+  const modes = Object.keys(environments)
+  for (const [round, order] of [
+    [1, modes],
+    [2, [...modes].reverse()],
+  ]) {
+    for (const mode of order)
+      append(
+        `module-${mode}-${round}`,
+        mode,
+        ordinary,
+        (mode === "inherited" || mode === "restored") && !hasInheritedPath
+          ? { unavailable: "No inherited PSModulePath" }
+          : {}
+      )
+  }
+  append("tested-helper-inherited", "inherited", ordinary, {
+    Terminal: testTerminal,
+    helper: "tested",
+    changedFrom: "module-inherited-1",
+    unavailable: hasInheritedPath ? undefined : "No inherited PSModulePath",
+  })
+  append("tested-helper-unset", "unset", ordinary, {
+    Terminal: testTerminal,
+    helper: "tested",
+    changedFrom: "module-unset-1",
+  })
+  for (const [name, command] of Object.entries({
+    expression: "12345 + 67890",
+    console: consoleOutput,
+    qualified,
+    "trusted-import": trustedImport,
+  }))
+    append(`interactive-${name}`, "unset", command)
+  for (const [name, mode, kind] of [
+    ["inherited-discovery", "inherited", "command"],
+    ["unset-discovery", "unset", "command"],
+    ["inbox-discovery", "inbox-only", "command"],
+    ["unset-inventory", "unset", "inventory"],
+  ]) {
+    append(name, mode, undefined, await discoveryProbe(kind))
+  }
+  for (const method of ["out-file", "dotnet-file"]) {
+    const nonce = randomBytes(6).toString("hex")
+    const pidFile = join(fixture, `${method}-${nonce}.txt`)
+    const write =
+      method === "out-file"
+        ? `$PID | Out-File -LiteralPath ${psQuote(pidFile)} -Encoding ascii -NoClobber -ErrorAction Stop`
+        : `$f=[IO.File]::Open(${psQuote(pidFile)},'CreateNew','Write'); try { $b=[Text.Encoding]::ASCII.GetBytes($PID.ToString()); $f.Write($b,0,$b.Length) } finally { $f.Dispose() }`
+    append(
+      method,
+      "unset",
+      `$ErrorActionPreference='Stop'; ${write}; [Console]::WriteLine(('DONE_'+'${nonce}'))`,
+      { pidFile, marker: `DONE_${nonce}` }
+    )
+  }
+  for (const [name, command] of Object.entries({
+    ordinary,
+    console: consoleOutput,
+    qualified,
+    "trusted-import": trustedImport,
+  }))
+    append(`startup-${name}`, "unset", command, {
+      noninteractive: true,
+      split: undefined,
+    })
+  append("startup-inherited", "inherited", ordinary, {
+    noninteractive: true,
+    split: undefined,
+    changedFrom: "startup-ordinary",
+    unavailable: hasInheritedPath ? undefined : "No inherited PSModulePath",
+  })
+  return cases
 }
 
 try {
@@ -453,7 +693,9 @@ try {
   await mkdir(roaming, { recursive: true })
   const observer = await compileObserver()
   const projectPath = await realpath(appFixture)
-  const projectAlias = await shortPath(observer, projectPath)
+  const projectAlias = focused
+    ? undefined
+    : await shortPath(observer, projectPath)
   const inherited = inheritedEnvironment()
   const filtered = controlledEnvironment(temp)
   const inheritedHomes = ["USERPROFILE", "APPDATA", "LOCALAPPDATA"]
@@ -552,12 +794,18 @@ try {
       inheritedModulePathPresent: Object.keys(inherited).some(
         (key) => key.toUpperCase() === "PSMODULEPATH"
       ),
+      inheritedModulePath: modulePathKinds(inherited),
+      controlledModulePath: modulePathKinds(filtered),
+      suite: focused ? "module-resolution" : "baseline",
       observerAvailable: Boolean(observer),
     })
   )
   let failures = 0
-  let exhausted = false
-  for (const config of cases) {
+  let incomplete = false
+  const selectedCases = focused
+    ? await moduleResolutionCases(split, test, inherited, filtered)
+    : cases
+  for (const config of selectedCases) {
     if (config.unavailable) {
       console.log(
         "Native execution case:",
@@ -569,9 +817,10 @@ try {
           reason: config.unavailable,
         })
       )
+      incomplete ||= focused
       continue
     }
-    if (Date.now() >= diagnosticDeadline - 20_000) {
+    if (performance.now() >= diagnosticDeadline - caseReserveMs) {
       console.log(
         "Native execution case:",
         JSON.stringify({
@@ -579,13 +828,15 @@ try {
           phase: "diagnostic budget exhausted",
         })
       )
-      exhausted = true
+      incomplete = true
       continue
     }
     if (!(await runCase(config, observer))) failures++
   }
-  if (exhausted)
-    throw new Error("Native comparison exhausted its collection budget")
+  if (incomplete)
+    throw new Error(
+      "Native comparison has unavailable or unexecuted required cases"
+    )
   // CI may continue to the full acceptance check only after verified cleanup.
   if (failures) process.exitCode = 10
 } finally {

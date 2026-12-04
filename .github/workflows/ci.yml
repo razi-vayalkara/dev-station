@@ -128,7 +128,7 @@ jobs:
 
       - name: Compare tested and packaged native terminal execution
         id: native_comparison
-        timeout-minutes: 3
+        timeout-minutes: 7
         env:
           DEVSTATION_NATIVE_PROBE_ROOT: ${{ steps.tested_helper.outputs.directory }}
           TESTED_HELPER_SHA256: ${{ steps.tested_helper.outputs.sha256 }}
@@ -140,7 +140,7 @@ jobs:
           if ((Get-FileHash -LiteralPath $helper -Algorithm SHA256).Hash -ne $env:TESTED_HELPER_SHA256) {
             throw 'The tested terminal supervisor changed after preservation.'
           }
-          & .\dist\package\windows-x64\node\node.exe scripts/verify-native-terminal-execution.mjs --test-helper $helper
+          & .\dist\package\windows-x64\node\node.exe scripts/verify-native-terminal-execution.mjs --test-helper $helper --module-resolution
           switch ($LASTEXITCODE) {
             0 { 'result=passed' >> $env:GITHUB_OUTPUT; exit 0 }
             10 {
