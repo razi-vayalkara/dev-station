@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
 import { EventEmitter } from "node:events"
 import type {
   TerminalCreateInput,
@@ -9,6 +8,7 @@ import type {
 } from "../../../lib/contracts/terminals.ts"
 import { getProject } from "../../../lib/persistence/projects.ts"
 import { NativeTerminal } from "./native.ts"
+import { powershell, powershellArguments } from "./powershell.ts"
 import {
   inspectDirectory,
   inspectRegisteredProjectRoot,
@@ -156,16 +156,9 @@ export class TerminalManager extends EventEmitter {
     try {
       signal?.throwIfAborted()
       const directory = await this.resolveDirectory(input.projectId)
-      const shell = join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe"
-      )
       if (
         process.platform !== "win32" ||
-        !(await stat(shell).catch(() => undefined))?.isFile()
+        !(await stat(powershell).catch(() => undefined))?.isFile()
       )
         throw new TerminalManagerError(
           "SHELL_UNAVAILABLE",
@@ -204,8 +197,8 @@ export class TerminalManager extends EventEmitter {
         )
       ) as NodeJS.ProcessEnv
       const native = new NativeTerminal({
-        executable: shell,
-        arguments: ["-NoLogo", "-NoProfile"],
+        executable: powershell,
+        arguments: powershellArguments,
         cwd: directory,
         columns: dimensions.columns,
         rows: dimensions.rows,

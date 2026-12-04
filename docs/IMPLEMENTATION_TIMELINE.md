@@ -37,6 +37,8 @@ Sequence describes dependencies, not calendar promises. PR-01 through PR-28 were
 | PR-29       | `ci/github-workflows`                 | `main`                                | [GitHub Actions CI Foundation](prs/PR-29-github-workflows.md)                                                                  | PR-28                |
 | PR-30       | `feat/production-build`               | `main`                                | [Production Build and Runtime Packaging, Final Review](prs/PR-30-production-build.md)                                          | PR-29                |
 
+PR-30 merged. Its post-merge Windows acceptance check is blocked on native PowerShell execution. The hotfix branch adds a same-runner comparison of the tested and packaged terminal helpers ahead of full acceptance. The Windows Application Launcher remains gated on restoring main branch CI. [Post-merge terminal investigation](prs/PR-30-native-terminal-hotfix.md)
+
 PR-10 completes functional browser-local presentation settings, sanitized runtime diagnostics, bounded web request parsing/deadlines, final local threat-model and PostgreSQL review, production operations documentation, and final-source recovery/resource verification. Packaging and public distribution remain a future milestone.
 
 PR numbers are planning and pull-request metadata only. They must never appear in branch names, package names, database identifiers, protocol identifiers, runtime process names, log correlation prefixes, or other runtime identifiers.
