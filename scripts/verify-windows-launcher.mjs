@@ -32,6 +32,7 @@ import {
   launchFixture,
   localAppData,
   provisionFixture,
+  withSmokeCleanup,
 } from "./windows-launcher-fixtures.mjs"
 
 const { positionals, values } = parseArgs({
@@ -409,14 +410,15 @@ async function windowsMetrics(pid) {
 }
 
 async function closeFixtureBrowser(stamp, graceful = true) {
+  const started = performance.now()
   const command = `
     $ErrorActionPreference = 'Stop'
     $p = Get-Process -Id ([int]$env:DEVSTATION_FIXTURE_BROWSER_PID) -ErrorAction SilentlyContinue
-    if (-not $p) { exit 0 }
+    if (-not $p) { 'already-exited'; exit 0 }
     try {
       $null = $p.Handle
       if ($p.HasExited -or $p.Path -ne $env:DEVSTATION_FIXTURE_BROWSER_IMAGE -or
-          $p.StartTime.ToUniversalTime().ToFileTimeUtc() -ne [long]$env:DEVSTATION_FIXTURE_BROWSER_CREATED) { exit 0 }
+          $p.StartTime.ToUniversalTime().ToFileTimeUtc() -ne [long]$env:DEVSTATION_FIXTURE_BROWSER_CREATED) { 'stamp-no-longer-live'; exit 0 }
       if (($env:DEVSTATION_FIXTURE_BROWSER_GRACEFUL -ne '1' -or -not $p.CloseMainWindow()) -and -not $p.HasExited) { $p.Kill() }
       if (-not $p.WaitForExit(5000)) {
         if (-not $p.HasExited) { $p.Kill() }
@@ -425,12 +427,14 @@ async function closeFixtureBrowser(stamp, graceful = true) {
     } catch {
       if (-not $p.HasExited) { throw }
     }
+    'exit-verified'
     exit 0
   `
-  await run(
+  const result = await run(
     powershell,
     ["-NoProfile", "-NonInteractive", "-Command", command],
     {
+      capture: true,
       timeout: 12_000,
       env: {
         ...process.env,
@@ -441,6 +445,42 @@ async function closeFixtureBrowser(stamp, graceful = true) {
       },
     }
   )
+  console.log(
+    `Fixture Chrome close (${graceful ? "warm startup" : "teardown"}): ${result} in ${Math.round(performance.now() - started)} ms`
+  )
+}
+
+async function verifyFixtureProfilesClosed(profiles) {
+  const started = performance.now()
+  const command = String.raw`
+    $ErrorActionPreference = 'Stop'
+    $patterns = foreach ($profile in (ConvertFrom-Json $env:DEVSTATION_SMOKE_PROFILES)) {
+      $path = [regex]::Escape($profile)
+      '(?:^|\s)(?:"--user-data-dir=' + $path + '"|--user-data-dir="' + $path + '"|--user-data-dir=' + $path + ')(?=\s|$)'
+    }
+    $remaining = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='chrome_crashpad_handler.exe'" | Where-Object {
+      $line = $_.CommandLine
+      $line -and ($patterns | Where-Object { $line -match $_ })
+    })
+    $remaining.Count
+  `
+  const count = await run(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", command],
+    {
+      capture: true,
+      timeout: 12_000,
+      env: {
+        ...process.env,
+        DEVSTATION_SMOKE_PROFILES: JSON.stringify(profiles),
+      },
+    }
+  )
+  assert.match(count, /^\d+$/, "Unexpected fixture Chrome process census")
+  console.log(
+    `Fixture Chrome profile census: ${count} remaining in ${Math.round(performance.now() - started)} ms`
+  )
+  assert.equal(count, "0", "Fixture-owned Chrome processes are still active")
 }
 
 function stillRunning(child) {
@@ -460,7 +500,7 @@ async function stopChild(child, grace = 0) {
     await once(child, "exit", { signal: AbortSignal.timeout(5000) })
 }
 
-try {
+async function smoke() {
   await mkdir(roaming)
   if (values.relocate)
     await run(
@@ -684,48 +724,54 @@ try {
     )
     return rows.map(({ pid }) => pid)
   }
-  try {
-    const pools = await eventually(
-      async () => {
-        await internal(config, "/api/projects")
-        const active = await databasePeers()
-        return active.length ? active : undefined
-      },
-      "a live daemon database connection",
-      3000
-    )
-    assert.equal(
-      (
-        await browserPost("confirm", {
-          confirmationId: fresh.data.confirmationId,
-        })
-      ).status,
-      202
-    )
-    assert.equal((await controller.exit)[0], 0)
-    await gone([first.web.pid, first.daemon.pid, shellPid, ...servicePids])
-    await eventually(async () => {
-      const remaining = await databasePeers()
-      return pools.every((pid) => !remaining.includes(pid))
-    }, "daemon database connections to close while PostgreSQL stays available")
-  } finally {
-    await observer.end()
-  }
+  await withSmokeCleanup(
+    async () => {
+      const pools = await eventually(
+        async () => {
+          await internal(config, "/api/projects")
+          const active = await databasePeers()
+          return active.length ? active : undefined
+        },
+        "a live daemon database connection",
+        3000
+      )
+      assert.equal(
+        (
+          await browserPost("confirm", {
+            confirmationId: fresh.data.confirmationId,
+          })
+        ).status,
+        202
+      )
+      assert.equal((await controller.exit)[0], 0)
+      await gone([first.web.pid, first.daemon.pid, shellPid, ...servicePids])
+      await eventually(async () => {
+        const remaining = await databasePeers()
+        return pools.every((pid) => !remaining.includes(pid))
+      }, "daemon database connections to close while PostgreSQL stays available")
+    },
+    () => observer.end()
+  )
   assert.match(await log(config), /GRACEFUL_CLEANUP_VERIFIED/)
   console.log(
     "PASS forged peer rejection, real Chrome authorization, changed-workload confirmation, PowerShell execution and graceful cleanup"
   )
 
+  console.log("Close fixture Chrome before warm startup")
   await closeFixtureBrowser(first.browser)
   browserStamps.delete(first.browser.pid)
+  await verifyFixtureProfilesClosed([join(config.path, "Browser")])
+  console.log("Start launcher against the existing fixture")
   const second = launch(config)
   const secondState = await running(config, second)
   console.log(
     JSON.stringify({ warmMs: Math.round(performance.now() - second.started) })
   )
+  console.log("Force controller exit and wait for its runtime to exit")
   second.child.kill()
   await second.exit
   await gone([secondState.web.pid, secondState.daemon.pid])
+  console.log("Start launcher and verify stale controller ownership recovery")
   const recovered = launch(config)
   const recoveredState = await running(config, recovered)
   assert.notEqual(recoveredState.generation, secondState.generation)
@@ -748,9 +794,13 @@ try {
         },
       }
     )
+  console.log("Force web exit and wait for its runtime to exit")
   await killer(recoveredState.web)
   assert.equal((await recovered.exit)[0], 1)
   await gone([recoveredState.web.pid, recoveredState.daemon.pid])
+  console.log(
+    "Start launcher after forced web exit and exercise forced daemon exit"
+  )
   const last = launch(config)
   const lastState = await running(config, last)
   await killer(lastState.daemon)
@@ -762,7 +812,9 @@ try {
   console.log(
     "PASS forced controller, web, and daemon exits, descendant cleanup, and stale ownership recovery"
   )
-} finally {
+}
+
+async function cleanup() {
   const failures = []
   async function settle(operations) {
     for (const result of await Promise.allSettled(operations))
@@ -784,6 +836,12 @@ try {
     ...[...browserStamps.values()].map((stamp) =>
       closeFixtureBrowser(stamp, false)
     ),
+  ])
+  await settle([
+    verifyFixtureProfilesClosed([
+      browserProfile,
+      ...fixtures.map((path) => join(path, "Browser")),
+    ]),
   ])
 
   console.log("Remove and verify launcher fixture directories")
@@ -809,3 +867,12 @@ try {
     throw new AggregateError(failures, "Launcher fixture cleanup failed")
   console.log("PASS verified fixture process and directory cleanup")
 }
+
+await withSmokeCleanup(async () => {
+  try {
+    await smoke()
+  } catch (error) {
+    console.error("Primary launcher smoke failure:", error)
+    throw error
+  }
+}, cleanup)
