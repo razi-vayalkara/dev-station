@@ -1710,13 +1710,11 @@ try {
     )
     assert.equal(await tooltip(), null)
 
-    await focusDelete("Next")
-    await key(" ", "Space", 32)
-    await verifyDeletion(next)
-    await selection("Newest")
     const nonce = randomBytes(6).toString("hex")
     const pidFile = `delete-pid-${nonce}.txt`
     const pidPath = join(projectRoot, pidFile)
+    const quotedPidPath = pidPath.replaceAll("'", "''")
+    const statement = `$PID | Out-File -LiteralPath '${quotedPidPath}' -Encoding ascii -NoClobber -ErrorAction Stop; Write-Output ('DEL_'+'${nonce}:'+$PID)`
     const terminalStatus = async () => {
       const { body } = await api(`/api/terminals/${newest.id}`)
       return { status: body.data?.status, attached: body.data?.attached }
@@ -1725,17 +1723,115 @@ try {
       evaluate(
         `document.querySelector('.xterm-rows')?.textContent.includes(${literal(text)})`
       )
-    let phase = "PowerShell attachment"
+    let phase = "select PowerShell terminal after keyboard deletion"
     let pid
     let outputMarker
+    let pidFileState = "not read"
+    const terminalEndpoint = `ws://${app.host}/api/terminals/connect`
+    const pendingSockets = new Set()
+    const expectedInput = Buffer.from(statement)
+    let attachment
+    let connectionFailure
+    let inputPhase = "idle"
+    let inputBytes = 0
+    let enterSent = false
+    // Bind to the server's attachment acknowledgment before observing input.
+    const observeInput = (data) => {
+      const { method, params } = JSON.parse(data.toString())
+      if (!method?.startsWith("Network.webSocket")) return
+      const { requestId, response, url } = params
+      if (method === "Network.webSocketCreated" && url === terminalEndpoint) {
+        pendingSockets.add(requestId)
+        return
+      }
+      if (
+        method === "Network.webSocketClosed" ||
+        method === "Network.webSocketFrameError"
+      ) {
+        pendingSockets.delete(requestId)
+        if (requestId === attachment?.requestId) {
+          connectionFailure ??=
+            "Terminal WebSocket disconnected during the probe"
+        }
+        return
+      }
+      const awaitingAttachment =
+        method === "Network.webSocketFrameReceived" &&
+        pendingSockets.has(requestId)
+      const observingInput =
+        method === "Network.webSocketFrameSent" &&
+        requestId === attachment?.requestId &&
+        inputPhase !== "idle"
+      if ((!awaitingAttachment && !observingInput) || response?.opcode !== 1)
+        return
+      let frame
+      try {
+        frame = JSON.parse(response.payloadData)
+      } catch {
+        return
+      }
+      if (frame?.v !== 1) return
+      if (awaitingAttachment && frame.type === "attached") {
+        pendingSockets.delete(requestId)
+        if (
+          frame.session?.id !== newest.id ||
+          frame.session.instanceId !== newest.instanceId ||
+          typeof frame.attachmentId !== "string" ||
+          !frame.attachmentId
+        )
+          return
+        if (attachment) {
+          connectionFailure ??= "Terminal WebSocket attachment was replaced"
+          return
+        }
+        attachment = { requestId, id: frame.attachmentId }
+        return
+      }
+      if (
+        !observingInput ||
+        frame.type !== "input" ||
+        frame.attachmentId !== attachment.id ||
+        typeof frame.data !== "string"
+      )
+        return
+      const input = Buffer.from(frame.data, "base64")
+      if (inputPhase === "command" && input.length) {
+        // xterm may send one paste as several consecutive input messages.
+        const nextByte = inputBytes + input.length
+        if (!input.equals(expectedInput.subarray(inputBytes, nextByte))) {
+          inputPhase = "unexpected command bytes"
+          return
+        }
+        inputBytes = nextByte
+      }
+      if (inputPhase === "enter" && input.length) {
+        if (enterSent || input.length !== 1 || input[0] !== 13) {
+          inputPhase = "unexpected Enter bytes"
+          enterSent = false
+          return
+        }
+        enterSent = true
+      }
+    }
+    const waitForProbe = async (check) => {
+      await waitFor(async () => connectionFailure || (await check()), phase)
+      assert.ok(!connectionFailure, connectionFailure)
+    }
+    socket.on("message", observeInput)
     try {
-      await waitFor(async () => {
+      await focusDelete("Next")
+      await key(" ", "Space", 32)
+      await verifyDeletion(next)
+      await selection("Newest")
+      phase = "PowerShell attachment and prompt"
+      await waitForProbe(async () => {
+        if (!attachment) return false
         const { status, attached } = await terminalStatus()
         return status === "RUNNING" && attached && (await rendered("PS "))
-      }, phase)
+      })
       phase = "fresh PowerShell PID fixture"
       await assert.rejects(lstat(pidPath), { code: "ENOENT" })
-      phase = "PowerShell input echo"
+      phase = "PowerShell terminal textarea focus"
       assert.ok(
         await evaluate(`(() => {
         const input = document.querySelector('[data-terminal-panel] .xterm-helper-textarea')
@@ -1743,33 +1839,61 @@ try {
         return !!input && document.activeElement === input
       })()`)
       )
-      await command("Input.insertText", {
-        text: `$PID | Out-File -LiteralPath '${pidFile}' -Encoding ascii -NoClobber -ErrorAction Stop; Write-Output ('DEL_'+'${nonce}:'+$PID)`,
-      })
-      await waitFor(() => rendered(pidFile), phase)
-      await key("Enter", "Enter", 13)
+      phase = "PowerShell command sent over terminal WebSocket"
+      inputPhase = "command"
+      await command("Input.insertText", { text: statement })
+      await waitForProbe(
+        () => inputPhase === "command" && inputBytes === expectedInput.length
+      )
+      phase = "PowerShell input echo"
+      await waitForProbe(() => rendered(pidFile))
+      phase = "PowerShell Enter sent over terminal WebSocket"
+      assert.equal(inputPhase, "command")
+      const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }
+      inputPhase = "enter"
+      await command("Input.dispatchKeyEvent", { ...enter, type: "rawKeyDown" })
+      await command("Input.dispatchKeyEvent", { ...enter, type: "keyUp" })
+      await waitForProbe(() => enterSent)
       phase = "native PowerShell PID file"
-      await waitFor(async () => {
-        const value = (await readFile(pidPath, "utf8")).match(
-          /^([1-9]\d{0,9})\r?\n$/
-        )
-        if (!value) return false
-        pid = Number(value[1])
-        return pid <= 0xffffffff
-      }, phase)
+      await waitForProbe(async () => {
+        let contents
+        try {
+          contents = await readFile(pidPath, "utf8")
+        } catch (error) {
+          pidFileState = error.code === "ENOENT" ? "missing" : "unreadable"
+          return false
+        }
+        const value = contents.match(/^([1-9]\d{0,9})\r?\n$/)
+        const candidate = value ? Number(value[1]) : 0
+        pidFileState =
+          candidate && candidate <= 0xffffffff ? "valid" : "malformed"
+        if (pidFileState !== "valid") return false
+        pid = candidate
+        return true
+      })
       outputMarker = `DEL_${nonce}:${pid}`
       phase = "native PowerShell result in the browser"
-      await waitFor(() => rendered(outputMarker), phase)
+      await waitForProbe(() => rendered(outputMarker))
+      assert.ok(enterSent, "Unexpected terminal input after Enter")
     } catch (error) {
       console.error("Terminal deletion fixture:", {
         phase,
         ...(await terminalStatus().catch(() => ({}))),
+        attachmentObserved: attachment !== undefined,
+        connectionFailure,
+        inputPhase,
+        commandSent: inputBytes === expectedInput.length,
+        enterSent,
+        pidFileState,
+        outputMarkerSeen: await rendered(`DEL_${nonce}:`).catch(() => false),
         pidReported: outputMarker !== undefined,
         textareaFocused: await evaluate(
           "document.activeElement?.classList.contains('xterm-helper-textarea')"
         ).catch(() => undefined),
       })
       throw error
+    } finally {
+      socket.off("message", observeInput)
     }
     assert.doesNotThrow(() => process.kill(pid, 0))
     for (const [label, arrow, code] of [
