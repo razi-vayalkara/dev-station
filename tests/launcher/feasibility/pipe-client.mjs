@@ -48,39 +48,49 @@ function proof(message, session = []) {
     .digest("hex")
 }
 
-const challenge = await read()
-const nonce = randomBytes(32).toString("hex")
-write({ nonce, proof: proof("client|" + challenge.nonce + "|" + nonce) })
-if (mode === "wrong-role" || mode === "stale") {
+if (mode === "auth-timeout") {
+  // Complete transport and identity checks, then deliberately withhold the client proof.
+  socket.resume()
   await once(socket, "close")
 } else {
-  const answer = await read()
-  const expected = proof("server|" + challenge.nonce + "|" + nonce)
-  assert(timingSafeEqual(Buffer.from(answer.proof), Buffer.from(expected)))
-  const session = [challenge.nonce, nonce]
-  for (const sequence of [1, 2]) {
-    const payload = Buffer.from(JSON.stringify({ request: sequence })).toString(
-      "base64"
-    )
-    const message = {
-      sequence,
-      payload,
-      proof: proof("in|" + sequence + "|" + payload, session),
-    }
-    write(message)
-    const reply = await read()
-    assert.equal(reply.sequence, sequence)
-    assert.equal(
-      reply.proof,
-      proof("out|" + sequence + "|" + reply.payload, session)
-    )
-    assert.deepEqual(JSON.parse(Buffer.from(reply.payload, "base64")), {
-      reply: sequence,
-    })
-    if (mode === "replay") {
+  await exchange()
+}
+
+async function exchange() {
+  const challenge = await read()
+  const nonce = randomBytes(32).toString("hex")
+  write({ nonce, proof: proof("client|" + challenge.nonce + "|" + nonce) })
+  if (mode === "wrong-role" || mode === "stale") {
+    await once(socket, "close")
+  } else {
+    const answer = await read()
+    const expected = proof("server|" + challenge.nonce + "|" + nonce)
+    assert(timingSafeEqual(Buffer.from(answer.proof), Buffer.from(expected)))
+    const session = [challenge.nonce, nonce]
+    for (const sequence of [1, 2]) {
+      const payload = Buffer.from(
+        JSON.stringify({ request: sequence })
+      ).toString("base64")
+      const message = {
+        sequence,
+        payload,
+        proof: proof("in|" + sequence + "|" + payload, session),
+      }
       write(message)
-      break
+      const reply = await read()
+      assert.equal(reply.sequence, sequence)
+      assert.equal(
+        reply.proof,
+        proof("out|" + sequence + "|" + reply.payload, session)
+      )
+      assert.deepEqual(JSON.parse(Buffer.from(reply.payload, "base64")), {
+        reply: sequence,
+      })
+      if (mode === "replay") {
+        write(message)
+        break
+      }
     }
+    socket.end()
   }
-  socket.end()
 }

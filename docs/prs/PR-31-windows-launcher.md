@@ -287,3 +287,22 @@ foreach ($entry in @(
 ```
 
 Installer and updater acceptance still requires honoring verified shutdown and preserving the registered data and browser profile.
+
+### Hosted launcher feasibility timeout
+
+The first PR #33 hosted Windows job passed toolchain and PowerShell startup verification, installed SDK 10.0.404, and passed both Job Object checks. The atomic membership check finished at 13:25:02.372 UTC. The nested native service and ConPTY check, including controller crash cleanup and preservation of an unrelated process, finished at 13:25:02.795 UTC. The combined step then timed out at 13:27:03.722 UTC with `dotnet run --project PipeProbe.csproj -- $node $client` in the log and no PipeProbe checkpoint. The failed run leaves the stalled phase unresolved. [Failed hosted Windows job](https://github.com/razi-vayalkara/dev-station/actions/runs/47343343755/job/145076563047)
+
+The combined command put dependency restore, compilation, and runtime under one step deadline. The probe's per-case cancellation tokens also left synchronous operations such as token queries, TCP enumeration, and process creation without an independent deadline. The revised workflow checks the pinned SDK, runs four separate feasibility steps before dependency installation, PostgreSQL and packaging, and checks each exit. Clean restore resolved zero libraries and used the SDK's `Microsoft.NETCore.App` 10.0.15 reference pack. The probe-only NuGet config clears package sources.
+
+| Step | Hosted step limit | Local elapsed |
+| --- | --- | --- |
+| Explicit offline PipeProbe restore | 1 minute | 2.78 seconds |
+| Release build with `--no-restore` and build servers disabled, then verify `bin/Release/net10.0-windows/PipeProbe.dll` | 2 minutes | 8.96 seconds |
+| Build and verify both existing native Job Object fixtures | 1 minute | 6.75 seconds |
+| Execute the compiled assembly with absolute Node and fixture paths | 2 minutes | 3.40 seconds |
+
+The step limits leave separate headroom for offline SDK discovery, compilation, native helper startup and runtime cleanup. Runtime logs phase and elapsed time before blocking operations and reports safe failure categories. It has a 50-second cooperative limit, a 65-second external watchdog, and a five-second watchdog exit verification allowance. Each Node fixture has explicit child exit and empty-job verification. The launcher job retains its 45-minute cap and all subsequent acceptance steps. Replacing the combined two-minute cap with six minutes across the four steps raises the earlier conservative job estimate to 21 minutes 53 seconds.
+
+Local Windows verification used clean `bin` and `obj` directories and an empty isolated NuGet cache. Both Job Object cases and all IPC and startup cases passed. The silent client connected and passed Windows peer verification, reached the one-second authentication deadline, then passed child exit and empty-job verification. The compiled probe exited zero and the wrapper removed the scratch directory. An independent directory check found no new fixture left behind.
+
+Hosted acceptance requires a green run of the revised four steps and the complete Windows sequence, including the 320 regression tests, all four native PowerShell cases, production packaging and manifest v2, five migrations, Unicode relocation, both TCP recovery cycles, Edge terminal deletion, packaged Chrome authorization, and unconditional cleanup. Standard-user desktop acceptance remains separate.
