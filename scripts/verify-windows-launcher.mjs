@@ -16,7 +16,6 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { randomUUID } from "node:crypto"
-import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
 import pg from "pg"
@@ -28,6 +27,13 @@ import {
   run,
   system32,
 } from "./windows-package-process.mjs"
+import {
+  expectMissingRuntime,
+  expectStartupStatus,
+  launchFixture,
+  localAppData,
+  provisionFixture,
+} from "./windows-launcher-fixtures.mjs"
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -42,23 +48,11 @@ const database = disposableDatabaseUrl(
   process.env.DEVSTATION_PACKAGE_DATABASE_URL,
   "devstation"
 )
-const provision = fileURLToPath(
-  new URL("./provision-windows-launcher-test.ps1", import.meta.url)
-)
 const chrome = join(
   process.env.ProgramFiles,
   "Google/Chrome/Application/chrome.exe"
 )
-const local = await run(
-  powershell,
-  [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    "[Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)",
-  ],
-  { capture: true }
-)
+const local = await localAppData()
 const temp = await realpath(tmpdir())
 const workspace = await mkdtemp(join(temp, "devstation-launcher-smoke-"))
 const root = values.relocate
@@ -98,47 +92,21 @@ async function fixture(
   databaseUrl = database,
   runtime = root
 ) {
-  const id = randomUUID().replaceAll("-", "")
-  const path = join(local, "DevStation.Test." + id)
-  fixtures.push(path)
-  await run(
-    powershell,
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-File",
-      provision,
-      "-RuntimeRoot",
-      runtime,
-      "-FixtureId",
-      id,
-      "-WebPort",
-      String(webPort),
-      "-DaemonPort",
-      String(daemonPort),
-      "-DisposableDatabase",
-    ],
-    {
-      env: { ...process.env, DEVSTATION_PACKAGE_DATABASE_URL: databaseUrl },
-      capture: true,
-    }
-  )
-  return {
-    id,
-    path,
+  return provisionFixture(
+    local,
+    fixtures,
+    runtime,
     webPort,
     daemonPort,
-    origin: "http://127.0.0.1:" + webPort,
-  }
+    databaseUrl
+  )
 }
 
-function launch(config) {
-  const child = spawn(
+function launch(config, mode = "--test-config") {
+  const processFixture = launchFixture(
     config.executable ?? executable,
-    ["--test-config", config.id],
+    [mode, config.id],
     {
-      windowsHide: true,
-      stdio: "ignore",
       cwd: workspace,
       env: {
         ...process.env,
@@ -150,10 +118,8 @@ function launch(config) {
       },
     }
   )
-  controllers.add(child)
-  const exit = once(child, "exit")
-  exit.catch(() => undefined)
-  return { child, exit, started: performance.now() }
+  controllers.add(processFixture.child)
+  return processFixture
 }
 
 async function eventually(check, label, timeout = 15_000) {
@@ -477,29 +443,26 @@ try {
   const [web, daemon] = await ports()
   if (!values["lifecycle-only"]) {
     const missing = launch({ id: randomUUID().replaceAll("-", "") })
-    assert.equal((await missing.exit)[0], 1)
+    await expectStartupStatus(missing, "INVALID_CONFIGURATION")
     const invalid = await fixture(web, daemon)
     await writeFile(
       join(invalid.path, "Config", "secrets.bin"),
       "invalid DPAPI data"
     )
-    assert.equal((await launch(invalid).exit)[0], 1)
+    await expectStartupStatus(launch(invalid), "INVALID_CONFIGURATION")
     const partial = join(workspace, "DevStation partial runtime")
     await mkdir(partial)
     const copiedExe = join(partial, "DevStation.exe")
     await copyFile(executable, copiedExe)
     const missingRuntime = await fixture(web, daemon, database, partial)
-    assert.equal(
-      (await launch({ ...missingRuntime, executable: copiedExe }).exit)[0],
-      1
-    )
-    assert.match(await log(missingRuntime), /INVALID_RUNTIME/)
+    missingRuntime.executable = copiedExe
+    await expectMissingRuntime(copiedExe, missingRuntime, launch)
     console.log("PASS missing and corrupt configuration and missing runtime")
 
     const occupied = await reserve()
     try {
       const collision = await fixture(occupied.address().port, daemon)
-      assert.equal((await launch(collision).exit)[0], 1)
+      await expectStartupStatus(launch(collision), "PORT_OCCUPIED")
       assert.match(await log(collision), /PORT_OCCUPIED/)
       assert.equal(occupied.listening, true)
     } finally {
@@ -516,7 +479,7 @@ try {
     }, "daemon creation before web bind")
     const lateListener = await reserve(web)
     try {
-      assert.equal((await lateController.exit)[0], 1)
+      await expectStartupStatus(lateController, "PORT_OCCUPIED", 1, 70_000)
       assert.match(await log(bindRace), /PORT_OCCUPIED/)
       assert(lateListener.listening)
       await gone([bindState.daemon.pid])
@@ -530,7 +493,12 @@ try {
     offline.port = String(unused.address().port)
     await new Promise((done) => unused.close(done))
     const unreachable = await fixture(web, daemon, offline.href)
-    assert.equal((await launch(unreachable).exit)[0], 1)
+    await expectStartupStatus(
+      launch(unreachable),
+      "DATABASE_NOT_READY",
+      1,
+      70_000
+    )
     assert.match(await log(unreachable), /DATABASE_NOT_READY/)
     console.log("PASS unreachable PostgreSQL and startup rollback")
   }

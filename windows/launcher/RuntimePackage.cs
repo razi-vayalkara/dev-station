@@ -104,7 +104,7 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
                 Path.Combine(root, daemon.Replace('/', '\\')), Path.Combine(root, web.Replace('/', '\\')),
                 "/_next/" + asset[".next/".Length..], build.Clone());
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException or
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or
             JsonException or ArgumentException or KeyNotFoundException or FormatException)
         {
             throw new LauncherException("INVALID_RUNTIME", "DevStation could not verify this Windows runtime package. Repair the installation.");

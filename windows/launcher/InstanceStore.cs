@@ -1,4 +1,6 @@
 ﻿using System.Text;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -48,10 +50,18 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
 
     internal void Write(InstanceRecord record)
     {
+        var user = new SecurityIdentifier(identity.UserSid);
+        var security = new FileSecurity();
+        security.SetOwner(user);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (var principal in new[] { user, new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null) })
+            security.AddAccessRule(new FileSystemAccessRule(principal, FileSystemRights.FullControl, AccessControlType.Allow));
+
         string scratch = Path.Combine(config.State, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using (var file = new FileStream(scratch, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var file = new FileInfo(scratch).Create(FileMode.CreateNew, FileSystemRights.Write,
+                FileShare.None, 4096, FileOptions.None, security))
             {
                 JsonSerializer.Serialize(file, record, ControlChannel.Json);
                 file.Flush(flushToDisk: true);
@@ -104,6 +114,7 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
     {
         try
         {
+            SafePaths.Verify(config.Logs, directory: true);
             string log = Path.Combine(config.Logs, "launcher.log");
             if (File.Exists(log))
             {

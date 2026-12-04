@@ -41,9 +41,42 @@ foreach ($principal in @($user, $system)) {
     )
     $security.AddAccessRule($rule)
 }
+$fileSecurity = [Security.AccessControl.FileSecurity]::new()
+$fileSecurity.SetOwner($user)
+$fileSecurity.SetAccessRuleProtection($true, $false)
+foreach ($principal in @($user, $system)) {
+    $fileSecurity.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($principal, 'FullControl', 'Allow'))
+}
+
+function Confirm-PrivateFixturePath([IO.FileSystemInfo] $entry, [Security.AccessControl.InheritanceFlags] $inheritance) {
+    $actual = $entry.GetAccessControl()
+    $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $approved = @($user.Value, $system.Value)
+    if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $actual.AreAccessRulesProtected -or
+        $actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value -or
+        $rules.Count -ne $approved.Count -or (Compare-Object $approved @($rules.IdentityReference.Value))) {
+        throw 'Fixture owner or ACL verification failed.'
+    }
+    foreach ($rule in $rules) {
+        if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl' -or
+            $rule.InheritanceFlags -ne $inheritance -or $rule.PropagationFlags -ne 'None') {
+            throw 'Fixture ACL verification failed.'
+        }
+    }
+}
+
+function Write-PrivateFixtureFile([string] $path, [byte[]] $content) {
+    $stream = [IO.FileStream]::new($path, 'CreateNew', 'Write', 'None', 4096, 'None', $fileSecurity)
+    try { $stream.Write($content, 0, $content.Length) }
+    finally { $stream.Dispose() }
+    Confirm-PrivateFixturePath ([IO.FileInfo]::new($path)) 'None'
+}
+
 [IO.Directory]::CreateDirectory($root, $security) | Out-Null
+Confirm-PrivateFixturePath ([IO.DirectoryInfo]::new($root)) 'ContainerInherit,ObjectInherit'
 foreach ($child in @('Config', 'State', 'Logs', 'Browser')) {
-    [IO.Directory]::CreateDirectory((Join-Path $root $child), $security) | Out-Null
+    $dir = [IO.Directory]::CreateDirectory((Join-Path $root $child), $security)
+    Confirm-PrivateFixturePath $dir 'ContainerInherit,ObjectInherit'
 }
 $encoding = [Text.UTF8Encoding]::new($false)
 $config = Join-Path $root 'Config'
@@ -54,7 +87,7 @@ $registration = @{
     webPort = $WebPort
     daemonPort = $DaemonPort
 }
-[IO.File]::WriteAllText((Join-Path $config 'installation.json'), ($registration | ConvertTo-Json -Compress), $encoding)
+Write-PrivateFixtureFile (Join-Path $config 'installation.json') ($encoding.GetBytes(($registration | ConvertTo-Json -Compress)))
 $random = [Security.Cryptography.RandomNumberGenerator]::Create()
 try {
     $tokenBytes = New-Object byte[] 32
@@ -73,6 +106,6 @@ Add-Type -AssemblyName System.Security
 $bytes = $encoding.GetBytes(($secrets | ConvertTo-Json -Compress))
 try {
     $ciphertext = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, 'CurrentUser')
-    [IO.File]::WriteAllBytes((Join-Path $config 'secrets.bin'), $ciphertext)
+    Write-PrivateFixtureFile (Join-Path $config 'secrets.bin') $ciphertext
 } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
 Write-Output $root

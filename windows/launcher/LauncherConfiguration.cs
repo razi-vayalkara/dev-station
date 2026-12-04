@@ -43,11 +43,11 @@ internal sealed class LauncherConfiguration
             throw new LauncherException("INVALID_ARGUMENTS", "Open DevStation from its installation or a provisioned test fixture.");
         }
 
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string root = SafePaths.Canonical(Path.Combine(localAppData, directory));
-        string config = Path.Combine(root, "Config");
         try
         {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string root = SafePaths.Canonical(Path.Combine(localAppData, directory));
+            string config = Path.Combine(root, "Config");
             SafePaths.Verify(root, directory: true);
             foreach (string child in new[] { root, config, Path.Combine(root, "State"), Path.Combine(root, "Logs"), Path.Combine(root, "Browser") })
             {
@@ -100,7 +100,7 @@ internal sealed class LauncherConfiguration
                 CryptographicOperations.ZeroMemory(clear);
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
             InvalidOperationException or ArgumentException or FormatException or System.ComponentModel.Win32Exception)
         {
             throw new LauncherException("INVALID_CONFIGURATION",

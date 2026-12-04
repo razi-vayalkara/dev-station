@@ -90,6 +90,21 @@ jobs:
         working-directory: tests/launcher/feasibility
         run: ./Invoke-PipeProbe.ps1
 
+      - name: Verify launcher startup error categories and private fixture ownership
+        timeout-minutes: 2
+        working-directory: windows/launcher
+        run: |
+          $sdk = Get-Command dotnet.exe -CommandType Application | Select-Object -First 1
+          $env:DOTNET_ROOT_X64 = Split-Path -Parent $sdk.Source
+          $version = dotnet --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne '10.0.404') { throw 'Launcher startup verification requires SDK 10.0.404.' }
+          $nuget = (Resolve-Path '../../tests/launcher/feasibility/NuGet.Config').Path
+          $output = '../../dist/launcher-startup-probe'
+          dotnet build DevStation.Launcher.csproj --configuration Release --disable-build-servers --artifacts-path $output --output "$output/winexe" -p:SelfContained=false -p:PublishSingleFile=false -p:IncludeNativeLibrariesForSelfExtract=false -p:RuntimeIdentifier= "-p:RestoreConfigFile=$nuget"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../../scripts/verify-windows-launcher-startup.mjs "$output/winexe"
+          exit $LASTEXITCODE
+
       - name: Install locked dependencies
         timeout-minutes: 15
         run: npm.cmd ci
