@@ -423,13 +423,32 @@ try {
     capture: true,
     signal,
   })
-  const gitStatus = () =>
-    run("git", ["status", "--porcelain=v1", "--untracked-files=all"], {
-      cwd: root,
-      capture: true,
-      signal,
-    })
-  const dirty = Boolean(await gitStatus())
+  let dirty = false
+  const checkSourceStatus = async (phase) => {
+    const status = await run(
+      "git",
+      ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames"],
+      { cwd: root, capture: true, signal }
+    )
+    if (!status) return
+    dirty = true
+    const entries = status.split(/\r?\n/)
+    console.warn(
+      `Source status ${phase}: ${entries.length} changed paths. ` +
+        JSON.stringify(
+          entries
+            .slice(0, 20)
+            .map((entry) =>
+              /(?:\.env\b|\.npmrc\b|credential|secret|token|\.(?:pem|pfx|key)\b)/i.test(
+                entry
+              )
+                ? "[redacted path]"
+                : entry.slice(0, 200)
+            )
+        )
+    )
+  }
+  await checkSourceStatus("before packaging")
   const metadata = await readJson(join(root, "package.json"))
   const lock = await readJson(join(root, "package-lock.json"))
   assert.equal(
@@ -477,6 +496,7 @@ try {
       timeout: 15 * 60_000,
     })
   const dependencies = await installRuntime(stage, npm, metadata, lock, env)
+  await checkSourceStatus("after runtime dependency installation")
   const excludedEmbeddedPostgres = []
   for (const pkg of dependencies.filter(({ name }) =>
     [
@@ -493,7 +513,9 @@ try {
   }
   const daemon = join(work, "daemon-build")
   await npm(["run", "daemon:build", "--", "--outDir", daemon])
+  await checkSourceStatus("after the daemon build")
   await npm(["run", "build"])
+  await checkSourceStatus("after the web build")
   await stageSource(stage)
   for (const path of await fileList(root, "generated/prisma"))
     await copy(root, stage, path)
@@ -532,10 +554,14 @@ try {
   const migrations = (await fileList(stage, "prisma/migrations")).filter(
     (path) => path.endsWith("/migration.sql")
   )
+  await stageWindowsLauncher(root, stage, metadata.version, { env, signal })
+  await checkSourceStatus(
+    "after staging the runtime and building the launcher and setup helper"
+  )
   const build = {
     version: metadata.version,
     sourceCommit,
-    dirty: dirty || Boolean(await gitStatus()),
+    dirty,
     builtAt: new Date().toISOString(),
     platform: "win32",
     architecture: "x64",
@@ -571,7 +597,6 @@ try {
     sourceCommit,
     "Source commit moved during build"
   )
-  await stageWindowsLauncher(root, stage, build.version, { env, signal })
   await writeJson(join(stage, "build-info.json"), build)
   await writeJson(join(stage, "third-party.json"), {
     node: { license: nodeRelease.license },

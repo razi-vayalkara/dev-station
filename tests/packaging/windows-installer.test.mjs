@@ -1,5 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -42,7 +49,7 @@ test("installer refuses workspace secrets, source-control metadata and project t
 })
 
 test("installer rejects an unpinned or redirected runtime before compilation", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "stage-a-test-"))
+  const root = await mkdtemp(join(await realpath(tmpdir()), "stage-a-test-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const runtime = join(root, "package")
   await mkdir(runtime)
