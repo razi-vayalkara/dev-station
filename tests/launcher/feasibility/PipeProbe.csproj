@@ -10,5 +10,6 @@
   <ItemGroup>
     <Compile Remove="JobOwner.cs" />
     <Compile Include="../../../windows/launcher/*.cs" Exclude="../../../windows/launcher/Program.cs" />
+    <Compile Include="../../../windows/shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>
