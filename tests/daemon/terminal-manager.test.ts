@@ -237,6 +237,10 @@ test(
         "input admission resumed while the pipe was blocked"
       )
 
+      const resized = once(native, "resized", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(native.resize(100, 30), true)
       output.resume()
       await waitFor(
         () => accepted === submitted && producerDone.seen,
@@ -244,15 +248,34 @@ test(
         nativeState
       )
       assert.ok(existsSync(done))
-      assert.equal(native.resize(100, 30), true)
-      const resized = once(native, "resized", {
+      assert.deepEqual(await resized, [100, 30])
+
+      const keystroke = Buffer.alloc(1)
+      const beforeBurst = accepted
+      const frameLimit = 64
+      const producer = native
+      for (let index = 0; index < frameLimit; index++)
+        assert.equal(native.write(keystroke), true)
+      assert.equal(native.write(keystroke), false)
+      const burstResize = once(native, "resized", {
         signal: AbortSignal.timeout(5_000),
       })
-      assert.deepEqual(await resized, [100, 30])
+      assert.equal(native.resize(120, 30), true)
+      const refill = once(native, "inputAccepted", {
+        signal: AbortSignal.timeout(5_000),
+      }).then(() => assert.equal(producer.write(keystroke), true))
+      const [, size] = await Promise.all([refill, burstResize])
+      assert.deepEqual(size, [120, 30])
+      const afterBurst = beforeBurst + frameLimit + 1
+      await waitFor(
+        () => accepted === afterBurst,
+        "full input queue and resize recovery",
+        nativeState
+      )
       const recoveryInput = Buffer.from("pressure-ping")
       assert.equal(native.write(recoveryInput), true)
       await waitFor(
-        () => accepted === submitted + recoveryInput.length,
+        () => accepted === afterBurst + recoveryInput.length,
         "recovered terminal input acknowledgement",
         nativeState
       )
@@ -397,7 +420,7 @@ test(
 test(
   "Ctrl+C interrupts foreground PowerShell work on the native PTY",
   { skip: process.platform !== "win32", timeout: 15_000 },
-  async () => {
+  async (t) => {
     const manager = new TerminalManager()
     const dimensions = { columns: 120, rows: 30 }
     const screen = nativeTerminalScreen(dimensions.columns, dimensions.rows)
@@ -408,7 +431,13 @@ test(
     const recoveryResult = `INTERRUPT_OK:${probeId}`
     try {
       const session = await manager.create({ dimensions })
-      const attachment = manager.attach(session.id).attachmentId
+      const { attachmentId: attachment, snapshot } = manager.attach(session.id)
+      assert.equal(snapshot.gap, false, "Startup terminal output was lost")
+      for (let sequence = 1; sequence <= snapshot.latestSequence; sequence++) {
+        const output = manager.readOutput(session.id, sequence)
+        assert.ok(output, `Startup terminal output ${sequence} is missing`)
+        screen.observe(output.data)
+      }
       manager.on("output", (id: string, _sequence: number, data: Buffer) => {
         if (id === session.id) screen.observe(data)
       })
@@ -418,29 +447,33 @@ test(
         deadline = performance.now() + 3_000
       ) {
         while (performance.now() < deadline) {
-          if (ready()) return
-          await delay(Math.min(25, Math.max(0, deadline - performance.now())))
+          if (ready() && performance.now() < deadline) return
+          await delay(25, undefined, { signal: t.signal })
         }
         assert.fail(`${phase}: ${JSON.stringify(screen.diagnostics())}`)
       }
-      await delay(500)
+      await awaitScreen(
+        () => screen.hasPrompt(),
+        "Initial PowerShell prompt missing"
+      )
+      const sleepSeconds = 12
+      // Anchor the deadline before sending the command so even an event-loop
+      // stall cannot make the naturally completed command look interrupted.
+      const foregroundDeadline = performance.now() + sleepSeconds * 1_000
       manager.input(
         session.id,
         attachment,
         Buffer.from(
-          `function global:prompt { 'PS '+('interrupt_'+'${probeId}')+'> ' }; Write-Output ('WAIT_'+'STARTED:'+'${probeId}'); Start-Sleep -Seconds 12; Write-Output ('WAIT_'+'COMPLETED:'+'${probeId}')\r`
+          `function global:prompt { 'PS '+('interrupt_'+'${probeId}')+'> ' }; Write-Output ('WAIT_'+'STARTED:'+'${probeId}'); Start-Sleep -Seconds ${sleepSeconds}; Write-Output ('WAIT_'+'COMPLETED:'+'${probeId}')\r`
         )
       )
       await awaitScreen(
         () => screen.hasText(started),
         "Foreground work did not start"
       )
-      await delay(250)
-      const recoveryDeadline = performance.now() + 3_500
-      await awaitScreen(
-        () => screen.ready(),
-        "Foreground output was still being rendered",
-        recoveryDeadline
+      const recoveryDeadline = Math.min(
+        foregroundDeadline,
+        performance.now() + 3_500
       )
       assert(
         !screen.hasText(recoveryPrompt),
