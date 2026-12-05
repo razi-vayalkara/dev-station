@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { powershell } from "../daemon/src/terminals/powershell.ts"
 
 export { powershell }
@@ -21,6 +21,7 @@ export function controlledEnvironment(temp) {
     USERPROFILE: temp,
     APPDATA: temp,
     LOCALAPPDATA: temp,
+    PSModuleAnalysisCachePath: resolve(temp, "ModuleAnalysisCache"),
     NEXT_TELEMETRY_DISABLED: "1",
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
     CHECKPOINT_DISABLE: "1",

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { test } from "node:test"
-import { disposableDatabaseUrl } from "../../scripts/windows-package-process.mjs"
+import {
+  controlledEnvironment,
+  disposableDatabaseUrl,
+} from "../../scripts/windows-package-process.mjs"
 import {
   createManifest,
   entryPoints,
@@ -18,6 +21,25 @@ import {
   verifyNodeExecutable,
   writeJson,
 } from "../../scripts/windows-package-runtime.mjs"
+
+test("isolates the PowerShell module cache from the ambient environment", (t) => {
+  const inheritedKey = "psmoduleanalysiscachepath"
+  const original = process.env[inheritedKey]
+  const inheritedPath = join(tmpdir(), "inherited-module-cache")
+  process.env[inheritedKey] = inheritedPath
+  t.after(() => {
+    if (original === undefined) delete process.env[inheritedKey]
+    else process.env[inheritedKey] = original
+  })
+
+  const workspace = join("dist", "package", ".stage-cache-test")
+  const env = controlledEnvironment(workspace)
+  assert.deepEqual(
+    Object.entries(env).filter(([key]) => key.toLowerCase() === inheritedKey),
+    [["PSModuleAnalysisCachePath", resolve(workspace, "ModuleAnalysisCache")]]
+  )
+  assert.equal(process.env[inheritedKey], inheritedPath)
+})
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "devstation-package-test-"))
