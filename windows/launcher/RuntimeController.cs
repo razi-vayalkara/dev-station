@@ -32,14 +32,17 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         internal TaskCompletionSource<JsonElement> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    internal async Task RunAsync(Action<string> notify)
+    internal async Task RunAsync(Action<string> notify, bool probe = false)
     {
+        CheckMaintenance();
         using var ownership = store.TryLock();
         if (ownership is null)
         {
+            if (probe) throw new LauncherException("OWNERSHIP_UNCERTAIN", "Another DevStation process owns the runtime.");
             await ReopenAsync();
             return;
         }
+        CheckMaintenance();
         await store.RecoverAsync();
         var install = configuration.Installation;
         CheckPort(install.WebPort);
@@ -50,13 +53,21 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         record = new InstanceRecord(install.Id, generation, "starting", package.Build.GetProperty("sourceCommit").GetString()!,
             identity.Session, install.WebPort, install.DaemonPort, "DevStation.activate." + generation, ProcessStamp.From(owner));
         using var listener = WindowsPipe.Listen(record.ActivationPipe, identity);
+        using var maintenance = !probe && install.Database is not null
+            ? WindowsPipe.Listen(MaintenanceChannel.PipeName(generation), identity) : null;
         store.Write(record);
         store.Log("STARTING");
         var activations = AcceptActivationsAsync(listener);
+        var maintenanceRequests = maintenance is null ? Task.CompletedTask : AcceptMaintenanceAsync(maintenance);
         bool unexpected = true;
         try
         {
             await StartRuntimeAsync();
+            if (probe)
+            {
+                unexpected = false;
+                return;
+            }
             record = record with { Browser = chrome.Open() };
             SetPhase("running");
             store.Log("RUNNING", daemon!.Process.Pid, web!.Process.Pid);
@@ -87,12 +98,12 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             started.TrySetResult(false);
             try
             {
-                await StopRuntimeAsync(notify, unexpected);
+                await StopRuntimeAsync(notify, unexpected, probe);
             }
             finally
             {
                 lifetime.Cancel();
-                try { await IgnoreAsync(activations); }
+                try { await IgnoreAsync(Task.WhenAll(activations, maintenanceRequests)); }
                 finally
                 {
                     DisposeChild(web);
@@ -103,6 +114,75 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
 
         if (unexpected)
             throw new LauncherException("RUNTIME_EXIT", "A DevStation runtime process exited unexpectedly.");
+
+        void CheckMaintenance()
+        {
+            if (!probe && MaintenanceChannel.BlocksActivation(configuration, identity))
+                throw new LauncherException("MAINTENANCE_PENDING", "DevStation maintenance is in progress. Complete Setup before launching.");
+        }
+    }
+
+    private async Task AcceptMaintenanceAsync(NamedPipeServerStream listener)
+    {
+        MaintenanceChannel.Preview? consent = null;
+        var config = MaintenanceChannel.Store(configuration, identity);
+        while (!lifetime.IsCancellationRequested)
+        {
+            await listener.WaitForConnectionAsync(lifetime.Token);
+            try
+            {
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                budget.CancelAfter(TimeSpan.FromSeconds(10));
+                using var peer = WindowsPipe.Client(listener, identity);
+                var request = await ControlChannel.ReadFrameAsync<MaintenanceChannel.Request>(listener, budget.Token);
+                if (request.Generation != record.Generation || !MaintenanceChannel.Authorized(config, peer, record.InstallationId, request))
+                    continue;
+                await activation.WaitAsync(budget.Token);
+                MaintenanceChannel.Reply reply;
+                bool shutdown = false;
+                try
+                {
+                    if (phase != "running") reply = new("unavailable");
+                    else if (request.Operation == "preview")
+                    {
+                        var snapshot = await daemon!.Rpc!.RequestAsync("snapshot", null, budget.Token);
+                        string revision = Text(snapshot, "revision") ?? throw new InvalidDataException();
+                        consent = new(Guid.NewGuid().ToString("N"), revision, Environment.TickCount64 + 120_000);
+                        reply = new("preview", consent.Value, snapshot.GetProperty("workload"));
+                    }
+                    else if (request.Operation == "confirm" && consent is { } expected &&
+                        expected.Value == request.Confirmation && expected.Expires >= Environment.TickCount64)
+                    {
+                        consent = null;
+                        var acceptedRevision = await daemon!.Rpc!.RequestAsync("confirm", new { revision = expected.Revision }, budget.Token);
+                        shutdown = Text(acceptedRevision, "status") == "accepted";
+                        if (shutdown) phase = "stopping";
+                        reply = new(shutdown ? "accepted" : "changed");
+                    }
+                    else reply = new("changed");
+                }
+                finally { activation.Release(); }
+
+                try { await ControlChannel.WriteFrameAsync(listener, reply, budget.Token); }
+                finally
+                {
+                    if (shutdown)
+                    {
+                        responseFinished.TrySetResult();
+                        shutdownRequested.TrySetResult();
+                    }
+                }
+                byte[] unexpected = new byte[1];
+                _ = await listener.ReadAsync(unexpected, budget.Token);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
+                System.ComponentModel.Win32Exception or JsonException or InvalidDataException) { }
+            finally
+            {
+                try { listener.Disconnect(); }
+                catch (IOException) { }
+            }
+        }
     }
 
     private async Task StartRuntimeAsync()
@@ -148,7 +228,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         var listener = WindowsPipe.Listen(bootstrap.Name, identity);
         try
         {
-            var process = OwnedProcess.Create(package.Node, arguments, package.Root, configuration.RuntimeEnvironment());
+            var process = OwnedProcess.Create(package.Node, arguments, package.Root, configuration.RuntimeEnvironment(role));
             var child = new Child(process, TcpOwnership.Client(process, port));
             if (role == "daemon") daemon = child;
             else web = child;
@@ -326,7 +406,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         }
     }
 
-    private async Task StopRuntimeAsync(Action<string> notify, bool unexpected)
+    private async Task StopRuntimeAsync(Action<string> notify, bool unexpected, bool probe)
     {
         if (daemon is null && web is null)
         {
@@ -371,6 +451,9 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         }
         catch (System.ComponentModel.Win32Exception) { store.Log("LISTENER_CHECK_FAILED"); }
         store.Clear();
+        if (probe && (forced || !webGraceful || !daemonGraceful ||
+            TcpOwnership.PortOccupied(record.WebPort) || TcpOwnership.PortOccupied(record.DaemonPort)))
+            throw new LauncherException("PROBE_CLEANUP", "The setup readiness probe could not verify a clean shutdown.");
     }
 
     private static async Task<bool> DrainAsync(Child? child, int millis, CancellationToken stop)
@@ -446,7 +529,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                     await activation.WaitAsync(budget.Token);
                     try
                     {
-                        if (phase == "running")
+                        if (phase == "running" && !MaintenanceChannel.BlocksActivation(configuration, identity))
                         {
                             await RequireDaemonAsync(budget.Token);
                             await RequireHomeAsync(budget.Token);
@@ -471,7 +554,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                     throw new InvalidDataException("Unexpected activation data.");
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
-                System.ComponentModel.Win32Exception or JsonException) { }
+                System.ComponentModel.Win32Exception or JsonException or InvalidDataException) { }
             finally
             {
                 try { listener.Disconnect(); }

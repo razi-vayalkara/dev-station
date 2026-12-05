@@ -1,4 +1,3 @@
-﻿using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -11,7 +10,8 @@ internal sealed class LauncherException(string code, string message) : Exception
     internal string Code { get; } = code;
 }
 
-internal sealed record Installation(Guid Id, string Root, int WebPort, int DaemonPort);
+internal sealed record Installation(Guid Id, string Root, int WebPort, int DaemonPort, DatabaseBinding? Database = null,
+    Guid Generation = default);
 internal sealed record Secrets(string DatabaseUrl, string DaemonToken, string EnvironmentKey);
 
 internal sealed class LauncherConfiguration
@@ -22,21 +22,30 @@ internal sealed class LauncherConfiguration
     internal string State => Path.Combine(DataRoot, "State");
     internal string Logs => Path.Combine(DataRoot, "Logs");
     internal string Browser => Path.Combine(DataRoot, "Browser");
+    private string? CaFile { get; }
 
-    internal LauncherConfiguration(string root, Installation installation, Secrets secrets)
+    internal LauncherConfiguration(string root, Installation installation, Secrets secrets, string? caFile = null)
     {
         DataRoot = root;
         Installation = installation;
         Secrets = secrets;
+        CaFile = caFile;
     }
 
-    internal static LauncherConfiguration Load(string runtimeRoot, string[] arguments, LogonIdentity identity)
+    internal static LauncherConfiguration Load(string runtimeRoot, string[] arguments, string userSid)
     {
         string directory = "DevStation";
+        bool legacyFixture = false;
         if (arguments.Length == 2 && arguments[0] == "--test-config" &&
             Guid.TryParseExact(arguments[1], "N", out var fixture))
         {
             directory = "DevStation.Test." + fixture.ToString("N");
+            legacyFixture = true;
+        }
+        else if (arguments.Length == 2 && arguments[0] == "--test-secure-config" &&
+            Guid.TryParseExact(arguments[1], "N", out var secureFixture))
+        {
+            directory = "DevStation.StageC." + secureFixture.ToString("N");
         }
         else if (arguments.Length != 0)
         {
@@ -46,15 +55,48 @@ internal sealed class LauncherConfiguration
         try
         {
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (arguments.Length == 0)
+            {
+                string relative = Path.GetRelativePath(localAppData, runtimeRoot);
+                string[] parts = relative.Split(Path.DirectorySeparatorChar);
+                const string prefix = "DevStation.StageD.";
+                if (parts.Length >= 3 && parts[0].StartsWith(prefix, StringComparison.Ordinal) &&
+                    Guid.TryParseExact(parts[0][prefix.Length..], "N", out var installFixture) && parts[1] == "Programs")
+                    directory = prefix + installFixture.ToString("N");
+            }
             string root = SafePaths.Canonical(Path.Combine(localAppData, directory));
+            if (!legacyFixture)
+            {
+                var installed = new ConfigurationStore(root, new SecurityIdentifier(userSid)).Read();
+                var registration = installed.Registration;
+                if (!registration.RuntimeRoot.Equals(runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException();
+                return new LauncherConfiguration(root,
+                    new(registration.InstallationId, registration.RuntimeRoot, registration.WebPort, registration.DaemonPort,
+                        registration.Database, registration.Generation),
+                    new(registration.Database.Url(installed.Secrets.RuntimePassword), installed.Secrets.DaemonAuthToken,
+                        installed.Secrets.EnvironmentEncryptionKey), installed.CaFile);
+            }
+            return LoadLegacy(runtimeRoot, root, userSid);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or ArgumentException or FormatException or System.ComponentModel.Win32Exception or KeyNotFoundException)
+        {
+            throw new LauncherException("INVALID_CONFIGURATION",
+                "DevStation could not validate its installation registration or protected credentials. Repair the configuration for this Windows account.");
+        }
+    }
+
+    internal static LauncherConfiguration LoadLegacy(string? runtimeRoot, string root, string sid)
+    {
             string config = Path.Combine(root, "Config");
             SafePaths.Verify(root, directory: true);
             foreach (string child in new[] { root, config, Path.Combine(root, "State"), Path.Combine(root, "Logs"), Path.Combine(root, "Browser") })
             {
                 SafePaths.Verify(child, directory: true);
-                ValidateAccess(new DirectoryInfo(child).GetAccessControl(), identity.UserSid, directory: true);
+                ValidateAccess(new DirectoryInfo(child).GetAccessControl(), sid, directory: true);
             }
-            byte[] settings = ReadPrivate(Path.Combine(config, "installation.json"), identity.UserSid, 16 * 1024);
+            byte[] settings = ReadPrivate(Path.Combine(config, "installation.json"), sid, 16 * 1024);
             using var registration = ParseObject(settings, "schemaVersion", "installationId", "runtimeRoot", "webPort", "daemonPort");
             var record = registration.RootElement;
             Guid id = record.GetProperty("installationId").GetGuid();
@@ -63,11 +105,11 @@ internal sealed class LauncherConfiguration
             int daemon = record.GetProperty("daemonPort").GetInt32();
             if (record.GetProperty("schemaVersion").GetInt32() != 1 || id == Guid.Empty ||
                 web is < 1 or > 65535 || daemon is < 1 or > 65535 || web == daemon ||
-                !registeredRoot.Equals(runtimeRoot, StringComparison.OrdinalIgnoreCase) ||
+                (runtimeRoot is not null && !registeredRoot.Equals(runtimeRoot, StringComparison.OrdinalIgnoreCase)) ||
                 !registeredRoot.Equals(SafePaths.Canonical(registeredRoot), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException();
 
-            byte[] protectedSecrets = ReadPrivate(Path.Combine(config, "secrets.bin"), identity.UserSid, 32 * 1024);
+            byte[] protectedSecrets = ReadPrivate(Path.Combine(config, "secrets.bin"), sid, 32 * 1024);
             byte[] clear = UserProtection.Unprotect(protectedSecrets);
             try
             {
@@ -99,13 +141,6 @@ internal sealed class LauncherConfiguration
             {
                 CryptographicOperations.ZeroMemory(clear);
             }
-        }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
-            InvalidOperationException or ArgumentException or FormatException or System.ComponentModel.Win32Exception)
-        {
-            throw new LauncherException("INVALID_CONFIGURATION",
-                "DevStation could not validate its installation registration or protected credentials. Repair the configuration for this Windows account.");
-        }
     }
 
     private static string RequiredText(JsonElement value, string name, int maximum)
@@ -156,7 +191,7 @@ internal sealed class LauncherConfiguration
         }
     }
 
-    internal Dictionary<string, string> RuntimeEnvironment()
+    internal Dictionary<string, string> RuntimeEnvironment(string role)
     {
         var env = StandardEnvironment();
         var install = Installation;
@@ -168,7 +203,23 @@ internal sealed class LauncherConfiguration
         env["DEVSTATION_WEB_PORT"] = install.WebPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         env["DATABASE_URL"] = Secrets.DatabaseUrl;
         env["DAEMON_AUTH_TOKEN"] = Secrets.DaemonToken;
-        env["DEVSTATION_ENV_ENCRYPTION_KEY"] = Secrets.EnvironmentKey;
+        if (role == "daemon") env["DEVSTATION_ENV_ENCRYPTION_KEY"] = Secrets.EnvironmentKey;
+        if (install.Database is DatabaseBinding binding)
+        {
+            env["DEVSTATION_DATABASE_MODE"] = "installed";
+            env["DEVSTATION_DATABASE_INSTALLATION_ID"] = install.Id.ToString("D");
+            env["DEVSTATION_DATABASE_NAME"] = binding.Selection.Database;
+            env["DEVSTATION_DATABASE_OID"] = binding.Oid;
+            env["DEVSTATION_DATABASE_CLUSTER"] = binding.Cluster;
+            env["DEVSTATION_DATABASE_HOST"] = binding.Selection.Host;
+            env["DEVSTATION_DATABASE_PORT"] = binding.Selection.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            env["DEVSTATION_DATABASE_TLS"] = binding.Selection.Tls;
+            if (CaFile is not null)
+            {
+                env["DEVSTATION_DATABASE_CA_FILE"] = CaFile;
+                env["DEVSTATION_DATABASE_CA_SHA256"] = binding.Selection.CaSha256!;
+            }
+        }
         return env;
     }
 
@@ -188,81 +239,4 @@ internal sealed class LauncherConfiguration
         }
         return result;
     }
-}
-
-internal static class SafePaths
-{
-    internal static string Canonical(string path)
-    {
-        if (!Path.IsPathFullyQualified(path) || path.Length < 3 || !char.IsAsciiLetter(path[0]) ||
-            path[1] != ':' || path[2] != '\\' || path.AsSpan(2).Contains(':'))
-            throw new IOException("Expected a local absolute path.");
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    }
-
-    internal static void Verify(string path, bool directory = false)
-    {
-        path = Canonical(path);
-        var attributes = File.GetAttributes(path);
-        if (attributes.HasFlag(FileAttributes.Directory) != directory || attributes.HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("Unexpected filesystem entry.");
-        for (string? parent = Path.GetDirectoryName(path); parent is not null; parent = Path.GetDirectoryName(parent))
-        {
-            var parentAttributes = File.GetAttributes(parent);
-            if (!parentAttributes.HasFlag(FileAttributes.Directory) || parentAttributes.HasFlag(FileAttributes.ReparsePoint))
-                throw new IOException("Unexpected parent directory.");
-        }
-    }
-
-    internal static byte[] ReadBounded(string path, int maximum)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        if (stream.Length is < 1 || stream.Length > maximum) throw new InvalidDataException();
-        var bytes = new byte[stream.Length];
-        stream.ReadExactly(bytes);
-        if (stream.ReadByte() != -1) throw new InvalidDataException();
-        return bytes;
-    }
-}
-
-internal static class UserProtection
-{
-    internal static byte[] Unprotect(byte[] encrypted)
-    {
-        var input = new Blob { Size = encrypted.Length, Data = Marshal.AllocHGlobal(encrypted.Length) };
-        try
-        {
-            Marshal.Copy(encrypted, 0, input.Data, input.Size);
-            OwnedProcess.Check(CryptUnprotectData(ref input, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, out var output));
-            try
-            {
-                if (output.Size is < 1 or > 16 * 1024) throw new InvalidDataException();
-                var clear = new byte[output.Size];
-                Marshal.Copy(output.Data, clear, 0, output.Size);
-                return clear;
-            }
-            finally
-            {
-                for (int i = 0; i < output.Size; i++) Marshal.WriteByte(output.Data, i, 0);
-                LocalFree(output.Data);
-            }
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(input.Data);
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Blob
-    {
-        internal int Size;
-        internal IntPtr Data;
-    }
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    private static extern bool CryptUnprotectData(ref Blob input, IntPtr description, IntPtr entropy, IntPtr reserved,
-        IntPtr prompt, int flags, out Blob clear);
-    [DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr allocation);
 }

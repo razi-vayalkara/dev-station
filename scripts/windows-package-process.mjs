@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { powershell } from "../daemon/src/terminals/powershell.ts"
 
 export { powershell }
@@ -21,6 +21,7 @@ export function controlledEnvironment(temp) {
     USERPROFILE: temp,
     APPDATA: temp,
     LOCALAPPDATA: temp,
+    PSModuleAnalysisCachePath: resolve(temp, "ModuleAnalysisCache"),
     NEXT_TELEMETRY_DISABLED: "1",
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
     CHECKPOINT_DISABLE: "1",
@@ -52,6 +53,7 @@ export function run(
     env,
     timeout = 60_000,
     capture = false,
+    exitCodeOnly = false,
     signal,
     allowedExitCodes = [0],
   } = {}
@@ -62,7 +64,11 @@ export function run(
       cwd,
       env,
       windowsHide: true,
-      stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+      stdio: exitCodeOnly
+        ? "ignore"
+        : capture
+          ? ["ignore", "pipe", "inherit"]
+          : "inherit",
     })
     let stderrReason
     let output = ""
@@ -105,7 +111,7 @@ export function run(
     child.once("close", (code, exitSignal) => {
       cleanup()
       if (allowedExitCodes.includes(code) && !stderrReason)
-        resolve(output.trim())
+        resolve(exitCodeOnly ? code : output.trim())
       else
         reject(
           new Error(

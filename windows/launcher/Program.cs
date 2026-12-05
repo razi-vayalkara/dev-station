@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Principal;
 
 namespace DevStation.Launcher;
 
@@ -28,17 +29,28 @@ internal static class Program
             string image = SafePaths.Canonical(Environment.ProcessPath ?? throw new IOException());
             string root = Path.GetDirectoryName(image) ?? throw new IOException();
             var identity = LogonIdentity.Current();
-            bool validateFixture = arguments is ["--validate-test-config", _];
-            if (validateFixture) arguments = ["--test-config", arguments[1]];
-            var config = LauncherConfiguration.Load(root, arguments, identity);
+            bool validateFixture = arguments is ["--validate-test-config" or "--validate-test-secure-config", _];
+            if (validateFixture)
+                arguments = [arguments[0] == "--validate-test-config" ? "--test-config" : "--test-secure-config", arguments[1]];
+            bool probe = arguments is ["--installation-probe"];
+            var config = LauncherConfiguration.Load(root, probe ? [] : arguments, identity.UserSid);
             if (validateFixture)
             {
                 WriteStatus("CONFIGURATION_VALID");
                 return 0;
             }
+            if (config.Installation.Database is not null)
+            {
+                try { InstallationActivation.Authorize(new ConfigurationStore(config.DataRoot, new SecurityIdentifier(identity.UserSid)), config.Installation, root, probe); }
+                catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                    System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
+                {
+                    return Fail("INSTALLATION_PENDING", "DevStation installation has not been verified. Complete setup or use maintenance before launching.");
+                }
+            }
             store = new InstanceStore(config, identity);
             var package = RuntimePackage.Verify(root);
-            await new RuntimeController(config, package, identity).RunAsync(Notify);
+            await new RuntimeController(config, package, identity).RunAsync(Notify, probe);
             return 0;
         }
         catch (LauncherException error)

@@ -123,4 +123,33 @@ export async function stageWindowsLauncher(root, stage, version, options) {
     size <= 100 * 1024 * 1024,
     "Launcher bundle exceeded the 100 MiB review threshold"
   )
+
+  const setupProject = join(
+    root,
+    "windows",
+    "installer",
+    "helper",
+    "DevStation.Setup.csproj"
+  )
+  const setupStage = join(stage, "installer")
+  await invoke([
+    "restore",
+    setupProject,
+    "--source",
+    "https://api.nuget.org/v3/index.json",
+  ])
+  await invoke([
+    "publish",
+    setupProject,
+    "--no-restore",
+    "--disable-build-servers",
+    "--configuration",
+    "Release",
+    "--output",
+    setupStage,
+    `-p:Version=${version}`,
+  ])
+  const setup = join(setupStage, "DevStation.Setup.exe")
+  await verifyX64Executable(setup)
+  await verifyLauncherVersion(setup, version, { ...options, cwd: project })
 }

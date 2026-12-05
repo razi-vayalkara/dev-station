@@ -163,7 +163,7 @@ export async function verifyNodeExecutable(path) {
   )
 }
 
-export async function verifyX64Executable(path) {
+export async function verifyX64Executable(path, { unsigned = false } = {}) {
   const file = await open(path, "r")
   try {
     const dos = Buffer.alloc(64)
@@ -186,6 +186,22 @@ export async function verifyX64Executable(path) {
     assert.equal(pe.readUInt32LE(0), 0x4550, `Invalid PE signature: ${path}`)
     assert.equal(pe.readUInt16LE(4), 0x8664, `Expected x64 binary: ${path}`)
     assert.equal(pe.readUInt16LE(24), 0x20b, `Expected PE32+ binary: ${path}`)
+    if (unsigned) {
+      const certificateDirectory = Buffer.alloc(8)
+      const offset = 112 + 4 * 8
+      assert(pe.readUInt16LE(20) >= offset + certificateDirectory.length)
+      const { bytesRead } = await file.read(
+        certificateDirectory,
+        0,
+        certificateDirectory.length,
+        dos.readUInt32LE(60) + 24 + offset
+      )
+      assert.equal(bytesRead, certificateDirectory.length)
+      assert(
+        certificateDirectory.every((byte) => byte === 0),
+        `Expected unsigned PE certificate directory: ${path}`
+      )
+    }
   } finally {
     await file.close()
   }

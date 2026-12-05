@@ -1,0 +1,60 @@
+name: Windows installer preflight
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      runtime-artifact-id:
+        required: true
+        type: string
+      archive-sha256:
+        required: true
+        type: string
+      manifest-sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Shared installer prerequisites
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Download this run's verified runtime
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 4
+        with:
+          artifact-ids: ${{ inputs.runtime-artifact-id }}
+          path: dist/installer-ci
+      - name: Verify runtime transport and inventory
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        timeout-minutes: 5
+        env:
+          ARCHIVE_SHA: ${{ inputs.archive-sha256 }}
+          MANIFEST_SHA: ${{ inputs.manifest-sha256 }}
+        run: |
+          node scripts/verify-windows-installer.mjs import-runtime --archive dist/installer-ci/runtime.tar --archive-sha256 $env:ARCHIVE_SHA --manifest-sha256 $env:MANIFEST_SHA
+          exit $LASTEXITCODE
+      - name: Verify shared installer prerequisites under the hosted restricted token
+        shell: powershell
+        timeout-minutes: 8
+        env:
+          DEVSTATION_PREFLIGHT_TOKEN_DIAGNOSTICS: "1"
+        run: |
+          $command = @('scripts/verify-windows-installer-preflight.mjs')
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') {
+            $command += @('--runtime', 'dist/package/windows-x64')
+          }
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE

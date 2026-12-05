@@ -9,6 +9,7 @@ import type {
 import { getProject } from "../../../lib/persistence/projects.ts"
 import { NativeTerminal } from "./native.ts"
 import { powershell, powershellArguments } from "./powershell.ts"
+import { createChildEnvironment } from "../process/environment.ts"
 import {
   inspectDirectory,
   inspectRegisteredProjectRoot,
@@ -20,8 +21,6 @@ const MAX_SESSIONS = 16,
   MAX_RETAINED = 2 * 1024 * 1024
 const COMPLETED_TTL_MS = 5 * 60_000,
   DETACHED_TTL_MS = 30 * 60_000
-const FILTERED_ENV =
-  /^(?:DEVSTATION_|DAEMON_|(?:TEST_)?DATABASE_URL$|DIRECT_URL$|PGPASSWORD$|PRISMA_)/i
 
 interface OutputChunk {
   sequence: number
@@ -64,8 +63,13 @@ export class TerminalManager extends EventEmitter {
   workload() {
     return {
       revision: this.workloadRevision,
-      pending: Math.max(0, this.pending - [...this.sessions.values()]
-        .filter(({ metadata }) => metadata.status === "STARTING").length),
+      pending: Math.max(
+        0,
+        this.pending -
+          [...this.sessions.values()].filter(
+            ({ metadata }) => metadata.status === "STARTING"
+          ).length
+      ),
       entries: this.list()
         .filter(({ status }) => !["EXITED", "FAILED"].includes(status))
         .map(({ instanceId, name, status }) => ({ instanceId, name, status })),
@@ -204,11 +208,7 @@ export class TerminalManager extends EventEmitter {
         dimensions,
         exit: null,
       }
-      const env = Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([key, value]) => value !== undefined && !FILTERED_ENV.test(key)
-        )
-      ) as NodeJS.ProcessEnv
+      const env = createChildEnvironment(process.env)
       const native = new NativeTerminal({
         executable: powershell,
         arguments: powershellArguments,
@@ -391,8 +391,12 @@ export class TerminalManager extends EventEmitter {
         .map((r) => this.terminate(r.metadata.id))
     )
     return {
-      verified: this.pending === 0 && outcomes.every((result) =>
-        result.status === "fulfilled" && result.value.exit?.cleanupVerified),
+      verified:
+        this.pending === 0 &&
+        outcomes.every(
+          (result) =>
+            result.status === "fulfilled" && result.value.exit?.cleanupVerified
+        ),
     }
   }
 

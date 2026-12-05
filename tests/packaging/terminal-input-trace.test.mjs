@@ -26,6 +26,9 @@ test("exact PowerShell result survives cursor positioning and a redrawn prompt",
   const { screen, write } = fixture(t)
   await write(prompt)
   assert(screen.hasPrompt())
+  assert(screen.hasPrompt(prompt))
+  const recoveryPrompt = "PS interrupt_0123456789ab>"
+  assert.equal(screen.hasPrompt(recoveryPrompt), false)
   screen.markEnter(marker, pid)
   // Paint a wrong last digit, correct it in place, and move to the next
   // row with CUP. There is no literal newline between result and prompt.
@@ -34,6 +37,7 @@ test("exact PowerShell result survives cursor positioning and a redrawn prompt",
   assert.equal(screen.hasResult(), false)
   await write(">")
   assert.equal(screen.hasResult(), true)
+  assert(screen.hasText(result))
   const old = terminalOutputSummary(marker)
   old.markEnter()
   old.observe(Buffer.from(redraw + prompt))
@@ -42,6 +46,10 @@ test("exact PowerShell result survives cursor positioning and a redrawn prompt",
   assert(evidence.includes("RESULT"))
   assert(evidence.includes("[3;1H"))
   assert(!evidence.includes("fixture"))
+  await write(`\r\n\x1b[32m${recoveryPrompt.slice(0, -1)}`, 1)
+  assert.equal(screen.hasPrompt(recoveryPrompt), false)
+  await write("\x1b[0m>", 1)
+  assert(screen.hasPrompt(recoveryPrompt))
 })
 
 test("soft wraps and split UTF-8 or ANSI bytes preserve both logical lines", async (t) => {
