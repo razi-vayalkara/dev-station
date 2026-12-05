@@ -29,8 +29,14 @@ internal sealed class RuntimeRpc : IDisposable
         if (!requests.TryAdd(id, completion)) throw new InvalidOperationException();
         try
         {
-            await channel.SendAsync(new { id, operation, data }, deadline.Token);
-            return await completion.Task.WaitAsync(deadline.Token);
+            try { await channel.SendAsync(new { id, operation, data }, deadline.Token); }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested && completion.Task.IsCompletedSuccessfully)
+            {
+                // An authenticated reply proves the peer received the request.
+            }
+            // ReceiveAsync completes each pending request on disconnect. Keep that
+            // result ordered ahead of EOF when the peer closes after its final reply.
+            return await completion.Task.WaitAsync(stop);
         }
         finally
         {

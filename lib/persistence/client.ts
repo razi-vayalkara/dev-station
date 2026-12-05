@@ -1,7 +1,9 @@
 import { PrismaPg } from "@prisma/adapter-pg"
+import pg from "pg"
 
 import { PrismaClient } from "../../generated/prisma/client.ts"
 import { getDatabaseUrl } from "./environment.ts"
+import { installedDatabasePoolConfig } from "./installed-database.ts"
 
 const globalDatabase = globalThis as typeof globalThis & {
   devstationPrisma?: PrismaClient
@@ -14,7 +16,17 @@ export function createDatabaseClient(databaseUrl: string): PrismaClient {
 }
 
 export function getDatabaseClient(): PrismaClient {
-  globalDatabase.devstationPrisma ??= createDatabaseClient(getDatabaseUrl())
+  if (!globalDatabase.devstationPrisma) {
+    const installed = installedDatabasePoolConfig(process.env)
+    globalDatabase.devstationPrisma = installed
+      ? new PrismaClient({
+          adapter: new PrismaPg(new pg.Pool(installed), {
+            disposeExternalPool: true,
+            schema: "public",
+          }),
+        })
+      : createDatabaseClient(getDatabaseUrl())
+  }
 
   return globalDatabase.devstationPrisma
 }

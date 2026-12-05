@@ -1,0 +1,132 @@
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import test from "node:test"
+import {
+  compileInstaller,
+  installerPayloadFiles,
+  verifiedInstallerInput,
+  verifyProductionInstallerManifest,
+} from "../../scripts/package-windows-installer.mjs"
+import { migrationInventory } from "../../scripts/windows-installer-migrations.mjs"
+import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
+
+test("installer excludes dependency tests without classifying scoped package names as test directories", () => {
+  const files = [
+    "node_modules/@standard-schema/spec/dist/index.js",
+    "node_modules/zod/src/v4/classic/tests/parse.test.ts",
+    "node_modules/a/node_modules/json-schema-traverse/spec/index.spec.js",
+    "node_modules/safe-regex2/test/basic.js",
+    "node_modules/zod/LICENSE",
+    "runtime.env.example",
+  ].map((path) => ({ path }))
+  assert.deepEqual(installerPayloadFiles(files), [files[0], files[4], files[5]])
+})
+
+test("installer refuses workspace secrets, source-control metadata and project tests", () => {
+  for (const path of [
+    ".env",
+    ".env.production",
+    "public/.git/config",
+    "node_modules/a/.npmrc",
+  ]) {
+    assert.throws(
+      () => installerPayloadFiles([{ path }]),
+      /Development or workspace file/
+    )
+  }
+  for (const path of ["tests/fixture.json", "scripts/installer.test.mjs"]) {
+    assert.throws(() => installerPayloadFiles([{ path }]), /Project test file/)
+  }
+})
+
+test("installer rejects an unpinned or redirected runtime before compilation", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "stage-a-test-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = join(root, "package")
+  await mkdir(runtime)
+  await writeFile(join(runtime, "runtime-manifest.json"), "{}")
+  await assert.rejects(
+    verifiedInstallerInput(runtime, "a".repeat(64), "b".repeat(40)),
+    /Input runtime manifest digest mismatch/
+  )
+  const redirected = join(root, "redirected")
+  await symlink(
+    runtime,
+    redirected,
+    process.platform === "win32" ? "junction" : "dir"
+  )
+  await assert.rejects(
+    verifiedInstallerInput(redirected, "a".repeat(64), "b".repeat(40)),
+    /Redirected runtime root/
+  )
+})
+
+test("production installer rejects fixture versions and synthetic or modified migrations", async () => {
+  const root = new URL("../../", import.meta.url)
+  const { version } = await readJson(new URL("package.json", root))
+  const migrations = (await migrationInventory()).map(
+    ({ name }) => `prisma/migrations/${name}/migration.sql`
+  )
+  const files = await Promise.all(
+    [
+      ...migrations,
+      "prisma/migrations/migration_lock.toml",
+      "prisma/schema.prisma",
+      "scripts/windows-installer-schema.json",
+    ].map(async (path) => ({ path, sha256: await sha256(new URL(path, root)) }))
+  )
+  const manifest = { build: { version, migrations }, files }
+  await verifyProductionInstallerManifest(manifest)
+  await assert.rejects(
+    verifyProductionInstallerManifest({
+      ...manifest,
+      build: { ...manifest.build, version: `${version}-fixture` },
+    }),
+    /requires the checkout package version/
+  )
+  await assert.rejects(
+    verifyProductionInstallerManifest({
+      ...manifest,
+      build: {
+        ...manifest.build,
+        migrations: [...migrations, "prisma/migrations/fixture/migration.sql"],
+      },
+    }),
+    /migration inventory differs/
+  )
+  files[0].sha256 = "a".repeat(64)
+  await assert.rejects(
+    verifyProductionInstallerManifest(manifest),
+    /input differs from the checkout/
+  )
+})
+
+test("fixture ID must be isolated and cannot select an existing product AppId or path", async () => {
+  for (const FixtureId of [
+    "{F38C34E1-67D9-471D-B659-4BBA88712C91}",
+    "..\\DevStation",
+    "production",
+  ]) {
+    await assert.rejects(
+      compileInstaller("unused", "unused", { FixtureId }),
+      /regular expression/
+    )
+    await assert.rejects(
+      compileInstaller("unused", "unused", { InstallFixtureId: FixtureId }),
+      /regular expression/
+    )
+  }
+  await assert.rejects(
+    compileInstaller("unused", "unused", {
+      FixtureId: "a".repeat(32),
+      InstallFixtureId: "b".repeat(32),
+    }),
+    /Select one fixture identity/
+  )
+  await assert.rejects(
+    compileInstaller("unused", "unused", { FixtureVersion: "0.0.2" }),
+    /version override requires a disposable fixture/
+  )
+})

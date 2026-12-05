@@ -5,7 +5,17 @@ const SECRET_NAMES = new Set([
   "DEVSTATION_DAEMON_AUTH_TOKEN",
   "DEVSTATION_DATABASE_URL",
   "PGPASSWORD",
+  "PGPASSFILE",
+  "PGSSLKEY",
+  "PGSSLCERT",
+  "PGSSLROOTCERT",
+  "DIRECT_URL",
 ])
+const runtimeSecret = (key: string) =>
+  SECRET_NAMES.has(key) ||
+  key.startsWith("DEVSTATION_") ||
+  key.startsWith("DAEMON_") ||
+  key.startsWith("PRISMA_")
 
 function environmentKey(value: string, platform: NodeJS.Platform): string {
   return platform === "win32" ? value.toUpperCase() : value
@@ -20,15 +30,10 @@ export function createChildEnvironment(
   const result: Record<string, string | undefined> = {}
   for (const [name, value] of Object.entries(source)) {
     const key = environmentKey(name, platform)
-    if (
-      SECRET_NAMES.has(key) ||
-      key.startsWith("DEVSTATION_") ||
-      key.startsWith("DAEMON_")
-    )
-      continue
+    if (runtimeSecret(key.toUpperCase())) continue
     result[name] = value
   }
-  if (port) {
+  if (port && !runtimeSecret(port.name.toUpperCase())) {
     const wanted = environmentKey(port.name, platform)
     for (const name of Object.keys(result)) {
       if (environmentKey(name, platform) === wanted) delete result[name]
@@ -37,7 +42,12 @@ export function createChildEnvironment(
   }
   for (const [name, value] of Object.entries(overrides)) {
     const wanted = environmentKey(name, platform)
-    if (isProtectedEnvironmentKey(name) || SECRET_NAMES.has(wanted)) continue
+    if (
+      isProtectedEnvironmentKey(name) ||
+      (name.toUpperCase() !== "DEVSTATION_TEST_PROFILE" &&
+        runtimeSecret(name.toUpperCase()))
+    )
+      continue
     for (const inherited of Object.keys(result)) {
       if (environmentKey(inherited, platform) === wanted)
         delete result[inherited]

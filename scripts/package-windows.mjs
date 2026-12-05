@@ -48,11 +48,19 @@ import { stageWindowsLauncher } from "./build-windows-launcher.mjs"
 const root = await realpath(fileURLToPath(new URL("../", import.meta.url)))
 const dist = join(root, "dist")
 const outputParent = join(dist, "package")
-const output = join(outputParent, "windows-x64")
-const lockPath = join(outputParent, ".building")
 const { values } = parseArgs({
-  options: { "node-archive": { type: "string" } },
+  options: {
+    "node-archive": { type: "string" },
+    "fixture-version": { type: "string" },
+  },
 })
+const fixtureVersion = values["fixture-version"]
+if (fixtureVersion) assert.match(fixtureVersion, /^\d{1,5}\.\d{1,5}\.\d{1,5}$/)
+const output = join(
+  outputParent,
+  fixtureVersion ? "windows-x64-fixture-" + fixtureVersion : "windows-x64"
+)
+const lockPath = join(outputParent, ".building")
 assert(
   process.platform === "win32" && process.arch === "x64",
   "Packaging requires Windows x64 Node.js"
@@ -285,6 +293,10 @@ async function stageSource(stage) {
     entryPoints.web.path,
     entryPoints.migrate.config,
     "next.config.ts",
+    "prisma7.installer.config.ts",
+    "scripts/windows-installer-database.mjs",
+    "scripts/windows-installer-migrations.mjs",
+    "scripts/windows-installer-schema.json",
   ]
   const seen = new Set(["package.json"])
   while (pending.length) {
@@ -425,6 +437,20 @@ try {
     metadata.version,
     "Source package and lockfile version mismatch"
   )
+  if (fixtureVersion) {
+    const source = metadata.version.split(".").map(Number)
+    const supplied = fixtureVersion.split(".").map(Number)
+    const changed = supplied.findIndex((part, index) => part !== source[index])
+    assert(
+      changed >= 0 &&
+        supplied[changed] > source[changed] &&
+        supplied.every((part) => part <= 65535),
+      "Fixture version must be newer than the production version"
+    )
+    metadata.version = fixtureVersion
+    lock.version = fixtureVersion
+    lock.packages[""].version = fixtureVersion
+  }
   assert.equal(
     metadata.devDependencies.prisma,
     metadata.dependencies["@prisma/client"]
@@ -473,6 +499,13 @@ try {
     await copy(root, stage, path)
   for (const path of await fileList(daemon)) {
     await copy(daemon, join(stage, "dist"), path)
+  }
+  if (fixtureVersion) {
+    const daemonPackage = join(stage, "dist", "package.json")
+    await writeJson(daemonPackage, {
+      ...(await readJson(daemonPackage)),
+      version: fixtureVersion,
+    })
   }
   for (const path of helpers) await copy(root, stage, path)
   for (const path of await fileList(root, "public")) {

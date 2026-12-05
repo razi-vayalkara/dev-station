@@ -1,4 +1,9 @@
 import { getDatabaseClient } from "../../../lib/persistence/client.ts"
+import {
+  INSTALLED_READINESS_QUERY,
+  type InstalledDatabaseIdentity,
+  verifyInstalledDatabaseIdentity,
+} from "../../../lib/persistence/installed-database.ts"
 
 export interface ReadinessResult {
   ready: boolean
@@ -10,6 +15,16 @@ export type DatabaseProbe = () => Promise<unknown>
 
 export async function probeDatabase(): Promise<unknown> {
   const database = getDatabaseClient()
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.DEVSTATION_DATABASE_MODE === "installed"
+  ) {
+    const [identity] = await database.$queryRawUnsafe<
+      InstalledDatabaseIdentity[]
+    >(INSTALLED_READINESS_QUERY)
+    verifyInstalledDatabaseIdentity(process.env, identity)
+    return
+  }
   return database.$queryRaw`SELECT 1`
 }
 
@@ -40,10 +55,12 @@ export function createDatabaseReadinessCheck(
             : { ready: false, latencyMs: latency(), reason: "unavailable" }
         )
       }
-      void Promise.resolve().then(probe).then(
-        () => finish(true),
-        () => finish(false)
-      )
+      void Promise.resolve()
+        .then(probe)
+        .then(
+          () => finish(true),
+          () => finish(false)
+        )
     })
     return current
   }
