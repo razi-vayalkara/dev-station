@@ -19,7 +19,33 @@ import {
 } from "../../scripts/package-windows-installer.mjs"
 import { withSmokeCleanup } from "../../scripts/windows-launcher-fixtures.mjs"
 import { migrationInventory } from "../../scripts/windows-installer-migrations.mjs"
+import { powershell, run } from "../../scripts/windows-package-process.mjs"
 import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
+import { fileURLToPath } from "node:url"
+
+test(
+  "restricted token default DACL preserves same-account child access and existing ACEs",
+  {
+    skip: process.platform !== "win32",
+  },
+  async () => {
+    await run(
+      powershell,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        fileURLToPath(
+          new URL("./fixtures/restricted-token-dacl.ps1", import.meta.url)
+        ),
+        process.execPath,
+      ],
+      { timeout: 30_000 }
+    )
+  }
+)
 
 test("installer cleanup waits for archive work after a bridge failure", async () => {
   const primary = new Error("Injected MSBuild failure")
