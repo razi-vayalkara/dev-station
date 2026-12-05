@@ -5,6 +5,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -15,7 +16,12 @@ import {
 import { basename, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { run, powershell, system32 } from "./windows-package-process.mjs"
+import {
+  controlledEnvironment,
+  run,
+  powershell,
+  system32,
+} from "./windows-package-process.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
 import {
   manifestName,
@@ -35,6 +41,7 @@ const toolCache = join(installerRoot, "dist", "installer-tools")
 const script = join(installerRoot, "windows", "installer", "DevStation.iss")
 const versionFile = join(installerRoot, "package.json")
 const pathKey = (path) => resolve(path).toLowerCase()
+const bridgeSdk = "10.0.26100.0"
 
 async function realDirectory(path) {
   await mkdir(path, { recursive: true })
@@ -367,37 +374,170 @@ export async function prepareArchive(workspace, source, manifest) {
   }
 }
 
-export async function buildSetupBridge(workspace) {
+export async function joinInstallerPreparation(operations) {
+  try {
+    return await Promise.all(operations)
+  } catch (primary) {
+    const results = await Promise.allSettled(operations)
+    const otherFailures = results
+      .filter(
+        ({ status, reason }) => status === "rejected" && reason !== primary
+      )
+      .map(({ reason }) => reason)
+    if (otherFailures.length)
+      throw new AggregateError(
+        [primary, ...otherFailures],
+        "Installer preparation failed"
+      )
+    throw primary
+  }
+}
+
+export function verifyBridgeCompiler(provenance) {
+  assert.equal(provenance.platformToolset, "v143")
+  assert.match(provenance.toolsVersion, /^14\.44\.\d+$/)
+  assert.match(provenance.compilerVersion, /^19\.44\.\d+\.\d+$/)
+  assert.match(provenance.visualStudioVersion, /^(17|18)\.\d+\.\d+\.\d+$/)
+  assert.equal(provenance.windowsSdk, bridgeSdk)
+  assert.equal(provenance.architecture, "x64")
+  assert.equal(provenance.publisher, "Microsoft Corporation")
+  assert.match(provenance.sha256, /^[a-f0-9]{64}$/)
+}
+
+async function installedFile(path) {
+  const entry = await stat(path).catch((error) => {
+    if (error.code !== "ENOENT") throw error
+  })
+  return entry?.isFile() === true
+}
+
+export async function resolveBridgeCompiler(workspace) {
+  const programFiles =
+    process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)"
+  const sdk = join(programFiles, "Windows Kits", "10")
+  for (const path of [
+    join(sdk, "Include", bridgeSdk, "um", "Windows.h"),
+    join(sdk, "Lib", bridgeSdk, "um", "x64", "kernel32.lib"),
+    join(sdk, "Lib", bridgeSdk, "ucrt", "x64", "ucrt.lib"),
+  ]) {
+    assert(
+      await installedFile(path),
+      `Install Windows SDK ${bridgeSdk} with x64 desktop tools. Missing: ${path}`
+    )
+  }
+  const vswhere = join(
+    programFiles,
+    "Microsoft Visual Studio",
+    "Installer",
+    "vswhere.exe"
+  )
+  assert(
+    await installedFile(vswhere),
+    "Install Visual Studio Build Tools with MSVC v143 14.44 x64 and Windows SDK 10.0.26100.0 (vswhere.exe is missing)."
+  )
+  const instances = JSON.parse(
+    await run(
+      vswhere,
+      [
+        "-products",
+        "*",
+        "-requires",
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+        "-format",
+        "json",
+        "-utf8",
+      ],
+      { cwd: workspace, capture: true }
+    )
+  )
+  instances.sort(
+    (a, b) =>
+      b.installationVersion.localeCompare(a.installationVersion, "en", {
+        numeric: true,
+      }) || a.installationPath.localeCompare(b.installationPath, "en")
+  )
+  const inventory = []
+  for (const { installationPath, installationVersion } of instances) {
+    const toolsRoot = join(installationPath, "VC", "Tools", "MSVC")
+    const tools = await readdir(toolsRoot).catch((error) => {
+      if (error.code !== "ENOENT") throw error
+      return []
+    })
+    inventory.push({ installationVersion, tools })
+    if (!/^(17|18)\./.test(installationVersion)) continue
+    const msbuild = join(
+      installationPath,
+      "MSBuild",
+      "Current",
+      "Bin",
+      "amd64",
+      "MSBuild.exe"
+    )
+    if (!(await installedFile(msbuild))) continue
+    for (const toolsVersion of tools
+      .filter((name) => /^14\.44\.\d+$/.test(name))
+      .sort((a, b) => b.localeCompare(a, "en", { numeric: true }))) {
+      const compilerDir = join(toolsRoot, toolsVersion, "bin", "Hostx64", "x64")
+      const compiler = join(compilerDir, "cl.exe")
+      if (
+        !(await installedFile(compiler)) ||
+        !(await installedFile(join(compilerDir, "link.exe")))
+      )
+        continue
+      await verifyX64Executable(compiler)
+      const identity = JSON.parse(
+        await run(
+          powershell,
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            [
+              "$compiler = Get-Item -LiteralPath $env:DEVSTATION_BRIDGE_COMPILER",
+              "$signature = Get-AuthenticodeSignature -LiteralPath $compiler.FullName",
+              "if ($signature.Status -ne 'Valid') { throw 'Invalid MSVC compiler signature' }",
+              "@{ version = $compiler.VersionInfo.FileVersion; publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } | ConvertTo-Json -Compress",
+            ].join("; "),
+          ],
+          {
+            cwd: workspace,
+            env: {
+              ...controlledEnvironment(workspace),
+              DEVSTATION_BRIDGE_COMPILER: compiler,
+            },
+            capture: true,
+            timeout: 15_000,
+          }
+        )
+      )
+      const provenance = {
+        platformToolset: "v143",
+        toolsVersion,
+        compilerVersion: identity.version,
+        visualStudioVersion: installationVersion,
+        windowsSdk: bridgeSdk,
+        architecture: "x64",
+        publisher: identity.publisher,
+        sha256: await sha256(compiler),
+      }
+      verifyBridgeCompiler(provenance)
+      return { msbuild, compilerDir, provenance }
+    }
+  }
+  throw new Error(
+    `Install MSVC v143 14.44 x64 (VS 2022 v17.14 component) and Windows SDK ${bridgeSdk}. Discovered Visual Studio toolchains: ${JSON.stringify(inventory)}`
+  )
+}
+
+export async function buildSetupBridge(workspace, toolchain) {
+  const { msbuild, compilerDir, provenance } =
+    toolchain ?? (await resolveBridgeCompiler(workspace))
   const project = join(
     installerRoot,
     "windows",
     "installer",
     "bridge",
     "DevStation.SetupBridge.vcxproj"
-  )
-  const vswhere = join(
-    process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)",
-    "Microsoft Visual Studio",
-    "Installer",
-    "vswhere.exe"
-  )
-  const candidates = await run(
-    vswhere,
-    [
-      "-latest",
-      "-products",
-      "*",
-      "-requires",
-      "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-      "-find",
-      "MSBuild\\Current\\Bin\\amd64\\MSBuild.exe",
-    ],
-    { cwd: workspace, capture: true }
-  )
-  const msbuild = candidates.trim()
-  assert(
-    msbuild && !msbuild.includes("\n"),
-    "Visual Studio x64 build tools are required"
   )
   const output = join(workspace, "bridge")
   await run(
@@ -408,6 +548,12 @@ export async function buildSetupBridge(workspace) {
       "/v:minimal",
       "/p:Configuration=Release",
       "/p:Platform=x64",
+      "/p:PreferredToolArchitecture=x64",
+      `/p:PlatformToolset=${provenance.platformToolset}`,
+      `/p:VCToolsVersion=${provenance.toolsVersion}`,
+      `/p:WindowsTargetPlatformVersion=${provenance.windowsSdk}`,
+      `/p:CLToolPath=${compilerDir}`,
+      `/p:LinkToolPath=${compilerDir}`,
       `/p:OutDir=${output}\\`,
       `/p:IntDir=${join(output, "obj")}\\`,
     ],
@@ -417,6 +563,7 @@ export async function buildSetupBridge(workspace) {
   await verifyX64Executable(path)
   return {
     path,
+    compiler: provenance,
     sha256: await sha256(path),
     projectSha256: await sha256(project),
     sourceSha256: await sha256(
@@ -499,13 +646,14 @@ async function buildInstaller() {
       head
     )
     await verifyProductionInstallerManifest(manifest)
+    const toolchain = await resolveBridgeCompiler(workspace)
     const { compiler, provenance } = await prepareCompiler(
       workspace,
       values.offline
     )
-    const [payload, bridge] = await Promise.all([
+    const [payload, bridge] = await joinInstallerPreparation([
       prepareArchive(workspace, source, manifest),
-      buildSetupBridge(workspace),
+      buildSetupBridge(workspace, toolchain),
     ])
     const { executable, compilationMilliseconds } =
       await compileLifecycleInstaller(
@@ -542,6 +690,7 @@ async function buildInstaller() {
       migrations: manifest.build.migrations,
       compiler: provenance,
       setupBridge: {
+        compiler: bridge.compiler,
         sha256: bridge.sha256,
         projectSha256: bridge.projectSha256,
         sourceSha256: bridge.sourceSha256,

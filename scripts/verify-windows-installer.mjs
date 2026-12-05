@@ -16,11 +16,13 @@ import {
   artifactName,
   installerPayloadFiles,
   verifiedInstallerInput,
+  verifyBridgeCompiler,
   verifyProductionInstallerManifest,
   withInstallerWorkspace,
 } from "./package-windows-installer.mjs"
 import {
   checkInstallerToken,
+  installerOpenSsl,
   measureInstallerJob,
   withPostgresTools,
 } from "./windows-installer-fixtures.mjs"
@@ -109,6 +111,7 @@ async function auditInstaller(manifest) {
     await sha256(join(runtime, manifestName))
   )
   assert.deepEqual(metadata.migrations, manifest.build.migrations)
+  verifyBridgeCompiler(metadata.setupBridge.compiler)
   assert.equal(
     metadata.setupHelperSha256,
     manifest.files.find(({ path }) => path === "installer/DevStation.Setup.exe")
@@ -275,19 +278,15 @@ else
       Boolean(values["upgrade-runtime"]) === withUpgrade,
       "Incorrect upgrade runtime selection"
     )
-    if (values.profile !== "database") await checkInstallerToken()
+    await checkInstallerToken()
     await verifiedRuntime(runtime, values["manifest-sha256"])
     if (withUpgrade)
       await verifiedRuntime(
         resolve(values["upgrade-runtime"]),
         values["upgrade-manifest-sha256"]
       )
-    const openssl = await realpath(
-      resolve(
-        values.openssl ?? String.raw`C:\Program Files\Git\usr\bin\openssl.exe`
-      )
-    )
-    await run(openssl, ["version"], { timeout: 8_000 })
+    const { path: openssl, version } = await installerOpenSsl(values.openssl)
+    console.log(version)
     await withPostgresTools(root, values.major, values.bin, async (bin) => {
       for (const args of profiles[values.profile]) {
         const sourceOnly =

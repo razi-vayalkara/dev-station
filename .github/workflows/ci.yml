@@ -310,9 +310,18 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  installer_preflight:
+    name: Windows installer preflight
+    needs: windows
+    uses: ./.github/workflows/installer-preflight.yml
+    with:
+      runtime-artifact-id: ${{ needs.windows.outputs.runtime-artifact-id }}
+      archive-sha256: ${{ needs.windows.outputs.runtime-archive-sha256 }}
+      manifest-sha256: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+
   installer_build:
     name: Windows installer artifact and foundation
-    needs: windows
+    needs: [windows, installer_preflight]
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -375,7 +384,7 @@ jobs:
 
   installer_verification:
     name: Installer ${{ matrix.profile }} (PostgreSQL ${{ matrix.major }})
-    needs: [windows, installer_upgrade_runtime]
+    needs: [windows, installer_upgrade_runtime, installer_preflight]
     runs-on: windows-2025
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -459,6 +468,7 @@ jobs:
       [
         windows,
         installer_upgrade_runtime,
+        installer_preflight,
         installer_build,
         installer_verification,
       ]
@@ -470,9 +480,10 @@ jobs:
         env:
           WINDOWS_RESULT: ${{ needs.windows.result }}
           UPGRADE_RESULT: ${{ needs.installer_upgrade_runtime.result }}
+          PREFLIGHT_RESULT: ${{ needs.installer_preflight.result }}
           BUILD_RESULT: ${{ needs.installer_build.result }}
           MATRIX_RESULT: ${{ needs.installer_verification.result }}
         run: |
-          for result in "$WINDOWS_RESULT" "$UPGRADE_RESULT" "$BUILD_RESULT" "$MATRIX_RESULT"; do
+          for result in "$WINDOWS_RESULT" "$UPGRADE_RESULT" "$PREFLIGHT_RESULT" "$BUILD_RESULT" "$MATRIX_RESULT"; do
             test "$result" = success || exit 1
           done

@@ -9,6 +9,68 @@ import {
   verifyX64Executable,
 } from "./windows-package-runtime.mjs"
 
+// The fixture supplies all request settings and extensions explicitly.
+export const installerOpenSslRequest = ["req", "-config", "NUL"]
+export const installerOpenSslCa = [
+  "-x509",
+  "-addext",
+  "basicConstraints=critical,CA:TRUE",
+  "-addext",
+  "subjectKeyIdentifier=hash",
+  "-addext",
+  "authorityKeyIdentifier=keyid:always",
+]
+
+export function installerFixtureEnvironment() {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      /^(SystemRoot|windir|SystemDrive|COMSPEC|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|PATH|PATHEXT|PSModulePath)$/i.test(
+        name
+      )
+    )
+  )
+}
+
+export async function postgresToolVersion(tool, major) {
+  const version = await run(tool, ["--version"], {
+    capture: true,
+    timeout: 8_000,
+  })
+  const detected = version.match(/\(PostgreSQL\) (\d+)\.(\d+)/)
+  assert.equal(
+    detected?.[1],
+    major,
+    `Unexpected PostgreSQL version from ${tool}: ${version}`
+  )
+  return { version, release: `${detected[1]}.${detected[2]}` }
+}
+
+export async function installerOpenSsl(explicit) {
+  const path = await realpath(
+    resolve(
+      explicit ??
+        join(
+          process.env.ProgramFiles ?? "C:\\Program Files",
+          "Git",
+          "mingw64",
+          "bin",
+          "openssl.exe"
+        )
+    )
+  )
+  await verifyX64Executable(path)
+  const version = await run(path, ["version"], {
+    capture: true,
+    timeout: 8_000,
+  })
+  assert.match(
+    version,
+    /^OpenSSL 3\./,
+    "Installer TLS fixtures require native OpenSSL 3 x64"
+  )
+  return { path, version }
+}
+
 export async function withPostgresTools(root, major, explicit, callback) {
   assert(["17", "18"].includes(major))
   const directory = join(root, "dist")
@@ -71,16 +133,8 @@ export async function withPostgresTools(root, major, explicit, callback) {
         const tool = join(bin, `${name}.exe`)
         assert.equal(await realpath(tool), tool)
         await verifyX64Executable(tool)
-        const version = await run(tool, ["--version"], {
-          capture: true,
-          timeout: 8_000,
-        })
-        if (explicit) assert(version.includes(`(PostgreSQL) ${major}.`))
-        else
-          assert.equal(
-            version.match(/\(PostgreSQL\) (\d+\.\d+)/)?.[1],
-            pin.version
-          )
+        const { release } = await postgresToolVersion(tool, major)
+        if (!explicit) assert.equal(release, pin.version)
       }
       await callback(bin)
     },
@@ -150,4 +204,28 @@ export async function checkInstallerToken() {
     "False",
     "Installer scenarios require a non-admin Windows token"
   )
+  const groups = await run(
+    join(system32, "whoami.exe"),
+    ["/groups", "/fo", "csv", "/nh"],
+    { capture: true, timeout: 8_000 }
+  )
+  assert.match(
+    groups,
+    /"S-1-16-8192"/,
+    "Installer scenarios require medium integrity"
+  )
+  const admin = groups
+    .split(/\r?\n/)
+    .find((line) => line.includes('"S-1-5-32-544"'))
+  if (
+    admin ||
+    (process.env.GITHUB_ACTIONS === "true" &&
+      process.env.RUNNER_ENVIRONMENT === "github-hosted")
+  )
+    assert.match(
+      admin ?? "",
+      /\bdeny only\b/i,
+      "The hosted Administrators SID must be deny-only"
+    )
+  return { integrity: "medium", administrators: admin ? "deny-only" : "absent" }
 }

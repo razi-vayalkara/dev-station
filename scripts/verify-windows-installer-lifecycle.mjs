@@ -18,9 +18,11 @@ import pg from "pg"
 import { WebSocket } from "ws"
 import {
   buildSetupBridge,
+  joinInstallerPreparation,
   compileLifecycleInstaller,
   installerRoot,
   prepareArchive,
+  resolveBridgeCompiler,
   prepareCompiler,
   verifiedInstallerInput,
   withInstallerWorkspace,
@@ -259,6 +261,7 @@ export async function verifyInstallerLifecycle({
       await sha256(join(runtimeRoot, manifestName)),
       head
     )
+    const toolchain = await resolveBridgeCompiler(workspace)
     const { compiler, provenance } = await prepareCompiler(
       workspace,
       !downloadCompiler
@@ -271,9 +274,9 @@ export async function verifyInstallerLifecycle({
           provenance.verificationAndExtractionMilliseconds,
       })
     )
-    const [payload, bridge] = await Promise.all([
+    const [payload, bridge] = await joinInstallerPreparation([
       prepareArchive(workspace, runtimeRoot, manifest),
-      buildSetupBridge(workspace),
+      buildSetupBridge(workspace, toolchain),
     ])
     const build = await compileLifecycleInstaller(
       compiler,

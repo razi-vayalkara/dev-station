@@ -28,6 +28,13 @@ import { verifySecureConfiguration } from "./verify-windows-installer-config.mjs
 import { verifyInstallerLifecycle } from "./verify-windows-installer-lifecycle.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
 import {
+  installerFixtureEnvironment,
+  installerOpenSslCa,
+  installerOpenSslRequest,
+  postgresToolVersion,
+} from "./windows-installer-fixtures.mjs"
+import { run } from "./windows-package-process.mjs"
+import {
   createManifest,
   readJson,
   verifyManifest,
@@ -121,39 +128,23 @@ const runtimeNode = values.runtime
   : process.execPath
 const bin = await realpath(values.bin)
 const tools = (name) => join(bin, `${name}.exe`)
-const version = spawnSync(tools("postgres"), ["--version"], {
-  encoding: "utf8",
-  timeout: 8_000,
-  windowsHide: true,
-})
-assert.equal(version.status, 0)
-assert.match(version.stdout, new RegExp(`PostgreSQL\\) ${values.major}\\.`))
-console.log(version.stdout.trim())
-
-const baseEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) =>
-    /^(SystemRoot|windir|SystemDrive|COMSPEC|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|PATH|PATHEXT|PSModulePath)$/i.test(
-      name
-    )
-  )
+console.log(
+  (await postgresToolVersion(tools("postgres"), values.major)).version
 )
-function command(
+
+const baseEnvironment = installerFixtureEnvironment()
+async function command(
   executable,
   args,
   { timeout = 60_000, env = baseEnvironment, code = 0 } = {}
 ) {
-  const result = spawnSync(executable, args, {
+  await run(executable, args, {
     timeout,
     env,
     cwd: root,
-    stdio: "ignore",
-    windowsHide: true,
+    exitCodeOnly: true,
+    allowedExitCodes: [code],
   })
-  assert.equal(
-    result.status,
-    code,
-    `Fixture command failed: ${executable} ${args[0]}`
-  )
 }
 const secret = () => randomBytes(36).toString("base64url")
 const server = createServer()
@@ -285,7 +276,7 @@ async function compiledSchemaFixture(upgradeRuntime) {
       `--username=${adminRole}`,
       "--no-password",
     ]
-    command(
+    await command(
       tools("pg_dump"),
       [
         ...access,
@@ -298,7 +289,7 @@ async function compiledSchemaFixture(upgradeRuntime) {
     await admin.query(
       `CREATE DATABASE ${pg.escapeIdentifier(restored)} TEMPLATE template0`
     )
-    command(
+    await command(
       tools("pg_restore"),
       [
         ...access,
@@ -353,7 +344,7 @@ async function compiledSchemaFixture(upgradeRuntime) {
         [IO.File]::SetAccessControl($file,$acl)
         if (-not [IO.File]::GetAccessControl($file).AreAccessRulesProtected) { throw 'Fixture backup ACL was not protected.' }
       }`
-    command(
+    await command(
       ps,
       [
         "-NoProfile",
@@ -528,7 +519,7 @@ async function verifySchemaUpgrade(admin, inventory, baseline) {
       `--username=${adminRole}`,
       "--no-password",
     ]
-    command(
+    await command(
       tools("pg_dump"),
       [
         ...connection,
@@ -541,7 +532,7 @@ async function verifySchemaUpgrade(admin, inventory, baseline) {
     await admin.query(
       `CREATE DATABASE ${pg.escapeIdentifier(restoreName)} TEMPLATE template0`
     )
-    command(
+    await command(
       tools("pg_restore"),
       [
         ...connection,
@@ -1241,7 +1232,7 @@ async function verify(admin, inventory) {
       [{}, 0],
       [{ DEVSTATION_DATABASE_CLUSTER: "1" }, 7],
     ]) {
-      command(runtimeNode, ["--input-type=module", "-e", check], {
+      await command(runtimeNode, ["--input-type=module", "-e", check], {
         env: { ...baseEnvironment, ...installed, ...change },
         code,
         timeout: 20_000,
@@ -1422,7 +1413,7 @@ await withSmokeCleanup(
       mode: 0o600,
     })
     try {
-      command(tools("initdb"), [
+      await command(tools("initdb"), [
         "-D",
         data,
         "--username",
@@ -1440,9 +1431,9 @@ await withSmokeCleanup(
       ["server", caFile],
       ["wrong", wrongCa],
     ]) {
-      command(values.openssl, [
-        "req",
-        "-x509",
+      await command(values.openssl, [
+        ...installerOpenSslRequest,
+        ...installerOpenSslCa,
         "-newkey",
         "rsa:2048",
         "-nodes",
@@ -1481,8 +1472,8 @@ extendedKeyUsage=serverAuth
 `
     )
     const expiredRequest = join(scratch, "expired.csr")
-    command(values.openssl, [
-      "req",
+    await command(values.openssl, [
+      ...installerOpenSslRequest,
       "-new",
       "-newkey",
       "rsa:2048",
@@ -1494,7 +1485,7 @@ extendedKeyUsage=serverAuth
       "-out",
       expiredRequest,
     ])
-    command(values.openssl, [
+    await command(values.openssl, [
       "ca",
       "-batch",
       "-config",
@@ -1520,7 +1511,7 @@ extendedKeyUsage=serverAuth
       { flag: "a" }
     )
     started = true
-    command(tools("pg_ctl"), [
+    await command(tools("pg_ctl"), [
       "start",
       "-D",
       data,
@@ -1637,16 +1628,7 @@ extendedKeyUsage=serverAuth
       const restoreTool = tools("pg_restore")
       for (const tool of [dumpTool, restoreTool]) {
         assert.equal(await realpath(tool), tool)
-        const version = spawnSync(tool, ["--version"], {
-          encoding: "utf8",
-          timeout: 8_000,
-          windowsHide: true,
-        })
-        assert.equal(version.status, 0)
-        assert.match(
-          version.stdout,
-          new RegExp(`PostgreSQL\\) ${values.major}\\.`)
-        )
+        await postgresToolVersion(tool, values.major)
       }
       const source = await database("devstation")
       const target = await database("postgres")
@@ -1714,7 +1696,7 @@ extendedKeyUsage=serverAuth
           `--username=${adminRole}`,
           "--no-password",
         ]
-        command(
+        await command(
           dumpTool,
           [
             ...access,
@@ -1734,7 +1716,7 @@ extendedKeyUsage=serverAuth
             pg.escapeIdentifier(restoreName) +
             " TEMPLATE template0"
         )
-        command(
+        await command(
           restoreTool,
           [
             ...access,
@@ -1895,13 +1877,13 @@ extendedKeyUsage=serverAuth
   async () => {
     await admin?.end()
     if (started) {
-      const outcome = spawnSync(tools("pg_ctl"), ["status", "-D", data], {
-        stdio: "ignore",
+      const status = await run(tools("pg_ctl"), ["status", "-D", data], {
+        exitCodeOnly: true,
+        allowedExitCodes: [0, 3, 4],
         timeout: 8_000,
-        windowsHide: true,
       })
-      if (outcome.status === 0)
-        command(tools("pg_ctl"), [
+      if (status === 0)
+        await command(tools("pg_ctl"), [
           "stop",
           "-D",
           data,
@@ -1911,7 +1893,7 @@ extendedKeyUsage=serverAuth
           "-t",
           "20",
         ])
-      command(tools("pg_ctl"), ["status", "-D", data], { code: 3 })
+      await command(tools("pg_ctl"), ["status", "-D", data], { code: 3 })
     }
     assert.equal(await realpath(scratch), scratch)
     await rm(scratch, { recursive: true, force: true, maxRetries: 3 })

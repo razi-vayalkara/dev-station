@@ -53,6 +53,7 @@ export function run(
     env,
     timeout = 60_000,
     capture = false,
+    exitCodeOnly = false,
     signal,
     allowedExitCodes = [0],
   } = {}
@@ -63,7 +64,11 @@ export function run(
       cwd,
       env,
       windowsHide: true,
-      stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+      stdio: exitCodeOnly
+        ? "ignore"
+        : capture
+          ? ["ignore", "pipe", "inherit"]
+          : "inherit",
     })
     let stderrReason
     let output = ""
@@ -106,7 +111,7 @@ export function run(
     child.once("close", (code, exitSignal) => {
       cleanup()
       if (allowedExitCodes.includes(code) && !stderrReason)
-        resolve(output.trim())
+        resolve(exitCodeOnly ? code : output.trim())
       else
         reject(
           new Error(

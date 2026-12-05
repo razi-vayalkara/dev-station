@@ -13,11 +13,37 @@ import test from "node:test"
 import {
   compileInstaller,
   installerPayloadFiles,
+  joinInstallerPreparation,
   verifiedInstallerInput,
   verifyProductionInstallerManifest,
 } from "../../scripts/package-windows-installer.mjs"
+import { withSmokeCleanup } from "../../scripts/windows-launcher-fixtures.mjs"
 import { migrationInventory } from "../../scripts/windows-installer-migrations.mjs"
 import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
+
+test("installer cleanup waits for archive work after a bridge failure", async () => {
+  const primary = new Error("Injected MSBuild failure")
+  const cleanup = new Error("Injected cleanup failure")
+  const archive = Promise.withResolvers()
+  let cleaned = false
+  const result = withSmokeCleanup(
+    () => joinInstallerPreparation([archive.promise, Promise.reject(primary)]),
+    () => {
+      cleaned = true
+      throw cleanup
+    }
+  )
+  const rejected = assert.rejects(result, (error) => {
+    assert(error instanceof AggregateError)
+    assert.deepEqual(error.errors, [primary, cleanup])
+    return true
+  })
+  await new Promise((done) => setImmediate(done))
+  assert.equal(cleaned, false)
+  archive.resolve()
+  await rejected
+  assert.equal(cleaned, true)
+})
 
 test("installer excludes dependency tests without classifying scoped package names as test directories", () => {
   const files = [

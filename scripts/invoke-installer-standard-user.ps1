@@ -16,6 +16,7 @@ Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -39,11 +40,19 @@ public static class InstallerRunnerToken
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint rights, out SafeAccessTokenHandle token);
     [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(SafeAccessTokenHandle token,
         int type, ref SidEntry label, int size);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(SafeAccessTokenHandle token,
+        int type, IntPtr information, int size, out int needed);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateProcessAsUser(
         SafeAccessTokenHandle token, string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes,
         bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out Child child);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int type);
+    [DllImport("kernel32.dll")] static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint thread);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetUserObjectInformation(
+        IntPtr handle, int index, StringBuilder value, int size, out int needed);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool DuplicateHandle(IntPtr source, IntPtr handle, IntPtr destination,
         out IntPtr duplicate, uint access, bool inherit, uint options);
     [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr process, uint milliseconds);
@@ -73,6 +82,8 @@ public static class InstallerRunnerToken
                     stdin = CopyStandardHandle(-10);
                     stdout = CopyStandardHandle(-11);
                     stderr = CopyStandardHandle(-12);
+                    if (Environment.GetEnvironmentVariable("DEVSTATION_PREFLIGHT_TOKEN_DIAGNOSTICS") == "1")
+                        ReportLaunchContext(token, current.User, stdin, stdout, stderr);
                     var startup = new Startup { Size = (uint)Marshal.SizeOf<Startup>(), Flags = 0x100,
                         Input = stdin, Output = stdout, Error = stderr };
                     var command = new StringBuilder(Quote(node));
@@ -98,6 +109,41 @@ public static class InstallerRunnerToken
                 medium.Free();
             }
         }
+    }
+
+    static void ReportLaunchContext(SafeAccessTokenHandle token, SecurityIdentifier user, IntPtr input, IntPtr output, IntPtr error)
+    {
+        int size;
+        GetTokenInformation(token, 6, IntPtr.Zero, 0, out size);
+        Check(size > 0, "GetTokenInformation(TokenDefaultDacl size)");
+        var buffer = Marshal.AllocHGlobal(size);
+        try
+        {
+            Check(GetTokenInformation(token, 6, buffer, size, out size), "GetTokenInformation(TokenDefaultDacl)");
+            var acl = Marshal.ReadIntPtr(buffer);
+            int count = 0;
+            bool userAce = false;
+            if (acl != IntPtr.Zero)
+            {
+                var bytes = new byte[(ushort)Marshal.ReadInt16(acl, 2)];
+                Marshal.Copy(acl, bytes, 0, bytes.Length);
+                var entries = new RawAcl(bytes, 0);
+                count = entries.Count;
+                foreach (GenericAce entry in entries)
+                {
+                    var ace = entry as QualifiedAce;
+                    if (ace != null && ace.AceQualifier == AceQualifier.AccessAllowed && ace.SecurityIdentifier.Equals(user))
+                        userAce = true;
+                }
+            }
+            var desktop = new StringBuilder(256);
+            int required;
+            var desktopName = GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()), 2,
+                desktop, desktop.Capacity * 2, out required) ? desktop.ToString() : "unavailable";
+            Console.WriteLine("Restricted launch: default DACL entries={0}, user allow ACE={1}, inherited handle types={2}/{3}/{4}, console={5}, desktop={6}",
+                count, userAce, GetFileType(input), GetFileType(output), GetFileType(error), GetConsoleWindow() != IntPtr.Zero, desktopName);
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
     }
 
     static GCHandle Pin(SecurityIdentifier sid)
