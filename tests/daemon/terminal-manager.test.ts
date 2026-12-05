@@ -12,6 +12,7 @@ import { TerminalManager } from "../../daemon/src/terminals/manager.ts"
 import { NativeTerminal } from "../../daemon/src/terminals/native.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
+import { nativeTerminalScreen } from "../../scripts/verify-native-terminal-screen.mjs"
 
 function outputMarker(marker: string) {
   let suffix = ""
@@ -398,41 +399,87 @@ test(
   { skip: process.platform !== "win32", timeout: 15_000 },
   async () => {
     const manager = new TerminalManager()
+    const dimensions = { columns: 120, rows: 30 }
+    const screen = nativeTerminalScreen(dimensions.columns, dimensions.rows)
+    const probeId = randomBytes(6).toString("hex")
+    const started = `WAIT_STARTED:${probeId}`
+    const completed = `WAIT_COMPLETED:${probeId}`
+    const recoveryPrompt = `PS interrupt_${probeId}>`
+    const recoveryResult = `INTERRUPT_OK:${probeId}`
     try {
-      const session = await manager.create({})
+      const session = await manager.create({ dimensions })
       const attachment = manager.attach(session.id).attachmentId
-      let output = ""
       manager.on("output", (id: string, _sequence: number, data: Buffer) => {
-        if (id === session.id) output += data.toString("utf8")
+        if (id === session.id) screen.observe(data)
       })
-      async function awaitOutput(marker: string) {
-        for (let index = 0; index < 60 && !output.includes(marker); index++)
-          await delay(50)
-        assert.ok(
-          output.includes(marker),
-          `Expected ${marker}. Fixture output ${JSON.stringify(output.slice(-1000))}`
-        )
+      async function awaitScreen(
+        ready: () => boolean,
+        phase: string,
+        deadline = performance.now() + 3_000
+      ) {
+        while (performance.now() < deadline) {
+          if (ready()) return
+          await delay(Math.min(25, Math.max(0, deadline - performance.now())))
+        }
+        assert.fail(`${phase}: ${JSON.stringify(screen.diagnostics())}`)
       }
       await delay(500)
       manager.input(
         session.id,
         attachment,
         Buffer.from(
-          "Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 12\r"
+          `function global:prompt { 'PS '+('interrupt_'+'${probeId}')+'> ' }; Write-Output ('WAIT_'+'STARTED:'+'${probeId}'); Start-Sleep -Seconds 12; Write-Output ('WAIT_'+'COMPLETED:'+'${probeId}')\r`
         )
       )
-      await awaitOutput("WAIT_STARTED")
+      await awaitScreen(
+        () => screen.hasText(started),
+        "Foreground work did not start"
+      )
       await delay(250)
+      const recoveryDeadline = performance.now() + 3_500
+      await awaitScreen(
+        () => screen.ready(),
+        "Foreground output was still being rendered",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(recoveryPrompt),
+        "Recovery prompt was already present before Ctrl+C"
+      )
       manager.input(session.id, attachment, Buffer.from([3]))
-      await delay(500)
+      await awaitScreen(
+        () => screen.hasPrompt(recoveryPrompt),
+        "Fresh prompt missing after Ctrl+C",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed instead of being interrupted"
+      )
+      assert(
+        !screen.hasText(recoveryResult),
+        "Recovery output was already present before input"
+      )
       manager.input(
         session.id,
         attachment,
-        Buffer.from("Write-Output ('INTERRUPT_'+'OK')\r")
+        Buffer.from(`Write-Output ('INTERRUPT_'+'OK:'+'${probeId}')\r`)
       )
-      await awaitOutput("INTERRUPT_OK")
+      await awaitScreen(
+        () => screen.hasText(recoveryResult),
+        "Recovery command did not execute",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed after Ctrl+C"
+      )
     } finally {
-      await manager.shutdown()
+      try {
+        await manager.shutdown()
+      } finally {
+        screen.dispose()
+      }
     }
   }
 )
