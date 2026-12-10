@@ -310,6 +310,34 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  installer_diagnostics:
+    name: Installer diagnostics (${{ matrix.group }})
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [token, compiler, native]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Verify installer prerequisites under the hosted restricted token
+        shell: powershell
+        timeout-minutes: 8
+        env:
+          DEVSTATION_PREFLIGHT_TOKEN_DIAGNOSTICS: "1"
+          DIAGNOSTIC_GROUP: ${{ matrix.group }}
+        run: |
+          $command = @('scripts/verify-windows-installer-preflight.mjs', '--group', $env:DIAGNOSTIC_GROUP)
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE
+
   installer_preflight:
     name: Windows installer preflight
     needs: windows

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import {
   buildSetupBridge,
+  discoverBridgeCompiler,
   prepareCompiler,
   resolveBridgeCompiler,
   withInstallerWorkspace,
@@ -17,6 +18,7 @@ import {
   installerOpenSsl,
   installerOpenSslCa,
   installerOpenSslRequest,
+  installerStage,
   postgresToolVersion,
   withPostgresTools,
 } from "./windows-installer-fixtures.mjs"
@@ -37,6 +39,7 @@ const { values } = parseArgs({
     "probe-directory": { type: "string" },
     major: { type: "string" },
     runtime: { type: "string" },
+    group: { type: "string", default: "all" },
     openssl: { type: "string" },
     offline: { type: "boolean" },
   },
@@ -44,6 +47,8 @@ const { values } = parseArgs({
 
 assert.equal(process.arch, "x64")
 assert.equal(process.versions.node, nodeRelease.version)
+assert(["all", "token", "compiler", "native"].includes(values.group))
+assert(!values.runtime || values.group === "all")
 
 if (values["native-probe"]) {
   // Match the extra Node process boundary used by the lifecycle driver.
@@ -76,45 +81,50 @@ if (values["native-probe"]) {
     })
   }
   const fixture = resolve(values["probe-directory"])
-  await mkdir(fixture)
-  const data = join(fixture, "data")
-  const password = join(fixture, "password.txt")
-  await writeFile(password, randomBytes(36).toString("base64url") + "\n", {
-    flag: "wx",
-  })
-  try {
-    await run(
-      join(bin, "initdb.exe"),
-      [
-        "-D",
-        data,
-        "--username",
-        "preflight",
-        "--pwfile",
-        password,
-        "--auth=scram-sha-256",
-        "--encoding=UTF8",
-        "--no-locale",
-      ],
-      {
+  await installerStage(
+    `PostgreSQL ${values.major} cluster initialization`,
+    async () => {
+      await mkdir(fixture)
+      const data = join(fixture, "data")
+      const password = join(fixture, "password.txt")
+      await writeFile(password, randomBytes(36).toString("base64url") + "\n", {
+        flag: "wx",
+      })
+      try {
+        await run(
+          join(bin, "initdb.exe"),
+          [
+            "-D",
+            data,
+            "--username",
+            "preflight",
+            "--pwfile",
+            password,
+            "--auth=scram-sha-256",
+            "--encoding=UTF8",
+            "--no-locale",
+          ],
+          {
+            env,
+            exitCodeOnly: true,
+            timeout: 30_000,
+          }
+        )
+      } finally {
+        await rm(password)
+      }
+      assert.equal(
+        (await readFile(join(data, "PG_VERSION"), "utf8")).trim(),
+        values.major
+      )
+      await run(join(bin, "pg_ctl.exe"), ["status", "-D", data], {
         env,
         exitCodeOnly: true,
-        timeout: 30_000,
-      }
-    )
-  } finally {
-    await rm(password)
-  }
-  assert.equal(
-    (await readFile(join(data, "PG_VERSION"), "utf8")).trim(),
-    values.major
+        allowedExitCodes: [3],
+        timeout: 8_000,
+      })
+    }
   )
-  await run(join(bin, "pg_ctl.exe"), ["status", "-D", data], {
-    env,
-    exitCodeOnly: true,
-    allowedExitCodes: [3],
-    timeout: 8_000,
-  })
   const syncNative = spawnSync(postgres, ["--version"], syncOptions)
   console.log(
     JSON.stringify({
@@ -133,21 +143,48 @@ if (values["native-probe"]) {
     })
   )
 } else {
-  console.log(JSON.stringify(await checkInstallerToken()))
+  console.log(
+    JSON.stringify(
+      await installerStage("Restricted token verification", checkInstallerToken)
+    )
+  )
   await withInstallerWorkspace(async (workspace) => {
     if (values.runtime) {
-      const runtime = await realpath(resolve(values.runtime))
-      await verifyNodeExecutable(join(runtime, "node", "node.exe"))
-      await verifyX64Executable(join(runtime, "DevStation.exe"))
-      await verifyX64Executable(
-        join(runtime, "installer", "DevStation.Setup.exe")
+      await installerStage(
+        "Imported runtime executable verification",
+        async () => {
+          const runtime = await realpath(resolve(values.runtime))
+          await verifyNodeExecutable(join(runtime, "node", "node.exe"))
+          await verifyX64Executable(join(runtime, "DevStation.exe"))
+          await verifyX64Executable(
+            join(runtime, "installer", "DevStation.Setup.exe")
+          )
+        }
       )
     }
-    const toolchain = await resolveBridgeCompiler(workspace)
-    console.log(JSON.stringify({ bridgeCompiler: toolchain.provenance }))
-    await buildSetupBridge(workspace, toolchain)
-    const { provenance } = await prepareCompiler(workspace, values.offline)
-    console.log(JSON.stringify({ innoSetup: provenance.version }))
+    let toolchain
+    if (values.group === "all" || values.group === "compiler") {
+      const compiler = async () => {
+        toolchain = await resolveBridgeCompiler(workspace)
+        console.log(JSON.stringify({ bridgeCompiler: toolchain.provenance }))
+        await installerStage("Native x64 bridge compilation", () =>
+          buildSetupBridge(workspace, toolchain)
+        )
+      }
+      const inno = async () => {
+        const { provenance } = await installerStage(
+          "Inno Setup verification",
+          () => prepareCompiler(workspace, values.offline)
+        )
+        console.log(JSON.stringify({ innoSetup: provenance.version }))
+      }
+      if (values.group === "compiler") {
+        await independentChecks([compiler(), inno()])
+        return
+      }
+      await compiler()
+      await inno()
+    }
 
     const fixture = join(workspace, "private-fixture")
     const aclProbe = `
@@ -173,92 +210,123 @@ if (values["native-probe"]) {
       }
       [IO.File]::WriteAllText([IO.Path]::Combine($path, 'owner-probe.txt'), 'verified')
     `
-    await run(
-      powershell,
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-EncodedCommand",
-        Buffer.from(aclProbe, "utf16le").toString("base64"),
-      ],
-      {
-        env: { ...process.env, DEVSTATION_PREFLIGHT_FIXTURE: fixture },
-        timeout: 15_000,
-      }
-    )
-    assert.equal(
-      await readFile(join(fixture, "owner-probe.txt"), "utf8"),
-      "verified"
-    )
-    console.log("Private fixture ownership and ACL verified")
+    await installerStage("Private fixture ACL verification", async () => {
+      await run(
+        powershell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-EncodedCommand",
+          Buffer.from(aclProbe, "utf16le").toString("base64"),
+        ],
+        {
+          env: { ...process.env, DEVSTATION_PREFLIGHT_FIXTURE: fixture },
+          timeout: 15_000,
+        }
+      )
+      assert.equal(
+        await readFile(join(fixture, "owner-probe.txt"), "utf8"),
+        "verified"
+      )
+    })
+    if (values.group === "token") return
 
-    const { path: openssl, version } = await installerOpenSsl(values.openssl)
-    const dump = await run(
-      join(toolchain.compilerDir, "dumpbin.exe"),
-      ["/dependents", openssl],
-      { capture: true, timeout: 8_000 }
-    )
-    assert.doesNotMatch(
-      dump,
-      /\b(?:msys|cygwin)[^\s]*\.dll/i,
-      "Installer TLS fixtures require a native OpenSSL executable"
-    )
-    const key = join(fixture, "server.key")
-    const certificate = join(fixture, "server.crt")
-    await run(
-      openssl,
-      [
-        ...installerOpenSslRequest,
-        ...installerOpenSslCa,
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-days",
-        "2",
-        "-subj",
-        "/CN=localhost",
-        "-addext",
-        "subjectAltName=DNS:localhost,IP:127.0.0.1",
-        "-keyout",
-        key,
-        "-out",
-        certificate,
-      ],
-      {
-        exitCodeOnly: true,
-        timeout: 15_000,
-      }
-    )
-    const cert = new X509Certificate(await readFile(certificate))
-    assert.equal(cert.checkHost("localhost"), "localhost")
-    assert.equal(cert.checkIP("127.0.0.1"), "127.0.0.1")
-    assert(cert.ca)
-    assert(cert.verify(cert.publicKey))
-    assert(cert.checkPrivateKey(createPrivateKey(await readFile(key))))
-    console.log(
-      JSON.stringify({
-        nativeOpenSsl: version,
-        sha256: await sha256(openssl),
-        tlsCertificate: "verified",
-      })
-    )
+    const checkOpenSsl = () =>
+      installerStage(
+        "Native OpenSSL and TLS certificate verification",
+        async () => {
+          const { path: openssl, version } = await installerOpenSsl(
+            values.openssl
+          )
+          const { compilerDir } =
+            toolchain ?? (await discoverBridgeCompiler(workspace))
+          const dump = await run(
+            join(compilerDir, "dumpbin.exe"),
+            ["/dependents", openssl],
+            { capture: true, timeout: 8_000 }
+          )
+          assert.doesNotMatch(
+            dump,
+            /\b(?:msys|cygwin)[^\s]*\.dll/i,
+            "Installer TLS fixtures require a native OpenSSL executable"
+          )
+          const key = join(fixture, "server.key")
+          const certificate = join(fixture, "server.crt")
+          await run(
+            openssl,
+            [
+              ...installerOpenSslRequest,
+              ...installerOpenSslCa,
+              "-newkey",
+              "rsa:2048",
+              "-nodes",
+              "-days",
+              "2",
+              "-subj",
+              "/CN=localhost",
+              "-addext",
+              "subjectAltName=DNS:localhost,IP:127.0.0.1",
+              "-keyout",
+              key,
+              "-out",
+              certificate,
+            ],
+            {
+              exitCodeOnly: true,
+              timeout: 15_000,
+            }
+          )
+          const cert = new X509Certificate(await readFile(certificate))
+          assert.equal(cert.checkHost("localhost"), "localhost")
+          assert.equal(cert.checkIP("127.0.0.1"), "127.0.0.1")
+          assert(cert.ca)
+          assert(cert.verify(cert.publicKey))
+          assert(cert.checkPrivateKey(createPrivateKey(await readFile(key))))
+          console.log(
+            JSON.stringify({
+              nativeOpenSsl: version,
+              sha256: await sha256(openssl),
+              tlsCertificate: "verified",
+            })
+          )
+        }
+      )
 
-    for (const major of ["17", "18"]) {
-      await withPostgresTools(root, major, values[`bin${major}`], (bin) =>
-        run(
-          process.execPath,
-          [
-            fileURLToPath(import.meta.url),
-            "--native-probe",
-            bin,
-            "--major",
-            major,
-            "--probe-directory",
-            join(fixture, `postgres-${major}`),
-          ],
-          { cwd: root, timeout: 75_000 }
+    const checkPostgres = (major) =>
+      installerStage(`PostgreSQL ${major} acquisition and native probe`, () =>
+        withPostgresTools(root, major, values[`bin${major}`], (bin) =>
+          run(
+            process.execPath,
+            [
+              fileURLToPath(import.meta.url),
+              "--native-probe",
+              bin,
+              "--major",
+              major,
+              "--probe-directory",
+              join(fixture, `postgres-${major}`),
+            ],
+            { cwd: root, timeout: 75_000 }
+          )
         )
       )
+    if (values.group === "native") {
+      await independentChecks([
+        checkOpenSsl(),
+        checkPostgres("17"),
+        checkPostgres("18"),
+      ])
+    } else {
+      await checkOpenSsl()
+      for (const major of ["17", "18"]) await checkPostgres(major)
     }
   })
+}
+
+async function independentChecks(checks) {
+  const failures = (await Promise.allSettled(checks))
+    .filter((result) => result.status === "rejected")
+    .map((result) => result.reason)
+  if (failures.length)
+    throw new AggregateError(failures, "Installer diagnostic checks failed")
 }
