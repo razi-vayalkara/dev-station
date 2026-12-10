@@ -805,6 +805,7 @@ async function migrationTlsProbe(endpoint, id, password) {
   const env = {
     ...baseEnvironment,
     NODE_ENV: "production",
+    NO_COLOR: "1",
     JITI_FS_CACHE: "false",
     DATABASE_URL: installerMigrationUrl(endpoint, migration, password),
     DEVSTATION_MIGRATION_TARGET: JSON.stringify({
@@ -812,7 +813,7 @@ async function migrationTlsProbe(endpoint, id, password) {
       installationId: id,
     }),
   }
-  return spawnSync(
+  const result = await run(
     runtimeNode,
     [
       join(runtimeRoot, "node_modules", "prisma", "build", "index.js"),
@@ -824,11 +825,19 @@ async function migrationTlsProbe(endpoint, id, password) {
     {
       cwd: runtimeRoot,
       env,
-      stdio: "ignore",
+      captureDiagnostic: true,
+      allowedExitCodes: [0, 1],
       timeout: 30_000,
-      windowsHide: true,
     }
-  ).status
+  )
+  if (result.code === 0) return "connected"
+  const codes = [...result.stderr.matchAll(/^Error:\s+(P\d{4})\b/gm)].map(
+    ([, code]) => code
+  )
+  if (codes.length === 1 && codes[0] === "P1011") return "tls-rejected"
+  assert.fail(
+    `Migration probe failed without a TLS classification (${codes.join(", ") || "no Prisma error code"})`
+  )
 }
 
 async function verifyTlsFailures(admin, input, migrationPassword) {
@@ -842,13 +851,13 @@ async function verifyTlsFailures(admin, input, migrationPassword) {
     ).classification,
     "unavailable"
   )
-  assert.notEqual(
+  assert.equal(
     await migrationTlsProbe(
       { ...endpoint, caFile: undefined },
       installationId,
       migrationPassword
     ),
-    0
+    "tls-rejected"
   )
   const original = await readFile(autoConfig, "utf8")
   async function reload(contents, setting, expected) {
@@ -875,22 +884,22 @@ async function verifyTlsFailures(admin, input, migrationPassword) {
       "expired.crt"
     )
     assert.equal((await previewDatabase(input)).code, "tls-verification-failed")
-    assert.notEqual(
+    assert.equal(
       await migrationTlsProbe(endpoint, installationId, migrationPassword),
-      0
+      "tls-rejected"
     )
     await reload(original + "\nssl=off\n", "ssl", "off")
     assert.equal((await previewDatabase(input)).classification, "unavailable")
-    assert.notEqual(
+    assert.equal(
       await migrationTlsProbe(endpoint, installationId, migrationPassword),
-      0
+      "tls-rejected"
     )
   } finally {
     await reload(original, "ssl", "on")
   }
   assert.equal(
     await migrationTlsProbe(endpoint, installationId, migrationPassword),
-    0
+    "connected"
   )
 }
 
@@ -1169,24 +1178,28 @@ async function verify(admin, inventory) {
         tlsInput.installationId,
         migrationPassword
       ),
-      0
+      "connected"
     )
-    assert.notEqual(
+    await assert.rejects(
+      migrationTlsProbe(tlsInput.endpoint, tlsInput.installationId, secret()),
+      /without a TLS classification \(P1000\)$/
+    )
+    assert.equal(
       await migrationTlsProbe(
         { ...tlsInput.endpoint, caFile: wrongCa },
         tlsInput.installationId,
         migrationPassword
       ),
-      0
+      "tls-rejected"
     )
     await verifyTlsFailures(admin, tlsInput, migrationPassword)
-    assert.notEqual(
+    assert.equal(
       await migrationTlsProbe(
         { ...tlsInput.endpoint, host: "127.0.0.1" },
         tlsInput.installationId,
         migrationPassword
       ),
-      0
+      "tls-rejected"
     )
   } finally {
     await admin.query(

@@ -22,6 +22,7 @@ import {
   powershell,
   system32,
 } from "./windows-package-process.mjs"
+import { installerStage } from "./windows-installer-fixtures.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
 import {
   manifestName,
@@ -60,10 +61,11 @@ export async function withInstallerWorkspace(callback) {
   const workspace = await mkdtemp(join(artifactDirectory, ".work-"))
   return withSmokeCleanup(
     () => callback(workspace),
-    async () => {
-      assert.equal(pathKey(await realpath(workspace)), pathKey(workspace))
-      await rm(workspace, { recursive: true, force: true, maxRetries: 3 })
-    },
+    () =>
+      installerStage("Installer workspace cleanup", async () => {
+        assert.equal(pathKey(await realpath(workspace)), pathKey(workspace))
+        await rm(workspace, { recursive: true, force: true, maxRetries: 3 })
+      }),
     "Installer workspace"
   )
 }
@@ -415,41 +417,86 @@ export async function resolveBridgeCompiler(workspace) {
   const programFiles =
     process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)"
   const sdk = join(programFiles, "Windows Kits", "10")
-  for (const path of [
-    join(sdk, "Include", bridgeSdk, "um", "Windows.h"),
-    join(sdk, "Lib", bridgeSdk, "um", "x64", "kernel32.lib"),
-    join(sdk, "Lib", bridgeSdk, "ucrt", "x64", "ucrt.lib"),
-  ]) {
-    assert(
-      await installedFile(path),
-      `Install Windows SDK ${bridgeSdk} with x64 desktop tools. Missing: ${path}`
-    )
-  }
+  await installerStage(
+    `Windows SDK ${bridgeSdk} x64 verification`,
+    async () => {
+      for (const path of [
+        join(sdk, "Include", bridgeSdk, "um", "Windows.h"),
+        join(sdk, "Lib", bridgeSdk, "um", "x64", "kernel32.lib"),
+        join(sdk, "Lib", bridgeSdk, "ucrt", "x64", "ucrt.lib"),
+      ]) {
+        assert(
+          await installedFile(path),
+          `Install Windows SDK ${bridgeSdk} with x64 desktop tools. Missing: ${path}`
+        )
+      }
+    }
+  )
+  const { compiler, compilerDir, msbuild, installationVersion, toolsVersion } =
+    await discoverBridgeCompiler(workspace)
+  console.log(
+    JSON.stringify({ visualStudioVersion: installationVersion, toolsVersion })
+  )
+  const identity = await installerStage("MSVC signature and identity", () =>
+    readCompilerIdentity(workspace, compiler)
+  )
+  const provenance = await installerStage(
+    "MSVC provenance verification",
+    async () => {
+      const result = {
+        platformToolset: "v143",
+        toolsVersion,
+        compilerVersion: identity.version,
+        visualStudioVersion: installationVersion,
+        windowsSdk: bridgeSdk,
+        architecture: "x64",
+        publisher: identity.publisher,
+        sha256: await sha256(compiler),
+      }
+      verifyBridgeCompiler(result)
+      return result
+    }
+  )
+  return { msbuild, compilerDir, provenance }
+}
+
+export async function discoverBridgeCompiler(workspace) {
   const vswhere = join(
-    programFiles,
+    process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)",
     "Microsoft Visual Studio",
     "Installer",
     "vswhere.exe"
   )
-  assert(
-    await installedFile(vswhere),
-    "Install Visual Studio Build Tools with MSVC v143 14.44 x64 and Windows SDK 10.0.26100.0 (vswhere.exe is missing)."
+  const instances = await installerStage(
+    "Visual Studio discovery",
+    async () => {
+      assert(
+        await installedFile(vswhere),
+        "Install Visual Studio Build Tools with MSVC v143 14.44 x64 and Windows SDK 10.0.26100.0 (vswhere.exe is missing)."
+      )
+      return JSON.parse(
+        await run(
+          vswhere,
+          [
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-format",
+            "json",
+            "-utf8",
+          ],
+          { cwd: workspace, capture: true }
+        )
+      )
+    }
   )
-  const instances = JSON.parse(
-    await run(
-      vswhere,
-      [
-        "-products",
-        "*",
-        "-requires",
-        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-        "-format",
-        "json",
-        "-utf8",
-      ],
-      { cwd: workspace, capture: true }
-    )
+  return installerStage("MSVC candidate selection", () =>
+    findBridgeCompiler(instances)
   )
+}
+
+async function findBridgeCompiler(instances) {
   instances.sort(
     (a, b) =>
       b.installationVersion.localeCompare(a.installationVersion, "en", {
@@ -485,48 +532,95 @@ export async function resolveBridgeCompiler(workspace) {
       )
         continue
       await verifyX64Executable(compiler)
-      const identity = JSON.parse(
-        await run(
-          powershell,
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            [
-              "$compiler = Get-Item -LiteralPath $env:DEVSTATION_BRIDGE_COMPILER",
-              "$signature = Get-AuthenticodeSignature -LiteralPath $compiler.FullName",
-              "if ($signature.Status -ne 'Valid') { throw 'Invalid MSVC compiler signature' }",
-              "@{ version = $compiler.VersionInfo.FileVersion; publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } | ConvertTo-Json -Compress",
-            ].join("; "),
-          ],
-          {
-            cwd: workspace,
-            env: {
-              ...controlledEnvironment(workspace),
-              DEVSTATION_BRIDGE_COMPILER: compiler,
-            },
-            capture: true,
-            timeout: 15_000,
-          }
-        )
-      )
-      const provenance = {
-        platformToolset: "v143",
+      return {
+        msbuild,
+        compilerDir,
+        compiler,
+        installationVersion,
         toolsVersion,
-        compilerVersion: identity.version,
-        visualStudioVersion: installationVersion,
-        windowsSdk: bridgeSdk,
-        architecture: "x64",
-        publisher: identity.publisher,
-        sha256: await sha256(compiler),
       }
-      verifyBridgeCompiler(provenance)
-      return { msbuild, compilerDir, provenance }
     }
   }
   throw new Error(
     `Install MSVC v143 14.44 x64 (VS 2022 v17.14 component) and Windows SDK ${bridgeSdk}. Discovered Visual Studio toolchains: ${JSON.stringify(inventory)}`
   )
+}
+
+async function readCompilerIdentity(workspace, compiler) {
+  const phaseFile = join(workspace, "msvc-identity-phases.txt")
+  const started = performance.now()
+  let processExit
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    function Mark([string]$stage) {
+      [IO.File]::AppendAllText($env:DEVSTATION_BRIDGE_PHASE, "$stage $($clock.ElapsedMilliseconds)" + [Environment]::NewLine)
+    }
+    Mark 'powershell-started'
+    Mark 'inbox-modules-started'
+    $PSModuleAutoLoadingPreference = 'None'
+    foreach ($module in 'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Utility') {
+      Microsoft.PowerShell.Core\\Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', $module, "$module.psd1"))
+    }
+    Mark 'inbox-modules-loaded'
+    $compiler = Get-Item -LiteralPath $env:DEVSTATION_BRIDGE_COMPILER
+    Mark 'compiler-file-opened'
+    Mark 'authenticode-started'
+    $signature = Get-AuthenticodeSignature -LiteralPath $compiler.FullName
+    if ($signature.Status -ne 'Valid') { throw 'Invalid MSVC compiler signature' }
+    Mark 'authenticode-valid'
+    Mark 'metadata-started'
+    $identity = @{ version = $compiler.VersionInfo.FileVersion; publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false) } | ConvertTo-Json -Compress
+    Mark 'metadata-read'
+    $identity
+    [Console]::Out.Flush()
+    Mark 'shutdown-started'
+  `
+  try {
+    return JSON.parse(
+      await run(
+        powershell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-EncodedCommand",
+          Buffer.from(command, "utf16le").toString("base64"),
+        ],
+        {
+          cwd: workspace,
+          env: {
+            ...controlledEnvironment(workspace),
+            DEVSTATION_BRIDGE_COMPILER: compiler,
+            DEVSTATION_BRIDGE_PHASE: phaseFile,
+          },
+          capture: true,
+          timeout: 15_000,
+          onExit: (code, signal) => {
+            processExit = {
+              code,
+              signal,
+              elapsedMilliseconds: Math.round(performance.now() - started),
+            }
+          },
+        }
+      )
+    )
+  } finally {
+    const trace = await readFile(phaseFile, "utf8").catch(() => "")
+    const phases = trace
+      .split(/\r?\n/)
+      .filter((line) =>
+        /^(powershell-started|inbox-modules-started|inbox-modules-loaded|compiler-file-opened|authenticode-started|authenticode-valid|metadata-started|metadata-read|shutdown-started) \d{1,8}$/.test(
+          line
+        )
+      )
+    console.log(
+      JSON.stringify({
+        msvcIdentityPhases: phases,
+        processExit: processExit ?? null,
+      })
+    )
+  }
 }
 
 export async function buildSetupBridge(workspace, toolchain) {

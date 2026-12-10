@@ -21,6 +21,25 @@ export const installerOpenSslCa = [
   "authorityKeyIdentifier=keyid:always",
 ]
 
+export async function installerStage(stage, operation) {
+  const started = performance.now()
+  console.log(JSON.stringify({ stage, status: "started" }))
+  let status = "failed"
+  try {
+    const result = await operation()
+    status = "passed"
+    return result
+  } finally {
+    console.log(
+      JSON.stringify({
+        stage,
+        status,
+        elapsedMilliseconds: Math.round(performance.now() - started),
+      })
+    )
+  }
+}
+
 export function installerFixtureEnvironment() {
   return Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
@@ -138,10 +157,11 @@ export async function withPostgresTools(root, major, explicit, callback) {
       }
       await callback(bin)
     },
-    async () => {
-      assert.equal(await realpath(scratch), scratch)
-      await rm(scratch, { recursive: true, force: true })
-    },
+    () =>
+      installerStage(`PostgreSQL ${major} tool workspace cleanup`, async () => {
+        assert.equal(await realpath(scratch), scratch)
+        await rm(scratch, { recursive: true, force: true })
+      }),
     "PostgreSQL tool workspace"
   )
 }
