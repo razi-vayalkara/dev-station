@@ -14,6 +14,7 @@ import { parseArgs } from "node:util"
 import {
   artifactDirectory,
   artifactName,
+  discoverBridgeCompiler,
   installerPayloadFiles,
   verifiedInstallerInput,
   verifyBridgeCompiler,
@@ -285,8 +286,11 @@ else
         resolve(values["upgrade-runtime"]),
         values["upgrade-manifest-sha256"]
       )
-    const { path: openssl, version } = await installerOpenSsl(values.openssl)
-    console.log(version)
+    const { compilerDir } = await discoverBridgeCompiler(root)
+    const openssl = await installerOpenSsl(
+      values.openssl,
+      join(compilerDir, "dumpbin.exe")
+    )
     await withPostgresTools(root, values.major, values.bin, async (bin) => {
       for (const args of profiles[values.profile]) {
         const sourceOnly =

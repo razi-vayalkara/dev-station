@@ -5,6 +5,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell's web progress renderer reads the console screen buffer,
+# which is unavailable to the hosted restricted token with redirected streams.
+$ProgressPreference = 'SilentlyContinue'
 foreach ($module in 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Security', 'Microsoft.PowerShell.Management') {
     Import-Module -Name (Join-Path $PSHOME "Modules/$module/$module.psd1")
 }

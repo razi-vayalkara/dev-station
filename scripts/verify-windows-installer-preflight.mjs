@@ -25,7 +25,6 @@ import {
 import { powershell, run } from "./windows-package-process.mjs"
 import {
   nodeRelease,
-  sha256,
   verifyNodeExecutable,
   verifyX64Executable,
 } from "./windows-package-runtime.mjs"
@@ -176,7 +175,7 @@ if (values["native-probe"]) {
           "Inno Setup verification",
           () => prepareCompiler(workspace, values.offline)
         )
-        console.log(JSON.stringify({ innoSetup: provenance.version }))
+        console.log(JSON.stringify({ innoSetup: provenance }))
       }
       if (values.group === "compiler") {
         await independentChecks([compiler(), inno()])
@@ -235,20 +234,11 @@ if (values["native-probe"]) {
       installerStage(
         "Native OpenSSL and TLS certificate verification",
         async () => {
-          const { path: openssl, version } = await installerOpenSsl(
-            values.openssl
-          )
           const { compilerDir } =
             toolchain ?? (await discoverBridgeCompiler(workspace))
-          const dump = await run(
-            join(compilerDir, "dumpbin.exe"),
-            ["/dependents", openssl],
-            { capture: true, timeout: 8_000 }
-          )
-          assert.doesNotMatch(
-            dump,
-            /\b(?:msys|cygwin)[^\s]*\.dll/i,
-            "Installer TLS fixtures require a native OpenSSL executable"
+          const openssl = await installerOpenSsl(
+            values.openssl,
+            join(compilerDir, "dumpbin.exe")
           )
           const key = join(fixture, "server.key")
           const certificate = join(fixture, "server.crt")
@@ -282,13 +272,7 @@ if (values["native-probe"]) {
           assert(cert.ca)
           assert(cert.verify(cert.publicKey))
           assert(cert.checkPrivateKey(createPrivateKey(await readFile(key))))
-          console.log(
-            JSON.stringify({
-              nativeOpenSsl: version,
-              sha256: await sha256(openssl),
-              tlsCertificate: "verified",
-            })
-          )
+          console.log(JSON.stringify({ tlsCertificate: "verified" }))
         }
       )
 

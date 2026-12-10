@@ -19,9 +19,35 @@ import {
 } from "../../scripts/package-windows-installer.mjs"
 import { withSmokeCleanup } from "../../scripts/windows-launcher-fixtures.mjs"
 import { migrationInventory } from "../../scripts/windows-installer-migrations.mjs"
+import { installerOpenSsl } from "../../scripts/windows-installer-fixtures.mjs"
 import { powershell, run } from "../../scripts/windows-package-process.mjs"
 import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
 import { fileURLToPath } from "node:url"
+
+test("OpenSSL discovery fails closed for a malformed candidate or an absent explicit override", async (t) => {
+  const directory = await mkdtemp(
+    join(tmpdir(), "devstation-openssl-discovery-")
+  )
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const original = process.env.ProgramFiles
+  t.after(() => {
+    if (original === undefined) delete process.env.ProgramFiles
+    else process.env.ProgramFiles = original
+  })
+  process.env.ProgramFiles = directory
+  const installed = join(directory, "OpenSSL", "bin")
+  const git = join(directory, "Git", "mingw64", "bin")
+  await mkdir(installed, { recursive: true })
+  await mkdir(git, { recursive: true })
+  await writeFile(join(installed, "openssl.exe"), Buffer.alloc(64))
+  await writeFile(join(git, "openssl.exe"), Buffer.alloc(1))
+  await assert.rejects(installerOpenSsl(), /Missing DOS header/)
+  await assert.rejects(installerOpenSsl(join(directory, "missing.exe")), {
+    code: "ENOENT",
+  })
+  await rm(join(installed, "openssl.exe"))
+  await assert.rejects(installerOpenSsl(), /Incomplete DOS header/)
+})
 
 test(
   "restricted token default DACL preserves same-account child access and existing ACEs",
