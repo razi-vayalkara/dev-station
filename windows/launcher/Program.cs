@@ -19,7 +19,7 @@ internal static class Program
         int Fail(string code, string message)
         {
             if (!interactive) WriteStatus(code);
-            store?.Log(code);
+            store?.Log(code, details: $" launcher={Environment.ProcessId}");
             Notify(message);
             return 1;
         }

@@ -7,6 +7,7 @@ import {
   readFile,
   mkdtemp,
   mkdir,
+  open,
   realpath,
   stat,
   writeFile,
@@ -40,9 +41,12 @@ const { positionals, values } = parseArgs({
   options: {
     relocate: { type: "boolean" },
     "lifecycle-only": { type: "boolean" },
+    "warm-cycles": { type: "string", default: "1" },
   },
 })
 assert(positionals.length <= 1, "Supply at most one package path.")
+assert.match(values["warm-cycles"], /^(?:[1-9]|10)$/)
+const warmCycles = Number(values["warm-cycles"])
 const source = resolve(positionals[0] ?? "dist/package/windows-x64")
 const database = disposableDatabaseUrl(
   process.env.DEVSTATION_PACKAGE_DATABASE_URL,
@@ -103,13 +107,13 @@ async function fixture(
   )
 }
 
-function launch(config, mode = "--test-config", captureStatus = false) {
+function launch(config, mode = "--test-config") {
+  const startedAt = Date.now()
   const processFixture = launchFixture(
     config.executable ?? executable,
     [mode, config.id],
     {
       cwd: workspace,
-      captureStatus,
       env: {
         ...process.env,
         APPDATA: roaming,
@@ -121,11 +125,7 @@ function launch(config, mode = "--test-config", captureStatus = false) {
     }
   )
   controllers.add(processFixture.child)
-  return processFixture
-}
-
-function launchForStatus(config, mode) {
-  return launch(config, mode, true)
+  return { ...processFixture, startedAt }
 }
 
 async function eventually(check, label, timeout = 15_000) {
@@ -157,21 +157,99 @@ async function log(config) {
   )
 }
 
-async function running(config, process) {
-  return eventually(
-    async () => {
-      if (process.child.exitCode !== null || process.child.signalCode !== null)
-        throw new Error(
-          "Launcher exited before readiness. " + (await log(config))
+async function running(config, process, holdStartingState = false) {
+  let lastState
+  let startingState
+  let startupFailed = false
+  try {
+    return await eventually(
+      async () => {
+        if (
+          process.child.exitCode !== null ||
+          process.child.signalCode !== null
         )
-      const state = await readState(config)
-      if (state?.browser) browserStamps.set(state.browser.pid, state.browser)
-      if (state?.phase === "running" && state.owner.pid === process.child.pid)
-        return state
-    },
-    "launcher readiness",
-    75_000
-  )
+          throw new Error("Launcher exited before readiness.")
+        const state = await readState(config)
+        if (state?.owner.pid !== process.child.pid) return
+        lastState = state
+        if (state.browser) browserStamps.set(state.browser.pid, state.browser)
+        if (state.phase === "starting" && holdStartingState && !startingState)
+          startingState = await open(
+            join(config.path, "State", "instance.json"),
+            "r"
+          )
+        if (state.phase === "running") {
+          if (holdStartingState) {
+            assert(
+              startingState,
+              "Warm startup did not exercise a concurrent ownership reader"
+            )
+            const snapshot = JSON.parse(await startingState.readFile("utf8"))
+            assert.equal(snapshot.generation, state.generation)
+            assert.equal(snapshot.phase, "starting")
+          }
+          return state
+        }
+      },
+      "launcher readiness",
+      75_000
+    )
+  } catch (error) {
+    startupFailed = true
+    try {
+      const entries = (await log(config))
+        .trim()
+        .split(/\r?\n/)
+        .filter((line) => {
+          // Read the structured launcher log and omit free-form process output.
+          const match =
+            /^(\d{4}-\d\d-\d\dT[\d:.]+\+00:00) [A-Za-z0-9_]+ daemon=\d+ web=\d+(?: [A-Za-z]+=[A-Za-z0-9_:,]+)*$/.exec(
+              line
+            )
+          if (!match || Date.parse(match[1]) < process.startedAt) return false
+          const owner = /\blauncher=(\d+)\b/.exec(line)
+          return !owner || Number(owner[1]) === process.child.pid
+        })
+      const { exitCode, signalCode, pid } = process.child
+      const outcome =
+        exitCode !== null || signalCode !== null
+          ? await Promise.race([process.outcome, delay(500)])
+          : undefined
+      console.error(
+        "Launcher startup diagnostics",
+        JSON.stringify(
+          {
+            pid,
+            exitCode,
+            signalCode,
+            stderrStatus: outcome?.status,
+            elapsedMs: Math.round(performance.now() - process.started),
+            ownership: lastState && {
+              phase: lastState.phase,
+              generation: lastState.generation,
+              ownerPid: lastState.owner.pid,
+              daemonPid: lastState.daemon?.pid,
+              webPid: lastState.web?.pid,
+              browserPid: lastState.browser?.pid,
+            },
+            entries,
+          },
+          null,
+          2
+        )
+      )
+    } catch {
+      console.error("Launcher startup diagnostics could not be collected.")
+    }
+    throw error
+  } finally {
+    try {
+      await startingState?.close()
+    } catch (error) {
+      if (!startupFailed) throw error
+      console.error("The startup ownership reader could not be closed.")
+    }
+  }
 }
 
 async function browserCommand(method, params, timeout = 8000) {
@@ -458,29 +536,39 @@ async function verifyFixtureProfilesClosed(profiles) {
       $path = [regex]::Escape($profile)
       '(?:^|\s)(?:"--user-data-dir=' + $path + '"|--user-data-dir="' + $path + '"|--user-data-dir=' + $path + ')(?=\s|$)'
     }
-    $remaining = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='chrome_crashpad_handler.exe'" | Where-Object {
-      $line = $_.CommandLine
-      $line -and ($patterns | Where-Object { $line -match $_ })
-    })
-    $remaining.Count
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+      $remaining = @(Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='chrome_crashpad_handler.exe'" | Where-Object {
+        $line = $_.CommandLine
+        $line -and ($patterns | Where-Object { $line -match $_ })
+      })
+      if ($remaining.Count -eq 0 -or $clock.ElapsedMilliseconds -ge 8000) { break }
+      Start-Sleep -Milliseconds 125
+    } while ($true)
+    [PSCustomObject]@{ pids = @($remaining | ForEach-Object { $_.ProcessId }) } | ConvertTo-Json -Compress
   `
-  const count = await run(
+  const output = await run(
     powershell,
     ["-NoProfile", "-NonInteractive", "-Command", command],
     {
       capture: true,
-      timeout: 12_000,
+      timeout: 15_000,
       env: {
         ...process.env,
         DEVSTATION_SMOKE_PROFILES: JSON.stringify(profiles),
       },
     }
   )
-  assert.match(count, /^\d+$/, "Unexpected fixture Chrome process census")
+  const { pids } = JSON.parse(output)
+  assert(Array.isArray(pids) && pids.every(Number.isInteger))
   console.log(
-    `Fixture Chrome profile census: ${count} remaining in ${Math.round(performance.now() - started)} ms`
+    `Fixture Chrome profile census: ${pids.length} remaining in ${Math.round(performance.now() - started)} ms`
   )
-  assert.equal(count, "0", "Fixture-owned Chrome processes are still active")
+  assert.equal(
+    pids.length,
+    0,
+    "Fixture-owned Chrome processes are still active: " + pids.join(", ")
+  )
 }
 
 function stillRunning(child) {
@@ -523,27 +611,27 @@ async function smoke() {
     )
   const [web, daemon] = await ports()
   if (!values["lifecycle-only"]) {
-    const missing = launchForStatus({ id: randomUUID().replaceAll("-", "") })
+    const missing = launch({ id: randomUUID().replaceAll("-", "") })
     await expectStartupStatus(missing, "INVALID_CONFIGURATION")
     const invalid = await fixture(web, daemon)
     await writeFile(
       join(invalid.path, "Config", "secrets.bin"),
       "invalid DPAPI data"
     )
-    await expectStartupStatus(launchForStatus(invalid), "INVALID_CONFIGURATION")
+    await expectStartupStatus(launch(invalid), "INVALID_CONFIGURATION")
     const partial = join(workspace, "DevStation partial runtime")
     await mkdir(partial)
     const copiedExe = join(partial, "DevStation.exe")
     await copyFile(executable, copiedExe)
     const missingRuntime = await fixture(web, daemon, database, partial)
     missingRuntime.executable = copiedExe
-    await expectMissingRuntime(copiedExe, missingRuntime, launchForStatus)
+    await expectMissingRuntime(copiedExe, missingRuntime, launch)
     console.log("PASS missing and corrupt configuration and missing runtime")
 
     const occupied = await reserve()
     try {
       const collision = await fixture(occupied.address().port, daemon)
-      await expectStartupStatus(launchForStatus(collision), "PORT_OCCUPIED")
+      await expectStartupStatus(launch(collision), "PORT_OCCUPIED")
       assert.match(await log(collision), /PORT_OCCUPIED/)
       assert.equal(occupied.listening, true)
     } finally {
@@ -552,7 +640,7 @@ async function smoke() {
     console.log("PASS occupied port and unrelated listener preservation")
 
     const bindRace = await fixture(web, daemon)
-    const lateController = launchForStatus(bindRace)
+    const lateController = launch(bindRace)
     const bindState = await eventually(async () => {
       const state = await readState(bindRace)
       if (state?.owner.pid === lateController.child.pid && state.daemon)
@@ -575,7 +663,7 @@ async function smoke() {
     await new Promise((done) => unused.close(done))
     const unreachable = await fixture(web, daemon, offline.href)
     await expectStartupStatus(
-      launchForStatus(unreachable),
+      launch(unreachable),
       "DATABASE_NOT_READY",
       1,
       70_000
@@ -757,15 +845,51 @@ async function smoke() {
     "PASS forged peer rejection, real Chrome authorization, changed-workload confirmation, PowerShell execution and graceful cleanup"
   )
 
-  console.log("Close fixture Chrome before warm startup")
-  await closeFixtureBrowser(first.browser)
-  browserStamps.delete(first.browser.pid)
-  await verifyFixtureProfilesClosed([join(config.path, "Browser")])
-  console.log("Start launcher against the existing fixture")
-  const second = launch(config)
-  const secondState = await running(config, second)
-  console.log(
-    JSON.stringify({ warmMs: Math.round(performance.now() - second.started) })
+  async function warmStart(previous, cycle) {
+    console.log("Close fixture Chrome before warm startup")
+    assert(previous.browser, "Expected an owned Chrome fixture")
+    await closeFixtureBrowser(previous.browser)
+    browserStamps.delete(previous.browser.pid)
+    await verifyFixtureProfilesClosed([join(config.path, "Browser")])
+    assert((await stat(join(config.path, "Browser", "Local State"))).isFile())
+
+    const attempt = launch(config)
+    const state = await running(config, attempt, true)
+    assert.notEqual(state.generation, previous.generation)
+    for (const role of ["owner", "daemon", "web", "browser"]) {
+      assert(state[role], "Missing process identity for " + role)
+      assert.notDeepEqual(state[role], previous[role])
+    }
+    assert.equal(
+      (await internal(config, "/api/daemon/status")).state,
+      "connected"
+    )
+    console.log(
+      JSON.stringify({
+        cycle,
+        warmMs: Math.round(performance.now() - attempt.started),
+      })
+    )
+    return { attempt, state }
+  }
+
+  let previous = first
+  for (let cycle = 1; cycle < warmCycles; cycle++) {
+    const { attempt, state } = await warmStart(previous, cycle)
+    const preview = await browserPost("preview", {})
+    assert.equal(preview.status, 200)
+    const confirmation = await browserPost("confirm", {
+      confirmationId: preview.data.confirmationId,
+    })
+    assert.equal(confirmation.status, 202)
+    assert.equal((await attempt.exit)[0], 0)
+    await gone([state.daemon.pid, state.web.pid])
+    assert.equal(await readState(config), undefined)
+    previous = state
+  }
+  const { attempt: second, state: secondState } = await warmStart(
+    previous,
+    warmCycles
   )
   console.log("Force controller exit and wait for its runtime to exit")
   second.child.kill()

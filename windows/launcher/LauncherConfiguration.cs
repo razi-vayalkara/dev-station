@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace DevStation.Launcher;
 
-internal sealed class LauncherException(string code, string message) : Exception(message)
+internal sealed class LauncherException(string code, string message, Exception? inner = null) : Exception(message, inner)
 {
     internal string Code { get; } = code;
 }

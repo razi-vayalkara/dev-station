@@ -127,6 +127,12 @@ internal sealed class OwnedProcess : IDisposable
         _ => throw new Win32Exception()
     };
 
+    internal string ExitStatus()
+    {
+        if (!Exited) return "active";
+        return GetExitCodeProcess(process, out uint code) ? $"{code:X8}" : "unknown";
+    }
+
     internal uint ActiveProcesses
     {
         get
@@ -254,6 +260,8 @@ internal sealed class OwnedProcess : IDisposable
     private static extern uint ResumeThread(SafeFileHandle thread);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeFileHandle process, uint milliseconds);
+    [DllImport("kernel32.dll")]
+    private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetProcessTimes(SafeFileHandle process, out long created, out long exited, out long kernel, out long user);
 }

@@ -20,6 +20,9 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
     private Child? daemon, web;
     private string? daemonInstance, accepted;
     private volatile string phase = "starting";
+    private readonly System.Diagnostics.Stopwatch startupClock = new();
+    private string startupStage = "STARTING";
+    private long stageStarted;
 
     private sealed record Confirmation(ProcessStamp Browser, string Revision, long Expires);
     private sealed record ReopenRequest(string Generation, ProcessStamp Owner);
@@ -56,24 +59,29 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         using var maintenance = !probe && install.Database is not null
             ? WindowsPipe.Listen(MaintenanceChannel.PipeName(generation), identity) : null;
         store.Write(record);
-        store.Log("STARTING");
+        startupClock.Start();
+        LogStartup("STARTING");
         var activations = AcceptActivationsAsync(listener);
         var maintenanceRequests = maintenance is null ? Task.CompletedTask : AcceptMaintenanceAsync(maintenance);
         bool unexpected = true;
+        Exception? failure = null;
         try
         {
             await StartRuntimeAsync();
             if (probe)
             {
+                EnterStage("PROBE_READY");
                 unexpected = false;
                 return;
             }
+            EnterStage("CHROME_OPEN");
             record = record with { Browser = chrome.Open() };
+            EnterStage("PUBLISH_RUNNING");
             SetPhase("running");
-            store.Log("RUNNING", daemon!.Process.Pid, web!.Process.Pid);
+            EnterStage("RUNNING");
             started.TrySetResult(true);
 
-            while (!shutdownRequested.Task.IsCompleted && !daemon.Process.Exited && !web.Process.Exited &&
+            while (!shutdownRequested.Task.IsCompleted && !daemon!.Process.Exited && !web!.Process.Exited &&
                 !daemon.Rpc!.Completion.IsCompleted && !web.Rpc!.Completion.IsCompleted && !activations.IsCompleted)
             {
                 await Task.WhenAny(shutdownRequested.Task, daemon.Rpc.Completion, web.Rpc.Completion, activations,
@@ -83,14 +91,14 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             if (!unexpected)
                 await Task.WhenAny(responseFinished.Task, Task.Delay(1500));
         }
-        catch (LauncherException)
+        catch (Exception error)
         {
+            failure = error;
+            LogFailure("FAILURE", error);
+            if (error is IOException or UnauthorizedAccessException or OperationCanceledException or
+                System.ComponentModel.Win32Exception or JsonException or HttpRequestException or InvalidOperationException)
+                throw new LauncherException("STARTUP_FAILED", "DevStation could not start its verified web and daemon processes.", error);
             throw;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
-            System.ComponentModel.Win32Exception or JsonException or HttpRequestException or InvalidOperationException)
-        {
-            throw new LauncherException("STARTUP_FAILED", "DevStation could not start its verified web and daemon processes.");
         }
         finally
         {
@@ -98,17 +106,24 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             started.TrySetResult(false);
             try
             {
-                await StopRuntimeAsync(notify, unexpected, probe);
-            }
-            finally
-            {
-                lifetime.Cancel();
-                try { await IgnoreAsync(Task.WhenAll(activations, maintenanceRequests)); }
+                try { await StopRuntimeAsync(notify, unexpected, probe); }
                 finally
                 {
-                    DisposeChild(web);
-                    DisposeChild(daemon);
+                    try
+                    {
+                        lifetime.Cancel();
+                        await IgnoreAsync(Task.WhenAll(activations, maintenanceRequests));
+                    }
+                    finally
+                    {
+                        try { DisposeChild(web); }
+                        finally { DisposeChild(daemon); }
+                    }
                 }
+            }
+            catch (Exception cleanupError) when (failure is not null)
+            {
+                LogFailure("CLEANUP_FAILURE", cleanupError, includeChildren: false);
             }
         }
 
@@ -120,6 +135,57 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             if (!probe && MaintenanceChannel.BlocksActivation(configuration, identity))
                 throw new LauncherException("MAINTENANCE_PENDING", "DevStation maintenance is in progress. Complete Setup before launching.");
         }
+    }
+
+    private void EnterStage(string stage)
+    {
+        long elapsed = startupClock.ElapsedMilliseconds;
+        LogStartup(stage, $" previous={startupStage} phaseMs={elapsed - stageStarted}");
+        startupStage = stage;
+        stageStarted = elapsed;
+    }
+
+    private void LogStartup(string code, string details = "") =>
+        store.Log(code, daemon?.Process.Pid ?? 0, web?.Process.Pid ?? 0,
+            $" launcher={Environment.ProcessId} generation={record.Generation} elapsedMs={startupClock.ElapsedMilliseconds}" +
+            $" phase={record.Phase} browser={record.Browser?.Pid ?? 0}{details}");
+
+    private void LogFailure(string code, Exception error, bool includeChildren = true)
+    {
+        try
+        {
+            // Exception messages, child output and process arguments may contain secrets.
+            string causes = string.Join(",", Causes(error));
+            string children = includeChildren
+                ? $" daemonExit={ExitStatus(daemon)} webExit={ExitStatus(web)}" : "";
+            LogStartup(code, $" stage={startupStage} phaseMs={startupClock.ElapsedMilliseconds - stageStarted}" +
+                $" error={causes}{children}");
+        }
+        catch (Exception)
+        {
+            // Evidence collection must preserve the original failure.
+        }
+
+        static IEnumerable<string> Causes(Exception error)
+        {
+            for (Exception? cause = error; cause is not null; cause = cause.InnerException)
+            {
+                string status = cause switch
+                {
+                    System.ComponentModel.Win32Exception native => $"WIN32_{native.NativeErrorCode}",
+                    HttpRequestException { StatusCode: { } http } => $"HTTP_{(int)http}",
+                    LauncherException launcher => launcher.Code,
+                    _ => $"0x{cause.HResult:X8}"
+                };
+                yield return $"{cause.GetType().Name}:{status}";
+            }
+        }
+    }
+
+    private static string ExitStatus(Child? child)
+    {
+        try { return child?.Process.ExitStatus() ?? "absent"; }
+        catch (System.ComponentModel.Win32Exception) { return "unknown"; }
     }
 
     private async Task AcceptMaintenanceAsync(NamedPipeServerStream listener)
@@ -190,25 +256,33 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         var install = configuration.Installation;
         using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
         {
+            EnterStage("DAEMON_START");
             daemon = await StartChildAsync("daemon", install.DaemonPort, [package.Daemon], budget.Token);
+            EnterStage("DAEMON_READY_HANDSHAKE");
             var ready = await AwaitReadyAsync(daemon, install.DaemonPort, budget.Token);
             daemonInstance = Text(ready, "instanceId");
             if (!Guid.TryParse(daemonInstance, out _)) throw new InvalidDataException();
+            EnterStage("DAEMON_HTTP_READY");
             await RequireDaemonAsync(budget.Token);
         }
         using (var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60)))
         {
+            EnterStage("WEB_START");
             web = await StartChildAsync("web", install.WebPort,
                 ["--experimental-transform-types", package.Web, "start", "--hostname", "127.0.0.1", "--port",
                     install.WebPort.ToString(System.Globalization.CultureInfo.InvariantCulture)], budget.Token);
+            EnterStage("WEB_READY_HANDSHAKE");
             await AwaitReadyAsync(web, install.WebPort, budget.Token);
+            EnterStage("WEB_DAEMON_STATUS");
             var data = await ReadHttpAsync(web, "api/daemon/status", null, budget.Token);
             if (Text(data, "state") != "connected" ||
                 Text(data.GetProperty("diagnostics"), "instanceId") != daemonInstance ||
                 !package.MatchesBuild(data.GetProperty("diagnostics").GetProperty("build")) ||
                 !package.MatchesBuild(data.GetProperty("webRuntime").GetProperty("build")))
                 throw new LauncherException("WEB_STATUS", "DevStation web did not report the current daemon and build.");
+            EnterStage("WEB_HOME");
             await RequireHomeAsync(budget.Token);
+            EnterStage("WEB_ASSET");
             using var asset = await web.Http.GetAsync(package.Asset, budget.Token);
             if (!asset.IsSuccessStatusCode || asset.Content.Headers.ContentLength == 0)
                 throw new LauncherException("WEB_UNAVAILABLE", "DevStation could not load its packaged web assets.");
@@ -224,6 +298,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
 
     private async Task<Child> StartChildAsync(string role, int port, string[] arguments, CancellationToken stop)
     {
+        string stagePrefix = role.ToUpperInvariant();
         var bootstrap = RuntimeBootstrap.Create(role, record.Generation);
         var listener = WindowsPipe.Listen(bootstrap.Name, identity);
         try
@@ -236,12 +311,16 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             // Record ownership while the child is suspended.
             var stamp = new ProcessStamp(process.Pid, process.CreationTime, package.Node);
             record = role == "daemon" ? record with { Daemon = stamp } : record with { Web = stamp };
+            EnterStage(stagePrefix + "_RECORD_OWNERSHIP");
             store.Write(record);
+            EnterStage(stagePrefix + "_SEND_BOOTSTRAP");
             byte[] credentials = JsonSerializer.SerializeToUtf8Bytes(bootstrap, ControlChannel.Json);
             try { await process.StartAsync(credentials, stop); }
             finally { CryptographicOperations.ZeroMemory(credentials); }
 
+            EnterStage(stagePrefix + "_PIPE_CONNECT");
             await WhileAliveAsync(listener.WaitForConnectionAsync(stop), child, port, stop);
+            EnterStage(stagePrefix + "_PIPE_AUTH");
             using var peer = WindowsPipe.Client(listener, identity);
             if (!stamp.Matches(peer)) throw new UnauthorizedAccessException("Unexpected runtime pipe client.");
             var channel = await ControlChannel.AcceptAsync(listener, bootstrap, stop);
@@ -287,6 +366,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             Text(diagnostics, "instanceId") != daemonInstance || !package.MatchesBuild(diagnostics.GetProperty("build")))
             throw new LauncherException("DAEMON_IDENTITY", "DevStation daemon readiness did not match this runtime generation.");
 
+        EnterStage("DATABASE_READY");
         try
         {
             while (!stop.IsCancellationRequested)
@@ -442,8 +522,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         }
         string result = forced ? "FORCED_CLEANUP_VERIFIED" :
             unexpected || !webGraceful || !daemonGraceful ? "UNGRACEFUL_CLEANUP_VERIFIED" : "GRACEFUL_CLEANUP_VERIFIED";
-        store.Log(result,
-            daemon?.Process.Pid ?? 0, web?.Process.Pid ?? 0);
+        LogStartup(result, $" daemonExit={ExitStatus(daemon)} webExit={ExitStatus(web)}");
         try
         {
             if (TcpOwnership.PortOccupied(record.WebPort) || TcpOwnership.PortOccupied(record.DaemonPort))
@@ -619,7 +698,10 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
     private void TrySetPhase(string state)
     {
         try { SetPhase(state); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { store.Log("STATE_WRITE_FAILED"); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            LogFailure("STATE_WRITE_FAILED", error);
+        }
     }
 
     private static void CheckPort(int port)
