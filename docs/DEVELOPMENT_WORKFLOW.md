@@ -104,6 +104,12 @@ Expand verification for shared contracts, dependency updates, security-sensitive
 
 Reuse a recorded result when the commit, check scope, and environment match. Rerun affected checks when their inputs change and retry an isolated failure with the smallest applicable job or fixture. Required hosted checks still apply. Record the commit, checks, outcomes, and any blocker in the PR.
 
+### Hosted CI routing
+
+PR CI checks both the PR diff and the tree GitHub will test. Recognized Markdown edits and additions use a whitespace check. The [routing policy](../.github/scripts/ci-routing.mjs) defines the presentation and discovery paths eligible for focused checks. Mixed changes combine applicable checks. Unrecognized paths, deletions and renames, workflow and dependency changes, and security-sensitive changes select the full suite. The first run uses full coverage when the base has no routing policy.
+
+The `Windows installer CI gate` runs for each profile and requires every selected job to succeed. Main and release pushes keep full verification. Use the approximately 35-minute docs-only run on [PR #36](https://github.com/razi-vayalkara/dev-station/actions/runs/48752726269) as the baseline for measuring the docs profile after rollout.
+
 ## Pull request preparation
 
 For PR-35 maintenance verification, build the Windows package and point the installer builder at its verified manifest digest. Run the disposable maintenance fixture on a standard-user Windows session. The harness provisions a new loopback cluster and isolates installation paths, Windows registration, shortcuts, and the browser profile. The separate backup regression compares a populated fixture database with an isolated restore. See the exact commands and outstanding acceptance in [PR-35](prs/PR-35-windows-installer.md#e-maintenance-lifecycle).
