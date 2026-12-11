@@ -2,14 +2,21 @@ import assert from "node:assert/strict"
 import { execFileSync, fork } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
 import { once } from "node:events"
-import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import test from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import pg from "pg"
 import { encryptEnvironmentValue } from "../../../lib/persistence/environment-crypto.ts"
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
-import { createFixture, openFixture } from "./fixture.mjs"
+import { createFixture, openFixture, verifyPrivateFixture } from "./fixture.mjs"
 import {
   exportSnapshot,
   importSnapshot,
@@ -239,6 +246,7 @@ function assertEmpty(database) {
 }
 
 async function interrupt(fixture, snapshot, key) {
+  verifyPrivateFixture(fixture.id)
   const worker = fileURLToPath(
     new URL("./rehearsal-interrupt.mjs", import.meta.url)
   )
@@ -250,12 +258,26 @@ async function interrupt(fixture, snapshot, key) {
     windowsHide: true,
   })
   const exited = once(child, "exit")
-  child.send({ id: fixture.id, snapshot, key })
-  assert.deepEqual(
-    await exited,
-    [86, null],
-    "fixture must exit inside the partially applied transaction"
-  )
+  const checkpoint = join(fixture.root, "interrupt-ready")
+  try {
+    child.send({ id: fixture.id, snapshot, key })
+    const deadline = performance.now() + 14000
+    while (!existsSync(checkpoint)) {
+      assert.ok(
+        child.exitCode === null &&
+          child.signalCode === null &&
+          performance.now() < deadline,
+        "import did not reach the interruption checkpoint"
+      )
+      await delay(25)
+    }
+    assert.equal(readFileSync(checkpoint, "utf8"), "Service")
+    assert.ok(child.kill(), "could not terminate the owned import")
+    assert.deepEqual(await exited, [null, "SIGTERM"])
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill()
+    await exited
+  }
 }
 
 test(
