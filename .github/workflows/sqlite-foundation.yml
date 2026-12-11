@@ -1,0 +1,54 @@
+name: SQLite foundation
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/sqlite-foundation.yml
+      - tests/persistence/sqlite/**
+      - lib/contracts/service-environments.ts
+      - lib/contracts/services.ts
+      - lib/persistence/environment-crypto.ts
+      - lib/persistence/paths.ts
+  push:
+    # Dedicated refs allow this proof to run independently of the main CI gate.
+    branches: [verification/sqlite-foundation-*]
+    paths:
+      - .github/workflows/sqlite-foundation.yml
+      - tests/persistence/sqlite/**
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Disposable SQLite foundation (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tests/persistence/sqlite/package-lock.json
+      - name: Verify Node executable provenance
+        run: >-
+          node --input-type=module -e 'import { verifyNodeExecutable } from "./scripts/windows-package-runtime.mjs";
+          await verifyNodeExecutable(process.execPath)'
+      - name: Install locked Prisma CLI and shared contracts
+        run: npm.cmd ci --no-audit --no-fund
+      - name: Install locked SQLite fixture and native binding
+        working-directory: tests/persistence/sqlite
+        run: npm.cmd ci --foreground-scripts --no-audit --no-fund
+      - name: Generate the isolated SQLite client
+        run: node node_modules/prisma/build/index.js generate --config tests/persistence/sqlite/prisma7.config.mjs
+      - name: Verify the SQLite foundation under the restricted runner token
+        shell: powershell
+        run: |
+          & ./scripts/invoke-installer-standard-user.ps1 --experimental-transform-types --test tests/persistence/sqlite/foundation.test.mjs
+          exit $LASTEXITCODE
