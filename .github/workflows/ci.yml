@@ -14,8 +14,110 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  routing:
+    name: Select CI verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      profile: ${{ steps.select.outputs.profile }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - name: Route the exact pull request diff
+        id: select
+        shell: bash
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            echo 'profile=full' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$GITHUB_EVENT_NAME" == pull_request ]]
+          [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ && "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$GITHUB_SHA $PR_BASE_SHA $PR_HEAD_SHA" ]]
+          policy=.github/scripts/ci-routing.mjs
+          base_policy="$(git ls-tree "$PR_BASE_SHA" -- "$policy")"
+          # Bootstrap with full verification, then use the policy reviewed on the base.
+          if [[ -z "$base_policy" ]]; then
+            echo 'profile=full' >> "$GITHUB_OUTPUT"
+            echo 'CI profile full (no base routing policy)'
+          else
+            git show "$PR_BASE_SHA:$policy" > "$RUNNER_TEMP/ci-routing.mjs"
+            node "$RUNNER_TEMP/ci-routing.mjs" route
+          fi
+      - name: Test routing and gate behavior
+        if: github.event_name == 'pull_request'
+        run: node --test tests/ci/ci-routing.test.mjs
+
+  focused:
+    name: Focused implementation verification
+    needs: routing
+    if: startsWith(needs.routing.outputs.profile, 'focused-')
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      frontend: ${{ steps.frontend.outcome }}
+      discovery: ${{ steps.discovery.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked dependencies
+        run: npm.cmd ci
+      - name: Generate Prisma types
+        env:
+          DATABASE_URL: postgresql://unused@127.0.0.1:1/devstation
+        run: npm.cmd run db:generate
+      - name: Lint implementation and tests
+        run: npm.cmd run lint
+      - name: Check frontend types and presentation
+        id: frontend
+        if: contains(needs.routing.outputs.profile, 'frontend')
+        run: |
+          npm.cmd run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./node_modules/.bin/tsx.cmd --test tests/daemon/application-shell-layout.test.ts tests/daemon/sidebar-presentation.test.ts
+          exit $LASTEXITCODE
+      - name: Start isolated PostgreSQL for discovery
+        if: contains(needs.routing.outputs.profile, 'discovery')
+        run: node scripts/ci-postgresql.mjs start
+      - name: Check discovery types and behavior
+        id: discovery
+        if: contains(needs.routing.outputs.profile, 'discovery')
+        run: |
+          npm.cmd run daemon:typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:test:migrate:deploy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm.cmd run db:test:migrate:status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./node_modules/.bin/tsx.cmd --test tests/daemon/discovery.test.ts
+          exit $LASTEXITCODE
+      - name: Stop isolated PostgreSQL
+        if: always() && contains(needs.routing.outputs.profile, 'discovery')
+        run: node scripts/ci-postgresql.mjs stop
+
   windows:
     name: Windows verification
+    needs: routing
+    if: needs.routing.outputs.profile == 'full'
     runs-on: windows-2025
     timeout-minutes: 45
     outputs:
@@ -264,6 +366,8 @@ jobs:
 
   installer_upgrade_runtime:
     name: Windows installer upgrade runtime
+    needs: routing
+    if: needs.routing.outputs.profile == 'full'
     runs-on: windows-2025
     timeout-minutes: 24
     outputs:
@@ -312,7 +416,8 @@ jobs:
 
   installer_diagnostics:
     name: Installer diagnostics (${{ matrix.group }})
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: routing
+    if: github.event_name == 'pull_request' && needs.routing.outputs.profile == 'full'
     runs-on: windows-2025
     timeout-minutes: 10
     strategy:
@@ -494,24 +599,39 @@ jobs:
     if: ${{ always() }}
     needs:
       [
+        routing,
+        focused,
         windows,
         installer_upgrade_runtime,
+        installer_diagnostics,
         installer_preflight,
         installer_build,
         installer_verification,
       ]
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 4
     steps:
-      - name: Require all installer jobs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - name: Require the selected verification jobs
         shell: bash
         env:
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-          UPGRADE_RESULT: ${{ needs.installer_upgrade_runtime.result }}
-          PREFLIGHT_RESULT: ${{ needs.installer_preflight.result }}
-          BUILD_RESULT: ${{ needs.installer_build.result }}
-          MATRIX_RESULT: ${{ needs.installer_verification.result }}
+          CI_NEEDS: ${{ toJSON(needs) }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          for result in "$WINDOWS_RESULT" "$UPGRADE_RESULT" "$PREFLIGHT_RESULT" "$BUILD_RESULT" "$MATRIX_RESULT"; do
-            test "$result" = success || exit 1
-          done
+          policy=.github/scripts/ci-routing.mjs
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            base_policy="$(git ls-tree "$PR_BASE_SHA" -- "$policy")"
+            if [[ -n "$base_policy" ]]; then
+              git show "$PR_BASE_SHA:$policy" > "$RUNNER_TEMP/ci-routing.mjs"
+              policy="$RUNNER_TEMP/ci-routing.mjs"
+            fi
+          fi
+          node "$policy" gate
