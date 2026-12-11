@@ -368,8 +368,11 @@ export async function verifyInstallerLifecycle({
           (match) => match[1]
         )
       )
-      for (const directory of directories) {
-        assert.equal(dirname(directory).toLowerCase(), temp.toLowerCase())
+      for (const loggedDirectory of directories) {
+        // Inno may log an 8.3 spelling of the runner's temporary directory.
+        const parent = await realpath(dirname(loggedDirectory))
+        assert.equal(parent.toLowerCase(), temp.toLowerCase())
+        const directory = join(temp, basename(loggedDirectory))
         if (await exists(directory)) {
           assert.equal(
             (await realpath(directory)).toLowerCase(),
