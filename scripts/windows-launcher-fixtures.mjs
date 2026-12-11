@@ -145,10 +145,15 @@ export async function expectMissingRuntime(executable, config, launch) {
   assert.match(contents, /\bINVALID_RUNTIME\b/)
 }
 
-export async function withSmokeCleanup(body, cleanup) {
+export async function withSmokeCleanup(
+  body,
+  cleanup,
+  label = "Launcher smoke"
+) {
   const failures = []
+  let result
   try {
-    await body()
+    result = await body()
   } catch (error) {
     failures.push(error)
   }
@@ -159,7 +164,8 @@ export async function withSmokeCleanup(body, cleanup) {
   }
   if (failures.length === 1) throw failures[0]
   if (failures.length === 2)
-    throw new AggregateError(failures, "Launcher smoke and cleanup both failed")
+    throw new AggregateError(failures, `${label} and cleanup both failed`)
+  return result
 }
 
 function filesystemCategory(error) {

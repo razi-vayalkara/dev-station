@@ -48,11 +48,19 @@ import { stageWindowsLauncher } from "./build-windows-launcher.mjs"
 const root = await realpath(fileURLToPath(new URL("../", import.meta.url)))
 const dist = join(root, "dist")
 const outputParent = join(dist, "package")
-const output = join(outputParent, "windows-x64")
-const lockPath = join(outputParent, ".building")
 const { values } = parseArgs({
-  options: { "node-archive": { type: "string" } },
+  options: {
+    "node-archive": { type: "string" },
+    "fixture-version": { type: "string" },
+  },
 })
+const fixtureVersion = values["fixture-version"]
+if (fixtureVersion) assert.match(fixtureVersion, /^\d{1,5}\.\d{1,5}\.\d{1,5}$/)
+const output = join(
+  outputParent,
+  fixtureVersion ? "windows-x64-fixture-" + fixtureVersion : "windows-x64"
+)
+const lockPath = join(outputParent, ".building")
 assert(
   process.platform === "win32" && process.arch === "x64",
   "Packaging requires Windows x64 Node.js"
@@ -285,6 +293,10 @@ async function stageSource(stage) {
     entryPoints.web.path,
     entryPoints.migrate.config,
     "next.config.ts",
+    "prisma7.installer.config.ts",
+    "scripts/windows-installer-database.mjs",
+    "scripts/windows-installer-migrations.mjs",
+    "scripts/windows-installer-schema.json",
   ]
   const seen = new Set(["package.json"])
   while (pending.length) {
@@ -411,13 +423,32 @@ try {
     capture: true,
     signal,
   })
-  const gitStatus = () =>
-    run("git", ["status", "--porcelain=v1", "--untracked-files=all"], {
-      cwd: root,
-      capture: true,
-      signal,
-    })
-  const dirty = Boolean(await gitStatus())
+  let dirty = false
+  const checkSourceStatus = async (phase) => {
+    const status = await run(
+      "git",
+      ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames"],
+      { cwd: root, capture: true, signal }
+    )
+    if (!status) return
+    dirty = true
+    const entries = status.split(/\r?\n/)
+    console.warn(
+      `Source status ${phase}: ${entries.length} changed paths. ` +
+        JSON.stringify(
+          entries
+            .slice(0, 20)
+            .map((entry) =>
+              /(?:\.env\b|\.npmrc\b|credential|secret|token|\.(?:pem|pfx|key)\b)/i.test(
+                entry
+              )
+                ? "[redacted path]"
+                : entry.slice(0, 200)
+            )
+        )
+    )
+  }
+  await checkSourceStatus("before packaging")
   const metadata = await readJson(join(root, "package.json"))
   const lock = await readJson(join(root, "package-lock.json"))
   assert.equal(
@@ -425,6 +456,20 @@ try {
     metadata.version,
     "Source package and lockfile version mismatch"
   )
+  if (fixtureVersion) {
+    const source = metadata.version.split(".").map(Number)
+    const supplied = fixtureVersion.split(".").map(Number)
+    const changed = supplied.findIndex((part, index) => part !== source[index])
+    assert(
+      changed >= 0 &&
+        supplied[changed] > source[changed] &&
+        supplied.every((part) => part <= 65535),
+      "Fixture version must be newer than the production version"
+    )
+    metadata.version = fixtureVersion
+    lock.version = fixtureVersion
+    lock.packages[""].version = fixtureVersion
+  }
   assert.equal(
     metadata.devDependencies.prisma,
     metadata.dependencies["@prisma/client"]
@@ -451,6 +496,7 @@ try {
       timeout: 15 * 60_000,
     })
   const dependencies = await installRuntime(stage, npm, metadata, lock, env)
+  await checkSourceStatus("after runtime dependency installation")
   const excludedEmbeddedPostgres = []
   for (const pkg of dependencies.filter(({ name }) =>
     [
@@ -467,12 +513,21 @@ try {
   }
   const daemon = join(work, "daemon-build")
   await npm(["run", "daemon:build", "--", "--outDir", daemon])
+  await checkSourceStatus("after the daemon build")
   await npm(["run", "build"])
+  await checkSourceStatus("after the web build")
   await stageSource(stage)
   for (const path of await fileList(root, "generated/prisma"))
     await copy(root, stage, path)
   for (const path of await fileList(daemon)) {
     await copy(daemon, join(stage, "dist"), path)
+  }
+  if (fixtureVersion) {
+    const daemonPackage = join(stage, "dist", "package.json")
+    await writeJson(daemonPackage, {
+      ...(await readJson(daemonPackage)),
+      version: fixtureVersion,
+    })
   }
   for (const path of helpers) await copy(root, stage, path)
   for (const path of await fileList(root, "public")) {
@@ -499,10 +554,14 @@ try {
   const migrations = (await fileList(stage, "prisma/migrations")).filter(
     (path) => path.endsWith("/migration.sql")
   )
+  await stageWindowsLauncher(root, stage, metadata.version, { env, signal })
+  await checkSourceStatus(
+    "after staging the runtime and building the launcher and setup helper"
+  )
   const build = {
     version: metadata.version,
     sourceCommit,
-    dirty: dirty || Boolean(await gitStatus()),
+    dirty,
     builtAt: new Date().toISOString(),
     platform: "win32",
     architecture: "x64",
@@ -538,7 +597,6 @@ try {
     sourceCommit,
     "Source commit moved during build"
   )
-  await stageWindowsLauncher(root, stage, build.version, { env, signal })
   await writeJson(join(stage, "build-info.json"), build)
   await writeJson(join(stage, "third-party.json"), {
     node: { license: nodeRelease.license },

@@ -54,8 +54,15 @@ export function nativeTerminalScreen(columns, rows) {
         throw new Error("Native terminal output exceeded the inspection limit")
       return pending === 0
     },
-    hasPrompt() {
-      return this.ready() && prompt.test(lines().at(-1) ?? "")
+    /** @param {string} [expected] */
+    hasPrompt(expected) {
+      if (!this.ready()) return false
+      const last = lines().at(-1) ?? ""
+      return expected === undefined ? prompt.test(last) : last === expected
+    },
+    /** @param {string} expected */
+    hasText(expected) {
+      return this.ready() && lines().some((line) => line.includes(expected))
     },
     markEnter(expectedMarker, pid) {
       const expected = expectedMarker + pid

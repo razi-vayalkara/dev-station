@@ -7,6 +7,8 @@
     "dev": "node --experimental-transform-types scripts/web-server.mjs dev",
     "build": "next build",
     "package:windows": "node scripts/package-windows.mjs",
+    "package:windows:installer": "node scripts/package-windows-installer.mjs",
+    "package:windows:installer:verify": "node scripts/verify-windows-installer.mjs",
     "package:windows:verify": "node scripts/verify-windows-package.mjs",
     "test:package": "node --test tests/packaging/*.test.mjs",
     "start": "node --experimental-transform-types scripts/web-server.mjs start",

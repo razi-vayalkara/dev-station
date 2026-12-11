@@ -18,6 +18,10 @@ jobs:
     name: Windows verification
     runs-on: windows-2025
     timeout-minutes: 45
+    outputs:
+      runtime-artifact-id: ${{ steps.installer_transfer.outputs.artifact-id }}
+      runtime-archive-sha256: ${{ steps.installer_runtime.outputs.archive-sha256 }}
+      runtime-manifest-sha256: ${{ steps.installer_runtime.outputs.manifest-sha256 }}
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     defaults:
@@ -238,3 +242,276 @@ jobs:
           if ($env:CI_POSTGRES_DIR) {
             node scripts/ci-postgresql.mjs stop
           }
+
+      - name: Seal the verified runtime for installer jobs
+        id: installer_runtime
+        timeout-minutes: 4
+        run: |
+          $manifest = (Get-FileHash 'dist/package/windows-x64/runtime-manifest.json' -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/verify-windows-installer.mjs export-runtime --manifest-sha256 $manifest --archive dist/installer-ci/runtime.tar
+          exit $LASTEXITCODE
+
+      - name: Transfer the verified runtime
+        id: installer_transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 4
+        with:
+          name: installer-runtime-${{ github.run_attempt }}
+          path: dist/installer-ci/runtime.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  installer_upgrade_runtime:
+    name: Windows installer upgrade runtime
+    runs-on: windows-2025
+    timeout-minutes: 24
+    outputs:
+      artifact-id: ${{ steps.transfer.outputs.artifact-id }}
+      archive-sha256: ${{ steps.seal.outputs.archive-sha256 }}
+      manifest-sha256: ${{ steps.seal.outputs.manifest-sha256 }}
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          dotnet-version: "10.0.404"
+      - name: Install locked dependencies
+        timeout-minutes: 8
+        run: npm.cmd ci
+      - name: Build separately versioned disposable runtime
+        timeout-minutes: 14
+        run: npm.cmd run package:windows -- --fixture-version 0.0.2
+      - name: Seal the disposable runtime
+        id: seal
+        timeout-minutes: 4
+        run: |
+          $runtime = 'dist/package/windows-x64-fixture-0.0.2'
+          $manifest = (Get-FileHash "$runtime/runtime-manifest.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+          node scripts/verify-windows-installer.mjs export-runtime --runtime $runtime --manifest-sha256 $manifest --archive dist/installer-ci/upgrade.tar
+          exit $LASTEXITCODE
+      - name: Transfer the disposable runtime
+        id: transfer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 4
+        with:
+          name: installer-upgrade-runtime-${{ github.run_attempt }}
+          path: dist/installer-ci/upgrade.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  installer_diagnostics:
+    name: Installer diagnostics (${{ matrix.group }})
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [token, compiler, native]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Verify installer prerequisites under the hosted restricted token
+        shell: powershell
+        timeout-minutes: 8
+        env:
+          DEVSTATION_PREFLIGHT_TOKEN_DIAGNOSTICS: "1"
+          DIAGNOSTIC_GROUP: ${{ matrix.group }}
+        run: |
+          $command = @('scripts/verify-windows-installer-preflight.mjs', '--group', $env:DIAGNOSTIC_GROUP)
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE
+
+  installer_preflight:
+    name: Windows installer preflight
+    needs: windows
+    uses: ./.github/workflows/installer-preflight.yml
+    with:
+      runtime-artifact-id: ${{ needs.windows.outputs.runtime-artifact-id }}
+      archive-sha256: ${{ needs.windows.outputs.runtime-archive-sha256 }}
+      manifest-sha256: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+
+  installer_build:
+    name: Windows installer artifact and foundation
+    needs: [windows, installer_preflight]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Download this run's verified runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 4
+        with:
+          artifact-ids: ${{ needs.windows.outputs.runtime-artifact-id }}
+          path: dist/installer-ci
+      - name: Verify runtime transport and inventory
+        timeout-minutes: 5
+        env:
+          ARCHIVE_SHA: ${{ needs.windows.outputs.runtime-archive-sha256 }}
+          MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+        run: |
+          node scripts/verify-windows-installer.mjs import-runtime --archive dist/installer-ci/runtime.tar --archive-sha256 $env:ARCHIVE_SHA --manifest-sha256 $env:MANIFEST_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath dist/installer-ci/runtime.tar
+      - name: Compile unsigned installer with verified Inno Setup
+        timeout-minutes: 13
+        env:
+          MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+        run: npm.cmd run package:windows:installer -- --manifest-sha256 $env:MANIFEST_SHA
+      - name: Verify installer provenance and embedded archive
+        shell: powershell
+        timeout-minutes: 5
+        env:
+          MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+        run: |
+          $command = @('scripts/verify-windows-installer.mjs', 'audit', '--manifest-sha256', $env:MANIFEST_SHA)
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE
+
+      - name: Verify isolated installer foundation
+        shell: powershell
+        timeout-minutes: 5
+        run: |
+          $command = @('scripts/verify-windows-installer.mjs', 'foundation')
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE
+      - name: Retain the unsigned development artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 4
+        with:
+          name: DevStation-Setup-x64-development-${{ github.run_attempt }}
+          path: |
+            dist/installer/DevStation-Setup-x64.exe
+            dist/installer/DevStation-Setup-x64.build.json
+            dist/installer/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  installer_verification:
+    name: Installer ${{ matrix.profile }} (PostgreSQL ${{ matrix.major }})
+    needs: [windows, installer_upgrade_runtime, installer_preflight]
+    runs-on: windows-2025
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - { profile: database, major: "17", minutes: 24, upgrade: false }
+          - { profile: database, major: "18", minutes: 24, upgrade: false }
+          - { profile: fresh, major: "18", minutes: 28, upgrade: false }
+          - { profile: publication, major: "17", minutes: 35, upgrade: false }
+          - { profile: compatible, major: "17", minutes: 48, upgrade: true }
+          - { profile: schema, major: "17", minutes: 42, upgrade: true }
+          - { profile: schema, major: "18", minutes: 42, upgrade: true }
+          - { profile: retention, major: "18", minutes: 40, upgrade: false }
+          - { profile: rollback, major: "18", minutes: 49, upgrade: true }
+          - { profile: consent, major: "18", minutes: 38, upgrade: false }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install locked dependencies for database and browser fixtures
+        timeout-minutes: 8
+        run: npm.cmd ci
+      - name: Download this run's verified runtime
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 4
+        with:
+          artifact-ids: ${{ needs.windows.outputs.runtime-artifact-id }}
+          path: dist/installer-ci
+      - name: Download this run's disposable upgrade runtime
+        if: ${{ matrix.upgrade }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        timeout-minutes: 4
+        with:
+          artifact-ids: ${{ needs.installer_upgrade_runtime.outputs.artifact-id }}
+          path: dist/installer-ci
+      - name: Verify runtime transports and inventories
+        timeout-minutes: 8
+        env:
+          ARCHIVE_SHA: ${{ needs.windows.outputs.runtime-archive-sha256 }}
+          MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+          UPGRADE_ARCHIVE_SHA: ${{ needs.installer_upgrade_runtime.outputs.archive-sha256 }}
+          UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
+          HAS_UPGRADE: ${{ matrix.upgrade }}
+        run: |
+          node scripts/verify-windows-installer.mjs import-runtime --archive dist/installer-ci/runtime.tar --archive-sha256 $env:ARCHIVE_SHA --manifest-sha256 $env:MANIFEST_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -LiteralPath dist/installer-ci/runtime.tar
+          if ($env:HAS_UPGRADE -eq 'true') {
+            node scripts/verify-windows-installer.mjs import-runtime --runtime dist/package/windows-x64-fixture-0.0.2 --archive dist/installer-ci/upgrade.tar --archive-sha256 $env:UPGRADE_ARCHIVE_SHA --manifest-sha256 $env:UPGRADE_MANIFEST_SHA
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Remove-Item -LiteralPath dist/installer-ci/upgrade.tar
+          }
+      - name: Run disposable installer verification
+        shell: powershell
+        env:
+          PROFILE: ${{ matrix.profile }}
+          POSTGRES_MAJOR: ${{ matrix.major }}
+          HAS_UPGRADE: ${{ matrix.upgrade }}
+          MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
+          UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
+        run: |
+          $command = @('scripts/verify-windows-installer.mjs', 'run', '--profile', $env:PROFILE, '--major', $env:POSTGRES_MAJOR, '--manifest-sha256', $env:MANIFEST_SHA, '--download-compiler')
+          if ($env:HAS_UPGRADE -eq 'true') {
+            $command += @('--upgrade-runtime', 'dist/package/windows-x64-fixture-0.0.2', '--upgrade-manifest-sha256', $env:UPGRADE_MANIFEST_SHA)
+          }
+          & ./scripts/invoke-installer-standard-user.ps1 @command
+          exit $LASTEXITCODE
+
+  installer_gate:
+    name: Windows installer CI gate
+    if: ${{ always() }}
+    needs:
+      [
+        windows,
+        installer_upgrade_runtime,
+        installer_preflight,
+        installer_build,
+        installer_verification,
+      ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require all installer jobs
+        shell: bash
+        env:
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          UPGRADE_RESULT: ${{ needs.installer_upgrade_runtime.result }}
+          PREFLIGHT_RESULT: ${{ needs.installer_preflight.result }}
+          BUILD_RESULT: ${{ needs.installer_build.result }}
+          MATRIX_RESULT: ${{ needs.installer_verification.result }}
+        run: |
+          for result in "$WINDOWS_RESULT" "$UPGRADE_RESULT" "$PREFLIGHT_RESULT" "$BUILD_RESULT" "$MATRIX_RESULT"; do
+            test "$result" = success || exit 1
+          done

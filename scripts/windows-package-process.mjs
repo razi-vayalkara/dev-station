@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { powershell } from "../daemon/src/terminals/powershell.ts"
 
 export { powershell }
@@ -21,6 +21,7 @@ export function controlledEnvironment(temp) {
     USERPROFILE: temp,
     APPDATA: temp,
     LOCALAPPDATA: temp,
+    PSModuleAnalysisCachePath: resolve(temp, "ModuleAnalysisCache"),
     NEXT_TELEMETRY_DISABLED: "1",
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
     CHECKPOINT_DISABLE: "1",
@@ -52,6 +53,9 @@ export function run(
     env,
     timeout = 60_000,
     capture = false,
+    captureDiagnostic = false,
+    exitCodeOnly = false,
+    onExit,
     signal,
     allowedExitCodes = [0],
   } = {}
@@ -62,22 +66,34 @@ export function run(
       cwd,
       env,
       windowsHide: true,
-      stdio: capture ? ["ignore", "pipe", "inherit"] : "inherit",
+      stdio: exitCodeOnly
+        ? "ignore"
+        : captureDiagnostic
+          ? ["ignore", "pipe", "pipe"]
+          : capture
+            ? ["ignore", "pipe", "inherit"]
+            : "inherit",
     })
     let stderrReason
     let output = ""
+    let diagnostic = ""
     child.stdout?.setEncoding("utf8").on("data", (chunk) => {
-      output += chunk
+      output = captureDiagnostic
+        ? (output + chunk).slice(-16_384)
+        : output + chunk
     })
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => {
+      diagnostic = (diagnostic + chunk).slice(-16_384)
+    })
+    if (onExit) child.once("exit", onExit)
     const interrupt = (reason) => {
-      if (
-        stderrReason ||
-        !child.pid ||
-        child.exitCode !== null ||
-        child.signalCode !== null
-      )
-        return
+      if (stderrReason || !child.pid) return
       stderrReason = reason
+      if (child.exitCode !== null || child.signalCode !== null) {
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        return
+      }
       const killer = spawn(
         join(system32, "taskkill.exe"),
         ["/pid", String(child.pid), "/t", "/f"],
@@ -105,7 +121,13 @@ export function run(
     child.once("close", (code, exitSignal) => {
       cleanup()
       if (allowedExitCodes.includes(code) && !stderrReason)
-        resolve(output.trim())
+        resolve(
+          captureDiagnostic
+            ? { code, stdout: output, stderr: diagnostic }
+            : exitCodeOnly
+              ? code
+              : output.trim()
+        )
       else
         reject(
           new Error(

@@ -1,8 +1,11 @@
 ﻿using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace DevStation.Launcher;
 
@@ -66,13 +69,55 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
                 JsonSerializer.Serialize(file, record, ControlChannel.Json);
                 file.Flush(flushToDisk: true);
             }
-            File.Move(scratch, RecordPath, overwrite: true);
+            ReplaceRecord(scratch, RecordPath);
         }
-        finally
+        catch
         {
-            File.Delete(scratch);
+            try { File.Delete(scratch); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Log("STATE_SCRATCH_CLEANUP_FAILED", details: $" launcher={Environment.ProcessId}");
+            }
+            throw;
         }
     }
+
+    private static void ReplaceRecord(string scratch, string target)
+    {
+        const int FileRenameInfoEx = 22;
+        const int ReplaceIfExists = 1, PosixSemantics = 2;
+        const uint DeleteAccess = 0x10000;
+        // Readers that share delete access retain their snapshot while new opens see the new record.
+        using var handle = PrivateFiles.OpenChecked(scratch, false, DeleteAccess, FileShare.Read | FileShare.Delete);
+        byte[] name = Encoding.Unicode.GetBytes(target + '\0');
+        int nameOffset = Marshal.OffsetOf<RenameInfo>(nameof(RenameInfo.FileName)).ToInt32();
+        int length = Math.Max(Marshal.SizeOf<RenameInfo>(), nameOffset + name.Length);
+        IntPtr buffer = Marshal.AllocHGlobal(length);
+        try
+        {
+            Marshal.StructureToPtr(new RenameInfo
+            {
+                Flags = ReplaceIfExists | PosixSemantics,
+                FileNameLength = name.Length - sizeof(char)
+            }, buffer, false);
+            Marshal.Copy(name, 0, IntPtr.Add(buffer, nameOffset), name.Length);
+            if (!SetFileInformationByHandle(handle, FileRenameInfoEx, buffer, length))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RenameInfo
+    {
+        public int Flags;
+        public IntPtr RootDirectory;
+        public int FileNameLength;
+        public char FileName;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, IntPtr information, int length);
 
     internal void Clear() => File.Delete(RecordPath);
 
@@ -110,7 +155,7 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
         }
     }
 
-    internal void Log(string code, int daemonPid = 0, int webPid = 0)
+    internal void Log(string code, int daemonPid = 0, int webPid = 0, string details = "")
     {
         try
         {
@@ -132,7 +177,7 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
                     }
                 }
             }
-            File.AppendAllText(log, $"{DateTimeOffset.UtcNow:O} {code} daemon={daemonPid} web={webPid}{Environment.NewLine}", Encoding.UTF8);
+            File.AppendAllText(log, $"{DateTimeOffset.UtcNow:O} {code} daemon={daemonPid} web={webPid}{details}{Environment.NewLine}", Encoding.UTF8);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

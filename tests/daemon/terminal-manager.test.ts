@@ -12,6 +12,7 @@ import { TerminalManager } from "../../daemon/src/terminals/manager.ts"
 import { NativeTerminal } from "../../daemon/src/terminals/native.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
+import { nativeTerminalScreen } from "../../scripts/verify-native-terminal-screen.mjs"
 
 function outputMarker(marker: string) {
   let suffix = ""
@@ -236,6 +237,10 @@ test(
         "input admission resumed while the pipe was blocked"
       )
 
+      const resized = once(native, "resized", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(native.resize(100, 30), true)
       output.resume()
       await waitFor(
         () => accepted === submitted && producerDone.seen,
@@ -243,15 +248,34 @@ test(
         nativeState
       )
       assert.ok(existsSync(done))
-      assert.equal(native.resize(100, 30), true)
-      const resized = once(native, "resized", {
+      assert.deepEqual(await resized, [100, 30])
+
+      const keystroke = Buffer.alloc(1)
+      const beforeBurst = accepted
+      const frameLimit = 64
+      const producer = native
+      for (let index = 0; index < frameLimit; index++)
+        assert.equal(native.write(keystroke), true)
+      assert.equal(native.write(keystroke), false)
+      const burstResize = once(native, "resized", {
         signal: AbortSignal.timeout(5_000),
       })
-      assert.deepEqual(await resized, [100, 30])
+      assert.equal(native.resize(120, 30), true)
+      const refill = once(native, "inputAccepted", {
+        signal: AbortSignal.timeout(5_000),
+      }).then(() => assert.equal(producer.write(keystroke), true))
+      const [, size] = await Promise.all([refill, burstResize])
+      assert.deepEqual(size, [120, 30])
+      const afterBurst = beforeBurst + frameLimit + 1
+      await waitFor(
+        () => accepted === afterBurst,
+        "full input queue and resize recovery",
+        nativeState
+      )
       const recoveryInput = Buffer.from("pressure-ping")
       assert.equal(native.write(recoveryInput), true)
       await waitFor(
-        () => accepted === submitted + recoveryInput.length,
+        () => accepted === afterBurst + recoveryInput.length,
         "recovered terminal input acknowledgement",
         nativeState
       )
@@ -396,43 +420,99 @@ test(
 test(
   "Ctrl+C interrupts foreground PowerShell work on the native PTY",
   { skip: process.platform !== "win32", timeout: 15_000 },
-  async () => {
+  async (t) => {
     const manager = new TerminalManager()
+    const dimensions = { columns: 120, rows: 30 }
+    const screen = nativeTerminalScreen(dimensions.columns, dimensions.rows)
+    const probeId = randomBytes(6).toString("hex")
+    const started = `WAIT_STARTED:${probeId}`
+    const completed = `WAIT_COMPLETED:${probeId}`
+    const recoveryPrompt = `PS interrupt_${probeId}>`
+    const recoveryResult = `INTERRUPT_OK:${probeId}`
     try {
-      const session = await manager.create({})
-      const attachment = manager.attach(session.id).attachmentId
-      let output = ""
-      manager.on("output", (id: string, _sequence: number, data: Buffer) => {
-        if (id === session.id) output += data.toString("utf8")
-      })
-      async function awaitOutput(marker: string) {
-        for (let index = 0; index < 60 && !output.includes(marker); index++)
-          await delay(50)
-        assert.ok(
-          output.includes(marker),
-          `Expected ${marker}. Fixture output ${JSON.stringify(output.slice(-1000))}`
-        )
+      const session = await manager.create({ dimensions })
+      const { attachmentId: attachment, snapshot } = manager.attach(session.id)
+      assert.equal(snapshot.gap, false, "Startup terminal output was lost")
+      for (let sequence = 1; sequence <= snapshot.latestSequence; sequence++) {
+        const output = manager.readOutput(session.id, sequence)
+        assert.ok(output, `Startup terminal output ${sequence} is missing`)
+        screen.observe(output.data)
       }
-      await delay(500)
+      manager.on("output", (id: string, _sequence: number, data: Buffer) => {
+        if (id === session.id) screen.observe(data)
+      })
+      async function awaitScreen(
+        ready: () => boolean,
+        phase: string,
+        deadline = performance.now() + 3_000
+      ) {
+        while (performance.now() < deadline) {
+          if (ready() && performance.now() < deadline) return
+          await delay(25, undefined, { signal: t.signal })
+        }
+        assert.fail(`${phase}: ${JSON.stringify(screen.diagnostics())}`)
+      }
+      await awaitScreen(
+        () => screen.hasPrompt(),
+        "Initial PowerShell prompt missing"
+      )
+      const sleepSeconds = 12
+      // Anchor the deadline before sending the command so even an event-loop
+      // stall cannot make the naturally completed command look interrupted.
+      const foregroundDeadline = performance.now() + sleepSeconds * 1_000
       manager.input(
         session.id,
         attachment,
         Buffer.from(
-          "Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 12\r"
+          `function global:prompt { 'PS '+('interrupt_'+'${probeId}')+'> ' }; Write-Output ('WAIT_'+'STARTED:'+'${probeId}'); Start-Sleep -Seconds ${sleepSeconds}; Write-Output ('WAIT_'+'COMPLETED:'+'${probeId}')\r`
         )
       )
-      await awaitOutput("WAIT_STARTED")
-      await delay(250)
+      await awaitScreen(
+        () => screen.hasText(started),
+        "Foreground work did not start"
+      )
+      const recoveryDeadline = Math.min(
+        foregroundDeadline,
+        performance.now() + 3_500
+      )
+      assert(
+        !screen.hasText(recoveryPrompt),
+        "Recovery prompt was already present before Ctrl+C"
+      )
       manager.input(session.id, attachment, Buffer.from([3]))
-      await delay(500)
+      await awaitScreen(
+        () => screen.hasPrompt(recoveryPrompt),
+        "Fresh prompt missing after Ctrl+C",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed instead of being interrupted"
+      )
+      assert(
+        !screen.hasText(recoveryResult),
+        "Recovery output was already present before input"
+      )
       manager.input(
         session.id,
         attachment,
-        Buffer.from("Write-Output ('INTERRUPT_'+'OK')\r")
+        Buffer.from(`Write-Output ('INTERRUPT_'+'OK:'+'${probeId}')\r`)
       )
-      await awaitOutput("INTERRUPT_OK")
+      await awaitScreen(
+        () => screen.hasText(recoveryResult),
+        "Recovery command did not execute",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed after Ctrl+C"
+      )
     } finally {
-      await manager.shutdown()
+      try {
+        await manager.shutdown()
+      } finally {
+        screen.dispose()
+      }
     }
   }
 )

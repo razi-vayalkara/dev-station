@@ -11,6 +11,8 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
     private const string AppPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
     private const string PolicyPath = @"SOFTWARE\Policies\Google\Chrome";
     internal string Executable { get; } = executable;
+    private string Profile { get; } = profile;
+    private int WebPort { get; } = webPort;
 
     internal static ChromeLauncher Find(string profile, int port)
     {
@@ -68,10 +70,11 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
         }
     }
 
+#if !SETUP_HOST
     internal ProcessStamp? Open()
     {
         CheckProfilePolicy();
-        SafePaths.Verify(profile, directory: true);
+        SafePaths.Verify(Profile, directory: true);
         SafePaths.Verify(Executable);
         if (!GoogleSignature(Executable))
             throw new LauncherException("CHROME_CHANGED", "Chrome changed during startup. Open DevStation again after Chrome finishes updating.");
@@ -80,8 +83,8 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
             WorkingDirectory = Path.GetDirectoryName(Executable)!,
             UseShellExecute = false
         };
-        start.ArgumentList.Add($"--app=http://127.0.0.1:{webPort}");
-        start.ArgumentList.Add("--user-data-dir=" + profile);
+        start.ArgumentList.Add($"--app=http://127.0.0.1:{WebPort}");
+        start.ArgumentList.Add("--user-data-dir=" + Profile);
         start.ArgumentList.Add("--no-first-run");
         start.ArgumentList.Add("--no-default-browser-check");
         start.Environment.Clear();
@@ -102,6 +105,7 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
     internal bool Matches(WindowsPeer peer, LogonIdentity identity) =>
         peer.IsLive && identity.MatchesBrowserLogon(peer.Identity) &&
         peer.Image.Equals(Executable, StringComparison.OrdinalIgnoreCase) && GoogleSignature(Executable) && peer.IsLive;
+#endif
 
     private static bool GoogleSignature(string path)
     {

@@ -104,6 +104,12 @@ Document any check that cannot run, including the exact blocker. A passing build
 
 ## Pull request preparation
 
+For PR-35 maintenance verification, build the Windows package and point the installer builder at its verified manifest digest. Run the disposable maintenance fixture on a standard-user Windows session. The harness provisions a new loopback cluster and isolates installation paths, Windows registration, shortcuts, and the browser profile. The separate backup regression compares a populated fixture database with an isolated restore. See the exact commands and outstanding acceptance in [PR-35](prs/PR-35-windows-installer.md#e-maintenance-lifecycle).
+
+Run `npm.cmd run package:windows:installer:verify -- audit --manifest-sha256 <digest>` after compiling. Use `-- foundation` for the sentinel suite or `-- run --profile <profile> --major <17|18>` for an isolated database or maintenance job. Use `--download-compiler` for a cold compiler cache and `--upgrade-runtime dist/package/windows-x64-fixture-0.0.2` for the versioned upgrade profiles. The full profile list and hosted job budgets are in the [Stage F record](prs/PR-35-windows-installer.md#f-ci-and-acceptance).
+
+For interactive acceptance, use the hash-verified unsigned Setup artifact on a disposable standard-user Windows 11 system with supported Chrome and a DBA-authorized PostgreSQL connection. Review the database and workload changes presented by Setup. After activation, start DevStation using either Windows shortcut. Use the matching or newer installer for maintenance, and Windows Apps & Features for the registered uninstaller. The uninstaller preserves the database and private user configuration. Follow the [DBA backup, migration and recovery procedure](DATABASE.md#windows-installer-maintenance-backups) before a schema-changing upgrade.
+
 A pull request description should state:
 
 - the immediate dependency/base branch;
