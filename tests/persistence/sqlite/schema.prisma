@@ -1,0 +1,94 @@
+generator client {
+  provider            = "prisma-client"
+  output              = "../../../dist/sqlite-foundation/generated"
+  runtime             = "nodejs"
+  moduleFormat        = "esm"
+  importFileExtension = "ts"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum ServiceCategory {
+  FRONTEND
+  BACKEND
+  WORKER
+  DATABASE
+  CUSTOM
+}
+
+enum PortStrategy {
+  ENVIRONMENT_VARIABLE
+  COMMAND_ARGUMENT
+  MONITOR_ONLY
+}
+
+enum ServiceEnvironment {
+  DEVELOPMENT
+  TESTING
+}
+
+model Project {
+  id                 String    @id @default(uuid())
+  name               String
+  description        String?
+  rootPath           String
+  normalizedRootPath String    @unique
+  createdAt          DateTime  @default(dbgenerated("strftime('%Y-%m-%dT%H:%M:%fZ','now')"))
+  updatedAt          DateTime  @updatedAt
+  services           Service[]
+}
+
+model Service {
+  id                      String                       @id @default(uuid())
+  projectId               String
+  name                    String
+  category                ServiceCategory
+  workingDirectory        String
+  executable              String
+  arguments               Json                         @default("[]")
+  configuredPort          Int?
+  portStrategy            PortStrategy                 @default(MONITOR_ONLY)
+  portEnvironmentVariable String?
+  portArguments           Json                         @default("[]")
+  developmentRevision     Int                          @default(0)
+  testingRevision         Int                          @default(0)
+  environmentVariables    ServiceEnvironmentVariable[]
+  preCommands             ServicePreCommand[]
+  createdAt               DateTime                     @default(dbgenerated("strftime('%Y-%m-%dT%H:%M:%fZ','now')"))
+  updatedAt               DateTime                     @updatedAt
+  project                 Project                      @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([projectId, name])
+  @@index([projectId, category])
+}
+
+model ServicePreCommand {
+  id         String  @id @default(uuid())
+  serviceId  String
+  position   Int
+  executable String
+  arguments  Json    @default("[]")
+  service    Service @relation(fields: [serviceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([serviceId, position])
+}
+
+model ServiceEnvironmentVariable {
+  id             String             @id @default(uuid())
+  serviceId      String
+  environment    ServiceEnvironment
+  key            String
+  normalizedKey  String
+  encryptedValue String
+  locked         Boolean            @default(false)
+  sensitive      Boolean            @default(false)
+  position       Int
+  createdAt      DateTime           @default(dbgenerated("strftime('%Y-%m-%dT%H:%M:%fZ','now')"))
+  updatedAt      DateTime           @updatedAt
+  service        Service            @relation(fields: [serviceId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([serviceId, environment, normalizedKey])
+  @@index([serviceId, environment, position])
+}
