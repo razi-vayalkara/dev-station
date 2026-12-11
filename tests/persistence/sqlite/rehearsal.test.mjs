@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
-import { execFileSync, spawnSync } from "node:child_process"
+import { execFileSync, fork } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
+import { once } from "node:events"
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import test from "node:test"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import pg from "pg"
 import { encryptEnvironmentValue } from "../../../lib/persistence/environment-crypto.ts"
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
@@ -237,35 +238,22 @@ function assertEmpty(database) {
   )
 }
 
-function interrupt(fixture, snapshot, key) {
-  const moduleUrl = pathToFileURL(
-    fileURLToPath(new URL("./rehearsal.mjs", import.meta.url))
-  ).href
-  const source = `import { readFileSync } from "node:fs"
-import { openRehearsal, importSnapshot } from ${JSON.stringify(moduleUrl)}
-const { id, snapshot, key } = JSON.parse(readFileSync(0, "utf8"))
-const db = openRehearsal(id)
-db.pragma("cache_size = 1")
-importSnapshot(db, snapshot, key, (table) => {
-  if (table === "Service") {
-    process.exit(86)
-  }
-})
-db.close()`
-  const child = spawnSync(
-    process.execPath,
-    ["--experimental-transform-types", "--input-type=module", "-e", source],
-    {
-      env: childEnv(),
-      input: JSON.stringify({ id: fixture.id, snapshot, key }),
-      timeout: 15000,
-      encoding: "utf8",
-    }
+async function interrupt(fixture, snapshot, key) {
+  const worker = fileURLToPath(
+    new URL("./rehearsal-interrupt.mjs", import.meta.url)
   )
-  if (child.error) throw child.error
-  assert.equal(
-    child.status,
-    86,
+  const child = fork(worker, [], {
+    env: childEnv(),
+    execArgv: ["--experimental-transform-types"],
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+    timeout: 15000,
+    windowsHide: true,
+  })
+  const exited = once(child, "exit")
+  child.send({ id: fixture.id, snapshot, key })
+  assert.deepEqual(
+    await exited,
+    [86, null],
     "fixture must exit inside the partially applied transaction"
   )
 }
@@ -283,7 +271,7 @@ test(
         [2, 3, 2, 3]
       )
 
-      interrupt(fixture, snapshot, key)
+      await interrupt(fixture, snapshot, key)
       const destination = openRehearsal(fixture.id)
       try {
         assertEmpty(destination)
