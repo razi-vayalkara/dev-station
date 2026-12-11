@@ -265,9 +265,7 @@ begin
     if JsonValue(Reply, 'ok') = 'true' then Reply := '{"code":"PROVISIONING_DENIED"}';
 #ifdef InstallFixtureId
     if FixtureAuto then begin
-      Log('Stage D: disposable preview declined ' + JsonValue(Reply, 'code') + ' ' +
-        JsonValue(Reply, 'errorType') + ' ' + JsonValue(Reply, 'errorNumber') + ' ' +
-        JsonValue(Reply, 'errorTrace'));
+      Log('Stage D: disposable preview declined ' + JsonValue(Reply, 'code'));
       FixtureExit;
       Exit;
     end;

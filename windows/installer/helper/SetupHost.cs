@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -62,21 +61,13 @@ internal static partial class SetupHost
             {
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 await new JsonPipe(Stream.Null, Console.OpenStandardOutput(), budget.Token)
-                    .SendAsync(lifecycleFixture ? new { ok = false, code, errorType = error.GetType().Name, errorNumber = error.HResult,
-                        errorTrace = code == "UNSAFE_CONFIG_PATH" ? FixtureErrorTrace(error) : "" } :
+                    .SendAsync(lifecycleFixture ? new { ok = false, code, errorType = error.GetType().Name, errorNumber = error.HResult } :
                         (object)new { ok = false, code });
             }
             catch (Exception) { }
             return 1;
         }
     }
-
-    private static string FixtureErrorTrace(Exception error) => string.Join(" > ",
-        new StackTrace(error).GetFrames()
-            .Select(frame => frame.GetMethod())
-            .Where(method => method?.DeclaringType?.Assembly == typeof(SetupHost).Assembly)
-            .Take(8)
-            .Select(method => $"{method!.DeclaringType!.Name}.{method.Name}"));
 
     private static async Task<object> Run(JsonElement request, ConfigurationStore store, string sid, CancellationToken stop)
     {

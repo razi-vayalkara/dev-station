@@ -283,7 +283,8 @@ internal static partial class SetupHost
 
     private static FileStream OpenArchive(JsonElement request)
     {
-        string archive = Canonical(request, "archive");
+        // Inno's temporary directory can use an 8.3 path. Normalize it before verification.
+        string archive = SafePaths.Canonical(StrictJson.Text(request, "archive", 1024));
         SafePaths.Verify(archive);
         var file = File.OpenRead(archive);
         try
