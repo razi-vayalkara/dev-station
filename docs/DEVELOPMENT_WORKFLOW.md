@@ -110,6 +110,8 @@ PR CI checks both the PR diff and the tree GitHub will test. Recognized Markdown
 
 The `Windows installer CI gate` runs for each profile and requires every selected job to succeed. Main and release pushes keep full verification. Use the approximately 35-minute docs-only run on [PR #36](https://github.com/razi-vayalkara/dev-station/actions/runs/48752726269) as the baseline for measuring the docs profile after rollout.
 
+For a docs-only PR, confirm `CI profile docs` in **Select CI verification**. Both that job and **Windows installer CI gate** should succeed. The focused implementation and Windows jobs should show as skipped. If a documentation edit selects `full`, check the complete diff for another changed path, a rename or deletion, or a base branch without the routing policy.
+
 ## Pull request preparation
 
 For PR-35 maintenance verification, build the Windows package and point the installer builder at its verified manifest digest. Run the disposable maintenance fixture on a standard-user Windows session. The harness provisions a new loopback cluster and isolates installation paths, Windows registration, shortcuts, and the browser profile. The separate backup regression compares a populated fixture database with an isolated restore. See the exact commands and outstanding acceptance in [PR-35](prs/PR-35-windows-installer.md#e-maintenance-lifecycle).
