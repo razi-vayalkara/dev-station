@@ -10,11 +10,11 @@ Run the terminal with the supported custom web entry points, npm.cmd run dev or 
 
 The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, test database rows, native processes, listeners, and temporary project directory during cleanup.
 
-Before final review run the complete unit/integration suites, Prisma validation/generation and both migration status commands, database connectivity, frontend and daemon TypeScript, ESLint, Next and daemon/native production builds, `npm.cmd audit --json`, and `git diff --check`. Do not stage generated Prisma output, native executables, browser profiles, terminal transcripts, or verification fixtures.
+For changes affecting runtime hardening across the app, daemon, persistence, or native tooling, choose coverage for each affected boundary using the checks below and the relevant phase record. Keep generated Prisma output, native executables, browser profiles, terminal transcripts, and verification fixtures out of commits.
 
 ## Repository baseline
 
-The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.
+Run repository commands from the Git root reported by `git rev-parse --show-toplevel`. Use npm and update `package-lock.json` with approved dependency changes. Follow the root `AGENTS.md`, including its instructions for consulting installed Next.js documentation.
 
 Use `npm.cmd run dev` for development and `npm.cmd run build` followed by `npm.cmd run start` for production-style verification. Both web modes use the same custom Node HTTP entry point and `DEVSTATION_WEB_PORT`. The daemon remains a separate process. With plain Next.js CLI startup the log stream intentionally returns 503.
 
@@ -90,17 +90,19 @@ Also review the full staged patch with `git diff --cached`. If unrelated or gene
 
 ## Required quality checks
 
-Run checks appropriate to the phase. Frontend changes require at minimum:
+Choose local checks from the changed behavior and direct dependencies. Use existing fixtures and commands before adding new verification infrastructure.
 
-```powershell
-npm run typecheck
-npm run lint
-npm run build
-```
+| Change                              | Local verification                                                                                                                                                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Documentation or agent instructions | Review the diff, links, and runnable examples. Run `git diff --check`.                                                                                                                  |
+| Frontend                            | Run `npm.cmd run typecheck` and `npm.cmd run lint -- <changed files>`. Run `npm.cmd run build` for build or runtime boundaries and exercise changed interactions in the UI.             |
+| Daemon or Windows-native behavior   | Use `npm.cmd run daemon:typecheck` and the relevant existing daemon tests. Use the native build and Windows fixture when behavior crosses a native boundary.                            |
+| Persistence or migrations           | Use the focused persistence tests and Prisma checks for the affected contract. Run integration coverage on the disposable `devstation_test` database when queries or migrations change. |
+| Installer or packaging              | Use `npm.cmd run test:package` or the relevant audit or lifecycle profile below, according to the affected boundary.                                                                    |
 
-Add focused tests as test infrastructure and behavior are introduced. Daemon and persistence phases require their own unit, contract, and integration checks. Windows-specific behavior must be verified on supported Windows environments rather than inferred from portable unit tests.
+Expand verification for shared contracts, dependency updates, security-sensitive behavior, and cross-component changes. Run a broader suite when focused checks leave material coverage gaps. Use supported Windows environments for Windows-specific behavior.
 
-Document any check that cannot run, including the exact blocker. A passing build does not replace interaction, accessibility, security, or failure-state review.
+Reuse a recorded result when the commit, check scope, and environment match. Rerun affected checks when their inputs change and retry an isolated failure with the smallest applicable job or fixture. Required hosted checks still apply. Record the commit, checks, outcomes, and any blocker in the PR.
 
 ## Pull request preparation
 
