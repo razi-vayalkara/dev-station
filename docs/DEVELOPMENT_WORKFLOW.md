@@ -119,3 +119,5 @@ Build the Windows runtime and point the installer builder at its verified manife
 Run npm.cmd run package:windows:installer:verify with audit and the manifest digest to verify the embedded archive. Use foundation for the isolated installer foundation checks. Run the lifecycle profiles fresh, compatible, recovery, and consent with disposable installations. Use --upgrade-runtime for compatible and recovery. Use legacy with --major 17 or 18 only for the disposable PostgreSQL migration tests.
 
 For interactive acceptance, use the hash-verified unsigned Setup artifact. Start DevStation through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.
+
+Use the [Windows distribution qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md) for release-candidate manual checks and the hosted packaging benchmarks.

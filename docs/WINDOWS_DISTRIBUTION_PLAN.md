@@ -256,7 +256,7 @@ The [PR-30 final review](prs/PR-30-production-build.md) records the Windows x64 
 
 ### 33. Approval boundary and audit completion
 
-The first implementation phase is **PR-29 · GitHub Actions CI Foundation** on `ci/github-workflows`, based on freshly verified `origin/main`. Confirm hosted branch/status and current account capabilities as part of this preparation. Before public distribution, complete the approved PR #35 installer acceptance and review Inno Setup commercial eligibility and concurrent CI seats. Release and update approvals still cover publisher isolation and destination, signing cost and trust, stable version, and update consent. Obtain and reconcile the separate master task before claiming coverage of all 31 sections and all 33 deliverables.
+The first implementation phase is **PR-29 · GitHub Actions CI Foundation** on `ci/github-workflows`, based on freshly verified `origin/main`. Confirm hosted branch/status and current account capabilities as part of this preparation. Before public distribution, complete the [Windows distribution qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md) and review Inno Setup commercial eligibility and concurrent CI seats. Release and update approvals still cover publisher isolation and destination, signing cost and trust, stable version, and update consent. Obtain and reconcile the separate master task before claiming coverage of all 31 sections and all 33 deliverables.
 
 #### Safe Git preparation after approval
 
