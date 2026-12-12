@@ -3,7 +3,7 @@ import "dotenv/config"
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -17,7 +17,7 @@ const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
-const fixture = await mkdtemp(join(tmpdir(), "devstation-process-ui-"))
+const fixture = await mkdtemp(join(await realpath(tmpdir()), "devstation-process-ui-"))
 const sqliteFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
 const database = new Database(sqliteFile, { fileMustExist: true, timeout: 100, nativeBinding })
 database.pragma("foreign_keys = ON")

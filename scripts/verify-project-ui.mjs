@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -27,7 +28,7 @@ const headed = process.argv.includes("--headed")
 const smartServiceOnly = process.argv.includes("--smart-service")
 const token = randomBytes(32).toString("base64url")
 const children = new Set()
-const fixture = await mkdtemp(join(tmpdir(), "devstation-project-ui-"))
+const fixture = await mkdtemp(join(await realpath(tmpdir()), "devstation-project-ui-"))
 const sqliteFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
 const database = new Database(sqliteFile, { fileMustExist: true, timeout: 100, nativeBinding })
 database.pragma("foreign_keys = ON")

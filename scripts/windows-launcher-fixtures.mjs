@@ -40,7 +40,15 @@ export async function provisionFixture(
   paths.push(path)
   if (packaged) {
     const helper = spawn(join(runtime, "installer", "DevStation.Setup.exe"), ["--test-launcher-config", id], {
-      cwd: runtime, windowsHide: true, env: controlledEnvironment(process.env.TEMP), stdio: ["pipe", "pipe", "ignore"],
+      cwd: runtime,
+      windowsHide: true,
+      env: {
+        ...controlledEnvironment(process.env.TEMP),
+        LOCALAPPDATA: local,
+        USERPROFILE: process.env.USERPROFILE,
+        APPDATA: process.env.APPDATA,
+      },
+      stdio: ["pipe", "pipe", "ignore"],
     })
     const closed = once(helper, "close")
     let output = ""
@@ -51,6 +59,7 @@ export async function provisionFixture(
       const [code] = await closed
       assert.equal(code, 0, "Disposable launcher provisioning failed: " + output)
       assert.equal(JSON.parse(output).ok, true)
+      assert.equal(await realpath(path), path)
     } finally { clearTimeout(timeout) }
     return { id, path, webPort, daemonPort, origin: "http://127.0.0.1:" + webPort }
   }

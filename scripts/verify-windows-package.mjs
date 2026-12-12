@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -71,7 +71,7 @@ console.log(
 console.table(sizes)
 
 if (!values["integrity-only"]) {
-  const work = await mkdtemp(join(tmpdir(), "devstation-package-"))
+  const work = await mkdtemp(join(await realpath(tmpdir()), "devstation-package-"))
   const controller = new AbortController()
   const interrupt = () =>
     controller.abort(new Error("Package verification interrupted"))

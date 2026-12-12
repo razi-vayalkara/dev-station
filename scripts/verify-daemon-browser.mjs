@@ -2,7 +2,7 @@ import "dotenv/config"
 
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
 import { randomBytes } from "node:crypto"
@@ -11,7 +11,7 @@ const root = process.cwd()
 const chromePath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
 const daemonUrl = "http://127.0.0.1:7701"
 const appUrl = "http://127.0.0.1:7700"
-const fixture = mkdtempSync(join(tmpdir(), "devstation-daemon-browser-"))
+const fixture = mkdtempSync(join(realpathSync(tmpdir()), "devstation-daemon-browser-"))
 const databaseFile = join(fixture, "application.sqlite")
 const encryptionKey = randomBytes(32).toString("base64")
 const token = randomBytes(32).toString("base64url")

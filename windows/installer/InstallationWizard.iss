@@ -101,30 +101,24 @@ begin
     Result := 'Setup found existing or interrupted installation state. Use the original build and folder to resume, or contact your DevStation administrator for maintenance.'
   else if (Code = 'OWNERSHIP_UNCERTAIN') or (Code = 'STALE_OWNERSHIP') or (Code = 'PROBE_CLEANUP') then
     Result := 'Setup cannot verify that the DevStation processes stopped. Contact your DevStation administrator before making further changes.'
-  else if (Code = 'VERIFIED_BACKUP_REQUIRED') or (Code = 'PROVISIONING_DENIED') then
-    Result := 'Setup cannot change this database. Ask your database administrator to review compatibility and backup requirements.'
-  else if Code = 'PREVIEW_CHANGED' then
-    Result := 'The database changed since the previous preview. Go back, run a new preview and review it again.'
   else if Code = 'WORKLOAD_CHANGED' then
     Result := 'DevStation workloads changed after the preview. Review the current services and terminals again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
     Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
   else if Code = 'DOWNGRADE_UNSUPPORTED' then
     Result := 'This installer is older than the installed version. Use the installed version or a newer compatible installer.'
-  else if Code = 'DB_MAINTENANCE_SCHEMA_INCOMPATIBLE' then
-    Result := 'The database schema is incompatible with this installer. Ask your database administrator to review the schema and recovery plan.'
-  else if (Code = 'SCHEMA_RECOVERY_REQUIRED') or (Code = 'DB_SCHEMA_RECOVERY_REQUIRED') or (Code = 'DB_INCOMPLETE_OR_INTERRUPTED') then
-    Result := 'Setup cannot prove migration completion. Keep the backup and previous runtime. Ask your DBA to reconcile the PostgreSQL catalog and Prisma history before resuming.'
-  else if (Code = 'BACKUP_BINDING_MISMATCH') or (Code = 'BACKUP_ARCHIVE_MISMATCH') or (Pos('DB_BACKUP_RESTORE_', Code) = 1) then
-    Result := 'The backup, restored database or upgrade does not match the original installation. Ask your DBA for a verified archive and restore receipt for this upgrade.'
+  else if (Code = 'SQLITE_INCOMPATIBLE_RUNTIME') or (Code = 'VERIFIED_BACKUP_REQUIRED') then
+    Result := 'Setup could not verify that the saved runtime supports the active SQLite schema. Use the current installer to resume maintenance.'
+  else if Code = 'SQLITE_RECOVERY_REQUIRED' then
+    Result := 'Setup could not verify protected SQLite storage. Keep the installation files and use a verified backup to recover.'
+  else if Code = 'SQLITE_EXTERNAL_WRITERS' then
+    Result := 'The legacy database still has active sessions or prepared transactions. Ask your database administrator to quiesce the registered database and retry.'
+  else if Code = 'SQLITE_SOURCE_RETIRED_WITHOUT_STAGE' then
+    Result := 'The legacy database is closed and Setup could not verify a staged SQLite copy. Ask your database administrator to recover the registered source before retrying.'
+  else if (Code = 'SQLITE_LEGACY_KEY_MISMATCH') or (Code = 'BACKUP_BINDING_MISMATCH') then
+    Result := 'Setup could not match the recovery backup or encryption key to this installation.'
   else if Code = 'BACKUP_PASSPHRASE_REQUIRED' then
     Result := 'Use a recovery passphrase of at least 16 characters.'
-  else if Code = 'DB_AUTHENTICATION_FAILED' then
-    Result := 'PostgreSQL rejected the username or password. Check the provisioning credentials and retry.'
-  else if (Code = 'DB_SERVER_UNAVAILABLE') or (Code = 'DB_DATABASE_UNAVAILABLE') then
-    Result := 'Setup could not reach PostgreSQL. Check the host, port and server access.'
-  else if Pos('DB_TLS_', Code) = 1 then
-    Result := 'Setup could not verify the PostgreSQL certificate. Check the host name and select the trusted CA certificate.'
   else if Code = 'SHORTCUT_CONFLICT' then
     Result := 'A shortcut with this name already exists. Preserve it and unselect the shortcut in Setup, or ask your DevStation administrator to review the conflict.'
   else if (Code = 'SHORTCUT_PUBLICATION_FAILED') or (Code = 'REGISTRATION_FAILED') then

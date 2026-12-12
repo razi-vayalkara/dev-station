@@ -2,7 +2,7 @@ import "dotenv/config"
 
 import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
 import { spawn, spawnSync } from "node:child_process"
@@ -12,7 +12,7 @@ async function freePort() { const server = createServer(); await new Promise((re
 const root = process.cwd(); const appPort = await freePort(); const daemonPort = await freePort(); const appUrl = `http://127.0.0.1:${appPort}`; const daemonUrl = `http://127.0.0.1:${daemonPort}`
 const chromePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
-const fixtureRoot = mkdtempSync(join(tmpdir(), "devstation-pr04-")); const firstDirectory = join(fixtureRoot, "First Project 日本語"); const secondDirectory = join(fixtureRoot, "Moved Project")
+const fixtureRoot = mkdtempSync(join(realpathSync(tmpdir()), "devstation-pr04-")); const firstDirectory = join(fixtureRoot, "First Project 日本語"); const secondDirectory = join(fixtureRoot, "Moved Project")
 mkdirSync(firstDirectory); mkdirSync(secondDirectory); writeFileSync(join(firstDirectory, "preserved.txt"), "source files remain")
 const environment = { ...process.env, DEVSTATION_SQLITE_FILE: join(fixtureRoot, "application.sqlite"), DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"), DAEMON_HOST: "127.0.0.1", DAEMON_PORT: String(daemonPort), DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: String(appPort) }
 let daemon; let next; let projectId
@@ -86,5 +86,5 @@ try {
 } finally {
   if (projectId) { try { await api(`/api/projects/${projectId}`, { method: "DELETE", body: "{}" }) } catch {} }
   await stop(daemon); await stop(next)
-  if (fixtureRoot.startsWith(`${tmpdir()}${sep}`) && basename(fixtureRoot).startsWith("devstation-pr04-")) rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  if (fixtureRoot.startsWith(`${realpathSync(tmpdir())}${sep}`) && basename(fixtureRoot).startsWith("devstation-pr04-")) rmSync(fixtureRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }

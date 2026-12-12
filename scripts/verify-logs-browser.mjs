@@ -59,7 +59,7 @@ const nativePickerOnly = process.argv.includes("--native-picker")
 const nativeDesktop =
   nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
-const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
+const fixture = await mkdtemp(join(await realpath(tmpdir()), "devstation-logs-ui-"))
 const databaseFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
 const database = new Database(databaseFile, { fileMustExist: true, timeout: 100, nativeBinding })
 const terminalTrace = packaged && (terminalDelete || terminalExecution)
