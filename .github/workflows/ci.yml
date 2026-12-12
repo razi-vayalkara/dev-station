@@ -92,8 +92,6 @@ jobs:
       - name: Install locked dependencies
         run: npm.cmd ci
       - name: Generate Prisma types
-        env:
-          DATABASE_URL: postgresql://unused@127.0.0.1:1/devstation
         run: npm.cmd run db:generate
       - name: Lint implementation and tests
         run: npm.cmd run lint
@@ -105,25 +103,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./node_modules/.bin/tsx.cmd --test tests/daemon/application-shell-layout.test.ts tests/daemon/sidebar-presentation.test.ts
           exit $LASTEXITCODE
-      - name: Start isolated PostgreSQL for discovery
-        if: contains(needs.routing.outputs.profile, 'discovery')
-        run: node scripts/ci-postgresql.mjs start
       - name: Check discovery types and behavior
         id: discovery
         if: contains(needs.routing.outputs.profile, 'discovery')
         run: |
           npm.cmd run daemon:typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm.cmd run db:test:migrate:deploy
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm.cmd run db:test:migrate:status
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./node_modules/.bin/tsx.cmd --test tests/daemon/discovery.test.ts
           exit $LASTEXITCODE
-      - name: Stop isolated PostgreSQL
-        if: always() && contains(needs.routing.outputs.profile, 'discovery')
-        run: node scripts/ci-postgresql.mjs stop
-
   windows:
     name: Windows verification
     needs: routing
@@ -225,21 +212,11 @@ jobs:
         timeout-minutes: 15
         run: npm.cmd ci
 
-      - name: Start isolated PostgreSQL
-        timeout-minutes: 3
-        run: node scripts/ci-postgresql.mjs start
-
       - name: Validate Prisma and generate the client
         run: |
           npm.cmd run db:validate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm.cmd run db:generate
-
-      - name: Apply and check isolated database migrations
-        run: |
-          npm.cmd run db:test:migrate:deploy
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm.cmd run db:test:migrate:status
 
       - name: Typecheck and lint
         run: |
@@ -286,7 +263,7 @@ jobs:
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           Write-Host "Tested terminal supervisor: SHA-256 $hash, $($preserved.Length) bytes, x64, compiler $((Get-Item -LiteralPath $compiler).VersionInfo.FileVersion), commit $commit"
 
-      - name: PostgreSQL integration tests
+      - name: SQLite application integration tests
         run: npm.cmd run test:persistence:integration
 
       - name: Verify packaging failure detection
@@ -319,13 +296,11 @@ jobs:
           if (-not (Test-Path -LiteralPath $edge -PathType Leaf)) { throw 'Microsoft Edge is missing.' }
           Write-Host "Microsoft Edge $((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion)"
           $env:DEVSTATION_BROWSER = $edge
-          $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
           npm.cmd run package:windows:verify
 
       - name: Verify packaged launcher and Chrome authorization
         timeout-minutes: 3
         run: |
-          $env:DEVSTATION_PACKAGE_DATABASE_URL = $env:DATABASE_URL
           node scripts/verify-windows-launcher.mjs
 
       - name: Remove native comparison files
@@ -345,14 +320,6 @@ jobs:
               throw 'Unexpected native comparison cleanup directory type.'
             }
             Remove-Item -LiteralPath $owned.FullName -Recurse -Force -ErrorAction Stop
-          }
-
-      - name: Stop isolated PostgreSQL
-        if: ${{ always() }}
-        timeout-minutes: 5
-        run: |
-          if ($env:CI_POSTGRES_DIR) {
-            node scripts/ci-postgresql.mjs stop
           }
 
       - name: Seal the verified runtime for installer jobs
@@ -433,7 +400,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [token, compiler, native]
+        group: [token, compiler]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -526,7 +493,7 @@ jobs:
           retention-days: 3
 
   installer_verification:
-    name: Installer ${{ matrix.profile }} (PostgreSQL ${{ matrix.major }})
+    name: Installer ${{ matrix.label }}
     needs: [windows, installer_upgrade_runtime, installer_preflight]
     runs-on: windows-2025
     timeout-minutes: ${{ matrix.minutes }}
@@ -535,16 +502,12 @@ jobs:
       max-parallel: 5
       matrix:
         include:
-          - { profile: database, major: "17", minutes: 24, upgrade: false }
-          - { profile: database, major: "18", minutes: 24, upgrade: false }
-          - { profile: fresh, major: "18", minutes: 28, upgrade: false }
-          - { profile: publication, major: "17", minutes: 35, upgrade: false }
-          - { profile: compatible, major: "17", minutes: 48, upgrade: true }
-          - { profile: schema, major: "17", minutes: 42, upgrade: true }
-          - { profile: schema, major: "18", minutes: 42, upgrade: true }
-          - { profile: retention, major: "18", minutes: 40, upgrade: false }
-          - { profile: rollback, major: "18", minutes: 49, upgrade: true }
-          - { profile: consent, major: "18", minutes: 38, upgrade: false }
+          - { label: fresh and publication, profile: fresh, minutes: 40, upgrade: false }
+          - { label: compatible upgrade, profile: compatible, minutes: 40, upgrade: true }
+          - { label: retention and rollback, profile: recovery, minutes: 49, upgrade: true }
+          - { label: maintenance consent, profile: consent, minutes: 38, upgrade: false }
+          - { label: legacy migration (PostgreSQL 17), profile: legacy, major: "17", minutes: 20, upgrade: false }
+          - { label: legacy migration (PostgreSQL 18), profile: legacy, major: "18", minutes: 20, upgrade: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -555,7 +518,11 @@ jobs:
           architecture: x64
           cache: npm
           cache-dependency-path: package-lock.json
-      - name: Install locked dependencies for database and browser fixtures
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        if: matrix.profile == 'legacy'
+        with:
+          dotnet-version: "10.0.404"
+      - name: Install locked dependencies for installer fixtures
         timeout-minutes: 8
         run: npm.cmd ci
       - name: Download this run's verified runtime
@@ -597,7 +564,8 @@ jobs:
           MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
           UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
         run: |
-          $command = @('scripts/verify-windows-installer.mjs', 'run', '--profile', $env:PROFILE, '--major', $env:POSTGRES_MAJOR, '--manifest-sha256', $env:MANIFEST_SHA, '--download-compiler')
+          $command = @('scripts/verify-windows-installer.mjs', 'run', '--profile', $env:PROFILE, '--manifest-sha256', $env:MANIFEST_SHA, '--download-compiler')
+          if ($env:POSTGRES_MAJOR) { $command += @('--major', $env:POSTGRES_MAJOR) }
           if ($env:HAS_UPGRADE -eq 'true') {
             $command += @('--upgrade-runtime', 'dist/package/windows-x64-fixture-0.0.2', '--upgrade-manifest-sha256', $env:UPGRADE_MANIFEST_SHA)
           }
