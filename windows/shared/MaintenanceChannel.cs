@@ -18,6 +18,22 @@ internal static class MaintenanceChannel
     internal static ConfigurationStore Store(LauncherConfiguration config, LogonIdentity identity) =>
         new(config.DataRoot, new SecurityIdentifier(identity.UserSid));
 
+    internal sealed class Lease : IDisposable
+    {
+        private readonly ConfigurationStore store;
+        private readonly FileStream handle;
+
+        internal Lease(ConfigurationStore store)
+        {
+            this.store = store;
+            handle = store.Files.Lock(Path.Combine(store.JournalRoot, LeaseName));
+        }
+
+        internal bool IsHeld(ConfigurationStore current) => ReferenceEquals(current, store) && handle.CanWrite;
+
+        public void Dispose() => handle.Dispose();
+    }
+
     internal static bool Locked(ConfigurationStore store)
     {
         string lease = Path.Combine(store.JournalRoot, LeaseName);

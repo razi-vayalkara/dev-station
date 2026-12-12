@@ -60,7 +60,8 @@ internal static partial class SetupHost
         var instances = new InstanceStore(config, identity);
         if (!detect && Canonical(request, "destination") != root) throw new SetupFailure("UNSAFE_RUNTIME_PATH");
         using var parentPins = PinExisting(parent);
-        using var setupLock = store.Files.Lock(Path.Combine(store.JournalRoot, MaintenanceChannel.LeaseName));
+        using var setupLock = new MaintenanceChannel.Lease(store);
+        var sqliteBoundary = new SqliteRollbackBoundary(store);
 
         MaintenanceJournal? journal = null;
         if (PrivateFiles.Exists(journalPath))
@@ -117,7 +118,8 @@ internal static partial class SetupHost
                 catch (Exception error) when (error is IOException or SetupFailure or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 { mode = "damaged"; }
             }
-            bool canRollback = existing is not null && journal is { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" };
+            bool canRollback = !sqliteBoundary.BlocksLegacyRuntime && existing is not null &&
+                journal is { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" };
             return new { ok = true, state = mode, destination = root, installedVersion = oldVersion, uninstallCommand = uninstaller, canRollback };
         }
 
@@ -203,6 +205,7 @@ internal static partial class SetupHost
         string version = replace ? StrictJson.Text(request, "version", 32) : oldVersion;
         string newDigest = replace ? Digest(request, "manifestSha256") : oldDigest;
         bool rollback = replace && StrictJson.Text(request, "action", 24) == "rollback";
+        if (rollback && sqliteBoundary.BlocksLegacyRuntime) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
         if (Version.Parse(version) < Version.Parse(oldVersion)) throw new SetupFailure("DOWNGRADE_UNSUPPORTED");
         if (replace && !rollback && StrictJson.Text(request, "action", 24) is not ("repair" or "reinstall" or "upgrade" or "recover"))
             throw new SetupFailure("INVALID_OPERATION");
@@ -227,9 +230,7 @@ internal static partial class SetupHost
             if (result.Status != "accepted") throw new SetupFailure("WORKLOAD_CHANGED");
         }
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
-        using FileStream launcherLease = await AcquireOwner(instances, stop);
-        await instances.RecoverAsync();
-        CheckPorts();
+        using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
         long shutdownMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
         if (journal is null)
@@ -434,18 +435,6 @@ internal static partial class SetupHost
     }
 
     private static int WorkloadCount(JsonElement workload, string name) => workload.GetProperty(name).GetProperty("count").GetInt32();
-
-    private static async Task<FileStream> AcquireOwner(InstanceStore instances, CancellationToken stop)
-    {
-        using var budget = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        budget.CancelAfter(TimeSpan.FromSeconds(45));
-        while (true)
-        {
-            if (instances.TryLock() is { } lease) return lease;
-            try { await Task.Delay(100, budget.Token); }
-            catch (OperationCanceledException) { throw new SetupFailure("OWNERSHIP_UNCERTAIN"); }
-        }
-    }
 
     private static void CheckRegistration(RegistryKey current, Guid id, string root, string displayName,
         string executable, string oldVersion, string newVersion)
