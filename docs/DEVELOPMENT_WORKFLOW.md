@@ -121,3 +121,5 @@ Run npm.cmd run package:windows:installer:verify with audit and the manifest dig
 For interactive acceptance, use the hash-verified unsigned Setup artifact. Start DevStation through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.
 
 Use the [Windows distribution qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md) for release-candidate manual checks and the hosted packaging benchmarks.
+
+Use the [Windows release runbook](WINDOWS_RELEASE_OPERATIONS.md) for promotion, sandbox staging, publication approval, and recovery.

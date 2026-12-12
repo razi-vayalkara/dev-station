@@ -10,6 +10,7 @@ import {
   verifyX64Executable,
 } from "./windows-package-runtime.mjs"
 import { powershell, run } from "./windows-package-process.mjs"
+import { windowsReleaseVersion } from "./windows-release-version.mjs"
 
 export async function verifyLauncherVersion(path, version, options) {
   const actual = await run(
@@ -30,6 +31,7 @@ export async function verifyLauncherVersion(path, version, options) {
 }
 
 export async function stageWindowsLauncher(root, stage, version, options) {
+  const { fileVersion } = windowsReleaseVersion(version)
   const project = join(root, "windows", "launcher")
   const executable = process.env.DEVSTATION_DOTNET_EXE ?? "dotnet.exe"
   assert(
@@ -69,6 +71,7 @@ export async function stageWindowsLauncher(root, stage, version, options) {
     "--output",
     stage,
     `-p:Version=${version}`,
+    `-p:FileVersion=${fileVersion}`,
   ])
   const launcher = join(stage, entryPoints.launcher)
   await verifyX64Executable(launcher)
@@ -148,6 +151,7 @@ export async function stageWindowsLauncher(root, stage, version, options) {
     "--output",
     setupStage,
     `-p:Version=${version}`,
+    `-p:FileVersion=${fileVersion}`,
   ])
   const setup = join(setupStage, "DevStation.Setup.exe")
   await verifyX64Executable(setup)

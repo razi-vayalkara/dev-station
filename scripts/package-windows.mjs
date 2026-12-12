@@ -45,6 +45,7 @@ import {
   system32,
 } from "./windows-package-process.mjs"
 import { stageWindowsLauncher } from "./build-windows-launcher.mjs"
+import { compareWindowsReleaseVersions, windowsReleaseVersion } from "./windows-release-version.mjs"
 
 const root = await realpath(fileURLToPath(new URL("../", import.meta.url)))
 const dist = join(root, "dist")
@@ -56,7 +57,7 @@ const { values } = parseArgs({
   },
 })
 const fixtureVersion = values["fixture-version"]
-if (fixtureVersion) assert.match(fixtureVersion, /^\d{1,5}\.\d{1,5}\.\d{1,5}$/)
+if (fixtureVersion) assert.equal(windowsReleaseVersion(fixtureVersion).prerelease, false)
 const output = join(
   outputParent,
   fixtureVersion ? "windows-x64-fixture-" + fixtureVersion : "windows-x64"
@@ -457,14 +458,11 @@ try {
     metadata.version,
     "Source package and lockfile version mismatch"
   )
+  assert.equal(lock.packages[""].version, metadata.version)
+  windowsReleaseVersion(metadata.version)
   if (fixtureVersion) {
-    const source = metadata.version.split(".").map(Number)
-    const supplied = fixtureVersion.split(".").map(Number)
-    const changed = supplied.findIndex((part, index) => part !== source[index])
     assert(
-      changed >= 0 &&
-        supplied[changed] > source[changed] &&
-        supplied.every((part) => part <= 65535),
+      compareWindowsReleaseVersions(fixtureVersion, metadata.version) > 0,
       "Fixture version must be newer than the production version"
     )
     metadata.version = fixtureVersion
