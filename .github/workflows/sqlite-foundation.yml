@@ -35,6 +35,8 @@ jobs:
       - name: Generate the isolated SQLite client
         run: node node_modules/prisma/build/index.js generate --config tests/persistence/sqlite/prisma7.config.mjs
       - name: Generate the production SQLite client and the legacy compatibility client
+        env:
+          DATABASE_URL: postgresql://generation@127.0.0.1:1/devstation
         run: npm.cmd run db:generate
       - name: Verify SQLite foundation, rehearsal, and daemon cutover under the restricted runner token
         shell: powershell
