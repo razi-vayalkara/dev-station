@@ -191,6 +191,28 @@ internal sealed class LauncherConfiguration
         }
     }
 
+    private SqliteSelection? sqlite;
+    private string? sqliteRoot;
+
+    internal void LoadSqlite(LogonIdentity identity)
+    {
+        if (Installation.Database is not { } database) return;
+        var state = new SqliteInstallationState(MaintenanceChannel.Store(this, identity));
+        try
+        {
+            sqlite = state.Read(Installation.Id);
+            sqlite?.Binding.CheckSource(Installation.Id, database);
+            sqliteRoot = sqlite is null ? null : state.DirectoryFor(sqlite.Slot);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or JsonException or
+            UnauthorizedAccessException or System.ComponentModel.Win32Exception or KeyNotFoundException or FormatException)
+        {
+            throw new LauncherException("SQLITE_RECOVERY_REQUIRED", "DevStation could not verify the protected SQLite selection.", error);
+        }
+    }
+
+    internal DirectoryPins? PinSqlite() => sqliteRoot is null ? null : new DirectoryPins(sqliteRoot);
+
     internal Dictionary<string, string> RuntimeEnvironment(string role)
     {
         var env = StandardEnvironment();
@@ -201,8 +223,21 @@ internal sealed class LauncherConfiguration
         env["DAEMON_PORT"] = install.DaemonPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
         env["DAEMON_URL"] = $"http://127.0.0.1:{install.DaemonPort}";
         env["DEVSTATION_WEB_PORT"] = install.WebPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        env["DATABASE_URL"] = Secrets.DatabaseUrl;
         env["DAEMON_AUTH_TOKEN"] = Secrets.DaemonToken;
+        if (sqlite is not null)
+        {
+            if (role == "daemon")
+            {
+                env["DEVSTATION_DATABASE_MODE"] = "sqlite";
+                env["DEVSTATION_SQLITE_ROOT"] = sqliteRoot!;
+                env["DEVSTATION_SQLITE_INSTALLATION"] = sqlite.Binding.Installation.ToString("D");
+                env["DEVSTATION_SQLITE_GENERATION"] = sqlite.Binding.Generation.ToString("D");
+                env["DEVSTATION_SQLITE_SOURCE"] = sqlite.Binding.SourceFingerprint;
+                env["DEVSTATION_ENV_ENCRYPTION_KEY"] = Secrets.EnvironmentKey;
+            }
+            return env;
+        }
+        env["DATABASE_URL"] = Secrets.DatabaseUrl;
         if (role == "daemon") env["DEVSTATION_ENV_ENCRYPTION_KEY"] = Secrets.EnvironmentKey;
         if (install.Database is DatabaseBinding binding)
         {

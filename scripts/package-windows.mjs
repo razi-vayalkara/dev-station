@@ -30,6 +30,7 @@ import {
   launcherRelease,
   manifestName,
   nodeRelease,
+  sqliteBinding,
   readJson,
   runtimePath,
   verifyArchive,
@@ -254,7 +255,11 @@ async function installRuntime(stage, npm, metadata, lock, env) {
       `Dependency projection changed locked package: ${path}`
     )
   }
-  await npm(["ci", ...options], stage, env)
+  await npm(["ci", "--ignore-scripts", ...options], stage, env)
+  // Both platform binaries come from the locked workspace installation.
+  // The staged SQLite addon is checked against its pinned digest before promotion.
+  await copy(root, stage, sqliteBinding)
+  await copy(root, stage, "node_modules/@prisma/engines/schema-engine-windows.exe")
   const installed = []
   for (const [path, pkg] of Object.entries(projection.packages)) {
     if (!path || pkg.dev) continue
@@ -295,6 +300,7 @@ async function stageSource(stage) {
     "next.config.ts",
     "prisma7.installer.config.ts",
     "scripts/windows-installer-database.mjs",
+    "scripts/windows-sqlite-maintenance.mjs",
     "scripts/windows-installer-migrations.mjs",
     "scripts/windows-installer-schema.json",
   ]
@@ -540,6 +546,7 @@ try {
   for (const path of await fileList(root, "prisma")) {
     if (
       path === "prisma/schema.prisma" ||
+      path.startsWith("prisma/sqlite/migrations/") ||
       path === "prisma/migrations/migration_lock.toml" ||
       /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(path)
     ) {

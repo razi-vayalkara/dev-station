@@ -10,9 +10,10 @@ import {
   installShutdownHandlers,
   startDaemon,
 } from "./lifecycle/server.ts"
+import { probeDatabase } from "./services/readiness.ts"
 import { readWorkload } from "./lifecycle/workload.ts"
 import { readBuildIdentity } from "../../lib/build-identity.ts"
-import { disconnectDatabaseClient } from "../../lib/persistence/client.ts"
+import { connectApplicationDatabase, disconnectApplicationDatabase } from "../../lib/persistence/application-database.ts"
 import {
   connectRuntimeControl,
   launcherMode,
@@ -28,6 +29,8 @@ async function main(): Promise<void> {
   const control = managed ? await connectRuntimeControl("daemon") : undefined
   try {
     const config = validateDaemonEnvironment()
+    await connectApplicationDatabase()
+    if (managed && process.env.DEVSTATION_DATABASE_MODE === "installed") await probeDatabase()
     const protectedPorts = new Set([config.port])
     if (managed && config.webPort !== undefined)
       protectedPorts.add(config.webPort)
@@ -69,7 +72,7 @@ async function main(): Promise<void> {
         )
           throw new Error("Native workload cleanup could not be verified.")
       },
-      disconnectDatabase: disconnectDatabaseClient,
+      disconnectDatabase: disconnectApplicationDatabase,
       onRuntimeError: () =>
         console.error("Daemon HTTP server encountered an error."),
     })
@@ -127,6 +130,7 @@ async function main(): Promise<void> {
     console.info(`DevStation daemon listening on http://${config.expectedHost}`)
   } catch (error) {
     control?.close()
+    await disconnectApplicationDatabase().catch(() => undefined)
     throw error
   }
 }

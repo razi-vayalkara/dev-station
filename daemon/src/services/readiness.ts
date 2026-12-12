@@ -1,4 +1,4 @@
-import { getDatabaseClient } from "../../../lib/persistence/client.ts"
+import { getApplicationDatabase } from "../../../lib/persistence/application-database.ts"
 import {
   INSTALLED_READINESS_QUERY,
   type InstalledDatabaseIdentity,
@@ -14,7 +14,7 @@ export interface ReadinessResult {
 export type DatabaseProbe = () => Promise<unknown>
 
 export async function probeDatabase(): Promise<unknown> {
-  const database = getDatabaseClient()
+  const database = getApplicationDatabase()
   if (
     process.env.NODE_ENV !== "test" &&
     process.env.DEVSTATION_DATABASE_MODE === "installed"

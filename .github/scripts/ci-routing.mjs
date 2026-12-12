@@ -8,7 +8,7 @@ const frontend =
 const discovery =
   /^(?:daemon\/src\/discovery\/detectors\/[\w-]+\.ts|tests\/daemon\/discovery\.test\.ts)$/
 const sqlitePaths =
-  /^(?:tests\/persistence\/sqlite\/|prisma\/|lib\/(?:persistence|contracts)\/|package(?:-lock)?\.json$|prisma7[^/]*\.config\.ts$|\.github\/workflows\/(?:ci|sqlite-foundation)\.yml$|\.github\/scripts\/ci-routing\.mjs$|scripts\/(?:ci-postgresql\.mjs|windows-package-runtime\.mjs|invoke-installer-standard-user\.ps1)$)/
+  /^(?:tests\/persistence\/sqlite\/|daemon\/src\/(?:app\.ts$|index\.ts$|config\/|lifecycle\/|services\/|routes\/|process\/)|windows\/(?:shared|launcher|installer\/helper)\/|prisma\/|lib\/(?:persistence|contracts)\/|package(?:-lock)?\.json$|prisma7[^/]*\.config\.ts$|\.github\/workflows\/(?:ci|sqlite-foundation)\.yml$|\.github\/scripts\/ci-routing\.mjs$|scripts\/(?:ci-postgresql\.mjs|package-windows\.mjs|windows-sqlite-maintenance\.mjs|windows-package-runtime\.mjs|invoke-installer-standard-user\.ps1)$)/
 
 // Only regular file additions and edits can take a fast path. Deletions also
 // cover renames that Git's similarity detection cannot recognize.

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { test } from "node:test"
@@ -15,6 +15,8 @@ import {
   manifestName,
   nodeRelease,
   requiredFiles,
+  sqliteBinding,
+  sqliteRequiredFiles,
   runtimePath,
   verifyArchive,
   verifyManifest,
@@ -74,13 +76,16 @@ async function fixture(t) {
   pe.writeUInt16LE(0x20b, 88)
   for (const file of [
     ...requiredFiles,
+    ...sqliteRequiredFiles,
     ...migrations,
     ".next/static/chunks/test.js",
     "node_modules/prisma/package.json",
   ]) {
     const path = runtimePath(root, file)
     await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, file.endsWith(".exe") ? pe : "placeholder")
+    if (file === sqliteBinding)
+      await copyFile(new URL("../../" + sqliteBinding, import.meta.url), path)
+    else await writeFile(path, file.endsWith(".exe") ? pe : "placeholder")
   }
   for (const file of ["package.json", "dist/package.json"]) {
     await writeJson(runtimePath(root, file), {

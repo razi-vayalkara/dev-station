@@ -151,6 +151,19 @@ if (!values["integrity-only"]) {
       ),
       `${nodeRelease.version}/win32/x64`
     )
+    assert.equal(
+      await execute(
+        [
+          "--input-type=module",
+          "-e",
+          "import Database from 'better-sqlite3'; const db = new Database(':memory:'); " +
+            "console.log(db.prepare('SELECT sqlite_version()').pluck().get()); db.close();",
+        ],
+        15_000,
+        true
+      ),
+      "3.53.1"
+    )
     const fixtures = join(installed, ".verification")
     await mkdir(fixtures)
     for (const name of [

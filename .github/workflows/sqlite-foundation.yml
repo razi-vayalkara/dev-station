@@ -34,8 +34,10 @@ jobs:
         run: npm.cmd ci --foreground-scripts --no-audit --no-fund
       - name: Generate the isolated SQLite client
         run: node node_modules/prisma/build/index.js generate --config tests/persistence/sqlite/prisma7.config.mjs
-      - name: Verify SQLite foundation, rehearsal, and cutover storage under the restricted runner token
+      - name: Generate the production SQLite client and the legacy compatibility client
+        run: npm.cmd run db:generate
+      - name: Verify SQLite foundation, rehearsal, and daemon cutover under the restricted runner token
         shell: powershell
         run: |
-          & ./scripts/invoke-installer-standard-user.ps1 --experimental-transform-types --test --test-concurrency=1 tests/persistence/sqlite/foundation.test.mjs tests/persistence/sqlite/rehearsal.test.mjs tests/persistence/sqlite/cutover.test.mjs
+          & ./scripts/invoke-installer-standard-user.ps1 --experimental-transform-types --test --test-concurrency=1 tests/persistence/sqlite/foundation.test.mjs tests/persistence/sqlite/rehearsal.test.mjs tests/persistence/sqlite/cutover.test.mjs tests/persistence/sqlite/application.test.mjs
           exit $LASTEXITCODE

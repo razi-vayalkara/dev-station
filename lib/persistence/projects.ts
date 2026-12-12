@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient, Project } from "../../generated/prisma/client.ts"
-import { getDatabaseClient } from "./client.ts"
+import { getApplicationDatabase } from "./application-database.ts"
 import { normalizeWindowsProjectPath } from "./paths.ts"
 
 export interface CreateProjectInput {
@@ -35,7 +35,7 @@ const projectSelection = {
 export type ProjectRecord = Prisma.ProjectGetPayload<{ select: typeof projectSelection }>
 
 export async function listProjects(
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<ProjectRecord[]> {
   return database.project.findMany({
     select: projectSelection,
@@ -45,14 +45,14 @@ export async function listProjects(
 
 export async function getProject(
   projectId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<ProjectRecord | null> {
   return database.project.findUnique({ where: { id: projectId }, select: projectSelection })
 }
 
 export async function createProject(
   input: CreateProjectInput,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<Project> {
   const paths = normalizeWindowsProjectPath(input.rootPath)
 
@@ -71,7 +71,7 @@ export async function createProject(
 export async function updateProject(
   projectId: string,
   input: { name?: string; description?: string | null; rootPath?: string },
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<ProjectRecord> {
   const existing = await getProject(projectId, database)
   if (!existing) throw new ProjectPersistenceError("PROJECT_NOT_FOUND", "Project not found.")
@@ -100,7 +100,7 @@ export async function updateProject(
 
 export async function removeProject(
   projectId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<void> {
   await database.$transaction(async (transaction) => {
     const existing = await transaction.project.findUnique({
@@ -120,7 +120,7 @@ export async function removeProject(
 
 export async function findProjectByPath(
   rootPath: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<Project | null> {
   const { normalizedRootPath } = normalizeWindowsProjectPath(rootPath)
 
@@ -129,7 +129,7 @@ export async function findProjectByPath(
 
 export async function findProjectWithServices(
   projectId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<Prisma.ProjectGetPayload<{ include: { services: true } }> | null> {
   return database.project.findUnique({
     where: { id: projectId },

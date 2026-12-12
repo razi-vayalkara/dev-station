@@ -3,7 +3,7 @@ import type {
   PrismaClient,
   Service,
 } from "../../generated/prisma/client.ts"
-import { getDatabaseClient } from "./client.ts"
+import { getApplicationDatabase, isSqliteApplicationDatabase } from "./application-database.ts"
 import { parseServiceConfiguration } from "../services/configuration.ts"
 import {
   newPreCommandsSchema,
@@ -88,7 +88,7 @@ const include = {
 
 export async function listServices(
   projectId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
   return database.service.findMany({
@@ -101,7 +101,7 @@ export async function listServices(
 export async function getService(
   projectId: string,
   serviceId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
   const service = await database.service.findFirst({
@@ -133,7 +133,7 @@ function invalidPreCommands() {
 export async function createService(
   projectId: string,
   { preCommands = [], ...input }: CreateInput,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
   configuration(input as Parameters<typeof configuration>[0])
@@ -172,19 +172,21 @@ export async function updateService(
   projectId: string,
   serviceId: string,
   { preCommands, ...input }: UpdateInput,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
   const commands = preCommandsUpdateSchema.optional().safeParse(preCommands)
   if (!commands.success) throw invalidPreCommands()
   try {
     return await database.$transaction(async (transaction) => {
-      const rows = await transaction.$queryRaw<Array<{ id: string }>>`
-        SELECT "id" FROM "Service"
-        WHERE "id" = ${serviceId}::uuid AND "projectId" = ${projectId}::uuid
-        FOR UPDATE
-      `
-      if (!rows.length)
+      const locked = isSqliteApplicationDatabase(database)
+        ? await transaction.$executeRaw`UPDATE "Service" SET id = id WHERE id = ${serviceId} AND "projectId" = ${projectId}`
+        : (await transaction.$queryRaw<Array<{ id: string }>>`
+            SELECT "id" FROM "Service"
+            WHERE "id" = ${serviceId}::uuid AND "projectId" = ${projectId}::uuid
+            FOR UPDATE
+          `).length
+      if (!locked)
         throw new ServicePersistenceError(
           "SERVICE_NOT_FOUND",
           "Service not found."
@@ -233,7 +235,7 @@ export async function updateService(
 export async function removeService(
   projectId: string,
   serviceId: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<void> {
   await getService(projectId, serviceId, database)
   try {

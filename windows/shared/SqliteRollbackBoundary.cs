@@ -6,6 +6,16 @@ namespace DevStation.Launcher;
 
 internal sealed record SqliteGenerationBinding(Guid Installation, Guid Generation, string SourceFingerprint)
 {
+    internal static string Fingerprint(Guid installation, DatabaseBinding database) =>
+        StrictJson.Digest(StrictJson.Write(new[] { installation.ToString("D"), database.Cluster, database.Oid, database.Selection.Database }));
+
+    internal void CheckSource(Guid installation, DatabaseBinding database)
+    {
+        Check(installation);
+        if (SourceFingerprint != Fingerprint(installation, database))
+            throw new InvalidDataException("SQLite source does not match the registered installation.");
+    }
+
     internal void Check(Guid installation)
     {
         if (Installation == Guid.Empty || Installation != installation || Generation == Guid.Empty ||

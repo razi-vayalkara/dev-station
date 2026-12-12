@@ -9,7 +9,7 @@
     "outDir": "dist",
     "noEmit": false,
     "noEmitOnError": true,
-    "allowJs": false,
+    "allowJs": true,
     "isolatedModules": false,
     "incremental": false,
     "rewriteRelativeImportExtensions": true,
@@ -19,7 +19,8 @@
     "daemon/src/**/*.ts",
     "lib/contracts/**/*.ts",
     "lib/persistence/**/*.ts",
-    "generated/prisma/**/*.ts"
+    "generated/prisma/**/*.ts",
+    "generated/sqlite/**/*.ts"
   ],
   "exclude": ["node_modules", ".next", "dist", "tests"]
 }

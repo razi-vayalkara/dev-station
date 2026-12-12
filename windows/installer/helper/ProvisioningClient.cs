@@ -83,7 +83,7 @@ internal sealed class ProvisioningClient(string path, string manifestHash)
     private const string NodeSha256 = "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a";
 
     internal async Task<JsonElement> CallAsync(string operation, object input, JsonElement? journal,
-        string? confirmation, Action<JsonElement>? checkpoint, CancellationToken stop)
+        string? confirmation, Action<JsonElement>? checkpoint, CancellationToken stop, bool sqlite = false)
     {
         using var pins = new DirectoryPins(path);
         string manifest = Path.Combine(path, "runtime-manifest.json");
@@ -96,9 +96,10 @@ internal sealed class ProvisioningClient(string path, string manifestHash)
         using var metadata = JsonDocument.Parse(manifestBytes);
         var files = metadata.RootElement.GetProperty("files");
         using var node = Hold(NodePath);
-        using var script = Hold(ScriptPath);
+        string entry = sqlite ? "scripts/windows-sqlite-maintenance.mjs" : ScriptPath;
+        using var script = Hold(entry);
         string nodeFile = Path.Combine(path, NodePath.Replace('/', '\\'));
-        string scriptFile = Path.Combine(path, ScriptPath.Replace('/', '\\'));
+        string scriptFile = Path.Combine(path, entry.Replace('/', '\\'));
         using var nodePins = new DirectoryPins(Path.GetDirectoryName(nodeFile)!);
         using var scriptPins = new DirectoryPins(Path.GetDirectoryName(scriptFile)!);
 
@@ -118,12 +119,50 @@ internal sealed class ProvisioningClient(string path, string manifestHash)
             if (standard.TryGetValue(name, out string? value)) start.Environment[name] = value;
         start.Environment["PATH"] = Environment.SystemDirectory;
         start.Environment["NODE_ENV"] = "production";
+        if (sqlite)
+        {
+            var environment = start.Environment.ToDictionary(pair => pair.Key, pair => pair.Value!);
+            using var owned = OwnedProcess.Create(nodeFile, ["--experimental-transform-types", scriptFile], path,
+                environment, redirectOutput: true);
+            var (incoming, outgoing) = owned.StartProtocol();
+            using var response = new BufferedStream(incoming);
+            var result = await Exchange(new JsonPipe(response, outgoing, stop)).WaitAsync(stop);
+            while (!owned.Exited) await Task.Delay(50, stop);
+            if (owned.ExitStatus() != "00000000" || owned.ActiveProcesses != 0)
+                throw new SetupFailure("PROVISIONER_FAILED");
+            return result;
+        }
         using var process = Process.Start(start) ?? throw new SetupFailure("PROVISIONER_UNAVAILABLE");
         var discarded = process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop);
         var protocol = new JsonPipe(new BufferedStream(process.StandardOutput.BaseStream), process.StandardInput.BaseStream, stop);
-        int last = 0;
         try
         {
+            var result = await Exchange(protocol);
+            await process.WaitForExitAsync(stop);
+            await discarded;
+            if (process.ExitCode != 0) throw new SetupFailure("PROVISIONER_FAILED");
+            return result;
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                // Closing stdin first allows the child to unwind outstanding
+                // acknowledgement/DB operations before terminating its owned tree.
+                process.StandardInput.BaseStream.Dispose();
+                using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                try { await process.WaitForExitAsync(grace.Token); }
+                catch (OperationCanceledException)
+                {
+                    try { process.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) { }
+                }
+            }
+        }
+
+        async Task<JsonElement> Exchange(JsonPipe protocol)
+        {
+            int last = 0;
             await protocol.SendAsync(new { operation, input, journal, authorization = new { confirmation } });
             while (true)
             {
@@ -140,26 +179,7 @@ internal sealed class ProvisioningClient(string path, string manifestHash)
                 }
                 if (message.GetProperty("type").GetString() != "result") throw new SetupFailure("PROVISIONER_PROTOCOL");
                 StrictJson.Fields(message, "type", "result");
-                await process.WaitForExitAsync(stop);
-                await discarded;
-                if (process.ExitCode != 0) throw new SetupFailure("PROVISIONER_FAILED");
                 return message.GetProperty("result").Clone();
-            }
-        }
-        finally
-        {
-            if (!process.HasExited)
-            {
-                // Closing stdin first allows the child to unwind outstanding
-                // acknowledgement/DB operations before terminating its owned tree.
-                process.StandardInput.BaseStream.Dispose();
-                using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                try { await process.WaitForExitAsync(grace.Token); }
-                catch (OperationCanceledException)
-                {
-                    try { process.Kill(entireProcessTree: true); }
-                    catch (InvalidOperationException) { }
-                }
             }
         }
 

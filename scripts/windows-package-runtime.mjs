@@ -88,6 +88,20 @@ const legacyRequiredFiles = [
   "node_modules/pg/package.json",
   "node_modules/ws/package.json",
 ]
+export const sqliteBinding =
+  "node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+export const sqliteBindingSha256 =
+  "b936c55e4d59433fce3e84b6e98ccdc8af0e7eb9243d0c12f1570045da972b9f"
+export const sqliteRequiredFiles = [
+  sqliteBinding,
+  "node_modules/better-sqlite3/package.json",
+  "node_modules/@prisma/adapter-better-sqlite3/package.json",
+  "dist/lib/persistence/application-database.js",
+  "dist/lib/persistence/sqlite-runtime.mjs",
+  "dist/generated/sqlite/client.js",
+  "scripts/windows-sqlite-maintenance.mjs",
+  "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
+]
 export const requiredFiles = [
   ...legacyRequiredFiles,
   entryPoints.launcher,
@@ -276,6 +290,16 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   }
   for (const file of legacy ? legacyRequiredFiles : requiredFiles)
     assert(expected.has(file), `Missing required file: ${file}`)
+  if (!allowLegacy || sqliteRequiredFiles.some((path) => expected.has(path))) {
+    for (const file of sqliteRequiredFiles)
+      assert(expected.has(file), `Missing required file: ${file}`)
+    assert.equal(
+      expected.get(sqliteBinding).sha256,
+      sqliteBindingSha256,
+      "Unqualified native SQLite binding"
+    )
+    await verifyX64Executable(runtimePath(root, sqliteBinding))
+  }
   assert(
     actual.some(
       (path) => path.startsWith(".next/static/") && path.endsWith(".js")

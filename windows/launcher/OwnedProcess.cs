@@ -12,15 +12,17 @@ internal sealed class OwnedProcess : IDisposable
     private readonly SafeFileHandle process;
     private readonly SafeFileHandle thread;
     private readonly AnonymousPipeServerStream bootstrap;
+    private readonly AnonymousPipeServerStream? response;
     internal int Pid { get; }
     internal long CreationTime { get; }
 
-    private OwnedProcess(SafeFileHandle job, ProcessInfo info, AnonymousPipeServerStream bootstrap)
+    private OwnedProcess(SafeFileHandle job, ProcessInfo info, AnonymousPipeServerStream bootstrap, AnonymousPipeServerStream? response)
     {
         this.job = job;
         process = new SafeFileHandle(info.Process, true);
         thread = new SafeFileHandle(info.Thread, true);
         this.bootstrap = bootstrap;
+        this.response = response;
         Pid = info.Pid;
         try
         {
@@ -36,10 +38,10 @@ internal sealed class OwnedProcess : IDisposable
     }
 
     internal static OwnedProcess Create(string executable, IReadOnlyList<string> arguments, string directory,
-        IReadOnlyDictionary<string, string> environment)
+        IReadOnlyDictionary<string, string> environment, bool redirectOutput = false)
     {
         var job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
-        AnonymousPipeServerStream? bootstrap = null;
+        AnonymousPipeServerStream? bootstrap = null, response = null;
         IntPtr attributes = IntPtr.Zero, handles = IntPtr.Zero, environmentBlock = IntPtr.Zero;
         int environmentLength = 0;
         bool initialized = false;
@@ -49,6 +51,7 @@ internal sealed class OwnedProcess : IDisposable
             var limits = new Limits { Basic = new BasicLimits { Flags = 0x2000 } };
             Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf<Limits>()));
             bootstrap = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+            if (redirectOutput) response = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             var security = new Security { Size = Marshal.SizeOf<Security>(), Inherit = 1 };
             using var output = CreateFileW("NUL", 0x40000000, 3, ref security, 3, 0, IntPtr.Zero);
             Check(!output.IsInvalid);
@@ -59,20 +62,22 @@ internal sealed class OwnedProcess : IDisposable
             attributes = Marshal.AllocHGlobal(size);
             Check(InitializeProcThreadAttributeList(attributes, 2, 0, ref size));
             initialized = true;
-            handles = Marshal.AllocHGlobal(3 * IntPtr.Size);
+            handles = Marshal.AllocHGlobal(4 * IntPtr.Size);
             var client = bootstrap.ClientSafePipeHandle.DangerousGetHandle();
             var sink = output.DangerousGetHandle();
             Marshal.WriteIntPtr(handles, 0, client);
             Marshal.WriteIntPtr(handles, IntPtr.Size, sink);
-            Marshal.WriteIntPtr(handles, 2 * IntPtr.Size, job.DangerousGetHandle());
-            Check(UpdateProcThreadAttribute(attributes, 0, 0x20002, handles, (IntPtr)(2 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
-            Check(UpdateProcThreadAttribute(attributes, 0, 0x2000D, IntPtr.Add(handles, 2 * IntPtr.Size),
+            var stdout = response?.ClientSafePipeHandle.DangerousGetHandle() ?? sink;
+            if (response is not null) Marshal.WriteIntPtr(handles, 2 * IntPtr.Size, stdout);
+            Marshal.WriteIntPtr(handles, 3 * IntPtr.Size, job.DangerousGetHandle());
+            Check(UpdateProcThreadAttribute(attributes, 0, 0x20002, handles, (IntPtr)((redirectOutput ? 3 : 2) * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
+            Check(UpdateProcThreadAttribute(attributes, 0, 0x2000D, IntPtr.Add(handles, 3 * IntPtr.Size),
                 (IntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
 
             var startup = new Startup
             {
                 Size = Marshal.SizeOf<Startup>(), Flags = 0x100, Input = client,
-                Output = sink, Error = sink, Attributes = attributes
+                Output = stdout, Error = sink, Attributes = attributes
             };
             string variables = string.Join('\0', environment.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(pair => $"{pair.Key}={pair.Value}"));
@@ -82,14 +87,16 @@ internal sealed class OwnedProcess : IDisposable
             // CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW.
             Check(CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404,
                 environmentBlock, directory, ref startup, out var info));
-            var owned = new OwnedProcess(job, info, bootstrap);
+            var owned = new OwnedProcess(job, info, bootstrap, response);
             owned.bootstrap.DisposeLocalCopyOfClientHandle();
+            owned.response?.DisposeLocalCopyOfClientHandle();
             return owned;
         }
         catch
         {
             job.Dispose();
             bootstrap?.Dispose();
+            response?.Dispose();
             throw;
         }
         finally
@@ -118,6 +125,14 @@ internal sealed class OwnedProcess : IDisposable
         {
             bootstrap.Dispose();
         }
+    }
+
+    internal (Stream Input, Stream Output) StartProtocol()
+    {
+        if (response is null) throw new InvalidOperationException();
+        Check(ResumeThread(thread) == 1);
+        thread.Dispose();
+        return (response, bootstrap);
     }
 
     internal bool Exited => WaitForSingleObject(process, 0) switch
@@ -149,6 +164,7 @@ internal sealed class OwnedProcess : IDisposable
     {
         job.Dispose();
         bootstrap.Dispose();
+        response?.Dispose();
         thread.Dispose();
         process.Dispose();
     }

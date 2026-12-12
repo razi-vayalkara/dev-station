@@ -102,6 +102,7 @@ static async Task CheckSqliteRollbackBoundaryAsync(LogonIdentity identity, strin
     var store = new ConfigurationStore(root, sid);
     store.EnsureLayout();
     var boundary = new SqliteRollbackBoundary(store);
+    var selection = new SqliteInstallationState(store);
     using var web = new TcpListener(IPAddress.Loopback, 0);
     using var daemon = new TcpListener(IPAddress.Loopback, 0);
     web.Start();
@@ -112,7 +113,7 @@ static async Task CheckSqliteRollbackBoundaryAsync(LogonIdentity identity, strin
     var installation = new Installation(installationId, scratch,
         ((IPEndPoint)web.LocalEndpoint).Port, ((IPEndPoint)daemon.LocalEndpoint).Port, legacy);
     var config = new LauncherConfiguration(root, installation, new("", "", ""));
-    var binding = new SqliteGenerationBinding(installation.Id, Guid.NewGuid(), new string('a', 64));
+    var binding = new SqliteGenerationBinding(installation.Id, Guid.NewGuid(), SqliteGenerationBinding.Fingerprint(installation.Id, legacy));
     if (boundary.BlocksLegacyRuntime) throw new InvalidOperationException("A fresh fixture has a rollback prohibition.");
     MustReject<FileNotFoundException>(() => boundary.RequireClosed(installation.Id, binding));
 
@@ -132,8 +133,36 @@ static async Task CheckSqliteRollbackBoundaryAsync(LogonIdentity identity, strin
     {
         using var launcherOwner = new InstanceStore(config, identity).TryLock();
         if (launcherOwner is not null) throw new InvalidOperationException("The maintenance fence did not retain launcher ownership.");
+        var initial = new SqliteSelection(binding, binding.Generation);
+        if (selection.Begin(fence, initial) != initial) throw new InvalidOperationException("Unexpected intent.");
+        MustReject<FileNotFoundException>(() => selection.Read(installation.Id));
+        MustReject<FileNotFoundException>(() => selection.Publish(fence, initial));
+        string firstDirectory = selection.PrepareDirectory(fence, initial.Slot);
         boundary.Close(fence, binding);
         boundary.Close(fence, binding);
+        selection.Publish(fence, initial);
+        var other = initial with { Slot = Guid.NewGuid() };
+        var restoreDirectory = selection.PrepareDirectory(fence, other.Slot);
+        if (firstDirectory == restoreDirectory) throw new InvalidOperationException("Restore reused the live slot.");
+        Directory.Delete(firstDirectory);
+        selection.Publish(fence, other);
+        var reopenedSelection = new SqliteInstallationState(new ConfigurationStore(root, sid));
+        if (reopenedSelection.Read(installation.Id) != other) throw new InvalidOperationException("Restore selection was lost.");
+        config.LoadSqlite(identity);
+        var daemonEnvironment = config.RuntimeEnvironment("daemon");
+        var webEnvironment = config.RuntimeEnvironment("web");
+        if (webEnvironment.ContainsKey("DATABASE_URL") || webEnvironment.ContainsKey("DEVSTATION_SQLITE_ROOT") ||
+            daemonEnvironment.ContainsKey("DATABASE_URL") || daemonEnvironment["DEVSTATION_SQLITE_ROOT"] != restoreDirectory)
+            throw new InvalidOperationException("SQLite startup exposed legacy credentials or gave storage to the web process.");
+        string selectionFile = Path.Combine(store.JournalRoot, "sqlite-selection.bin");
+        byte[] saved = store.Files.Read(selectionFile, 8192);
+        File.Delete(selectionFile);
+        MustReject<FileNotFoundException>(() => reopenedSelection.Read(installation.Id));
+        MustReject<FileNotFoundException>(() => selection.Begin(fence, initial));
+        store.Files.Publish(selectionFile, saved, replace: false);
+        store.Files.Publish(selectionFile, [1, 2, 3], replace: true);
+        MustReject<Win32Exception>(() => reopenedSelection.Read(installation.Id));
+        store.Files.Publish(selectionFile, saved, replace: true);
         MustReject<InvalidDataException>(() => boundary.Close(fence, mismatch));
         fence.Dispose();
         MustReject<LauncherException>(() => boundary.Close(fence, binding));

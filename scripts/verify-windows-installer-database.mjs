@@ -1599,6 +1599,7 @@ extendedKeyUsage=serverAuth
         major: values.major,
         freshOnly:
           values["installer-fresh-only"] || values["installer-maintenance"],
+        sqliteCutover: values["installer-fresh-only"] && values.major === "18",
         interruptionOnly: values["installer-interruption-only"],
         maintenance: values["installer-maintenance"],
         retentionOnly: values["retention-only"],

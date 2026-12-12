@@ -61,7 +61,8 @@ internal static partial class SetupHost
         if (!detect && Canonical(request, "destination") != root) throw new SetupFailure("UNSAFE_RUNTIME_PATH");
         using var parentPins = PinExisting(parent);
         using var setupLock = new MaintenanceChannel.Lease(store);
-        var sqliteBoundary = new SqliteRollbackBoundary(store);
+        var sqliteState = new SqliteInstallationState(store);
+        MaintenanceWriterFence? schemaFence = null;
 
         MaintenanceJournal? journal = null;
         if (PrivateFiles.Exists(journalPath))
@@ -118,7 +119,7 @@ internal static partial class SetupHost
                 catch (Exception error) when (error is IOException or SetupFailure or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 { mode = "damaged"; }
             }
-            bool canRollback = !sqliteBoundary.BlocksLegacyRuntime && existing is not null &&
+            bool canRollback = !sqliteState.Started && existing is not null &&
                 journal is { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" };
             return new { ok = true, state = mode, destination = root, installedVersion = oldVersion, uninstallCommand = uninstaller, canRollback };
         }
@@ -158,9 +159,8 @@ internal static partial class SetupHost
             if (journal is not { Phase: "ready", Operation: "replace" } ||
                 Digest(request, "manifestSha256") != journal.NewManifest || StrictJson.Text(request, "version", 32) != journal.NewVersion)
                 throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
-            using var owner = instances.TryLock() ?? throw new SetupFailure("OWNERSHIP_UNCERTAIN");
-            await instances.RecoverAsync();
-            CheckPorts();
+            using var owner = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
+            schemaFence = owner;
             VerifyInventory(root, journal.NewManifest, installed: true);
             await VerifySchema(root, journal.NewManifest);
             var binding = InstallationActivation.For(registration, journal.NewManifest);
@@ -205,7 +205,8 @@ internal static partial class SetupHost
         string version = replace ? StrictJson.Text(request, "version", 32) : oldVersion;
         string newDigest = replace ? Digest(request, "manifestSha256") : oldDigest;
         bool rollback = replace && StrictJson.Text(request, "action", 24) == "rollback";
-        if (rollback && sqliteBoundary.BlocksLegacyRuntime) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+        if (replace && sqliteState.Started && !sqliteState.HasSealedSelection) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+        if (rollback && sqliteState.Started) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
         if (Version.Parse(version) < Version.Parse(oldVersion)) throw new SetupFailure("DOWNGRADE_UNSUPPORTED");
         if (replace && !rollback && StrictJson.Text(request, "action", 24) is not ("repair" or "reinstall" or "upgrade" or "recover"))
             throw new SetupFailure("INVALID_OPERATION");
@@ -231,6 +232,7 @@ internal static partial class SetupHost
         }
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
         using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
+        schemaFence = launcherLease;
         long shutdownMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
         if (journal is null)
@@ -335,7 +337,7 @@ internal static partial class SetupHost
             if (ReadVersion(store, staged, journal.NewManifest) != journal.NewVersion)
                 throw new SetupFailure("PACKAGE_INTEGRITY");
             var newInventory = ReadInventory(staged, journal.NewManifest);
-            if (!oldInventory.SchemaFiles.SequenceEqual(newInventory.SchemaFiles))
+            if (!sqliteState.Started && !oldInventory.SchemaFiles.SequenceEqual(newInventory.SchemaFiles))
             {
                 VerifyInventory(root, journal.OldManifest, installed: true);
                 await VerifySchema(root, journal.OldManifest);
@@ -414,8 +416,34 @@ internal static partial class SetupHost
                 throw new SetupFailure("OWNERSHIP_UNCERTAIN");
         }
 
-        async Task VerifySchema(string path, string digest) =>
-            await VerifyAsync(new ProvisioningClient(path, digest), registration.Database, current.Secrets, current.CaFile, stop, requireCurrentSchema: true);
+        async Task VerifySchema(string path, string digest)
+        {
+            var provisioner = new ProvisioningClient(path, digest);
+            var selected = sqliteState.Read(registration.InstallationId);
+            if (selected is null)
+            {
+                await VerifyAsync(provisioner, registration.Database, current.Secrets, current.CaFile, stop, requireCurrentSchema: true);
+                return;
+            }
+            selected.Binding.CheckSource(registration.InstallationId, registration.Database);
+            var fence = schemaFence ?? throw new SetupFailure("OWNERSHIP_UNCERTAIN");
+            fence.RequireHeld(store);
+            string selectedRoot = sqliteState.DirectoryFor(selected.Slot);
+            using var pins = new DirectoryPins(selectedRoot);
+            var boundary = new SqliteRollbackBoundary(store);
+            var result = await provisioner.CallAsync("sqlite-verify", new {
+                root = selectedRoot, identity = selected.Binding, key = current.Secrets.EnvironmentEncryptionKey
+            }, null, null, checkpoint =>
+            {
+                fence.RequireHeld(store);
+                StrictJson.Fields(checkpoint, "action");
+                string action = StrictJson.Text(checkpoint, "action", 24);
+                if (action == "verify-rollback") boundary.RequireClosed(registration.InstallationId, selected.Binding);
+                else if (action != "fence") throw new SetupFailure("PROVISIONER_PROTOCOL");
+            }, stop, sqlite: true);
+            fence.RequireHeld(store);
+            if (!result.GetProperty("ok").GetBoolean()) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+        }
 
         bool VerifyLink(Environment.SpecialFolder kind)
         {
