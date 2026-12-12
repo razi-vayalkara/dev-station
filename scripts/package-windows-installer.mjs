@@ -36,6 +36,8 @@ import {
   verifyManifest,
   verifyNodeExecutable,
   verifyX64Executable,
+  windowsExcludedPackages,
+  windowsRedistributionFiles,
   writeJson,
 } from "./windows-package-runtime.mjs"
 
@@ -238,12 +240,23 @@ export async function verifyProductionInstallerManifest(manifest) {
   for (const path of [
     ...migrations,
     "prisma/sqlite/migrations/migration_lock.toml",
+    ...windowsRedistributionFiles,
   ])
     assert.equal(
       files.get(path),
-      await sha256(join(installerRoot, path)),
+      await sha256(join(
+        installerRoot,
+        windowsRedistributionFiles.slice(1).includes(path) ? "windows/redistribution" : "",
+        path
+      )),
       `Production installer input differs from the checkout: ${path}`
     )
+  for (const path of files.keys()) {
+    assert(
+      !windowsExcludedPackages.some((prefix) => path.startsWith(`${prefix}/`)),
+      `Unexpected package in Windows installer input: ${path}`
+    )
+  }
 }
 
 async function verifyBuildCheckout() {
@@ -365,6 +378,7 @@ export async function prepareArchive(workspace, source, manifest) {
       (await stat(stagedManifest)).size +
       files.reduce((total, file) => total + file.size, 0),
     archiveSha256: await sha256(archive),
+    runtimeFiles: files.length,
     stagedManifestSha256,
     excludedNonRuntimeFiles: manifest.files.length - files.length,
     longestPath: Math.max(...archivePaths.map((path) => path.length)),
@@ -689,6 +703,9 @@ export async function compileLifecycleInstaller(
   const notice = join(workspace, "Setup-notices.txt")
   const notices = await Promise.all(
     [
+      "LICENSE",
+      "THIRD-PARTY-NOTICES.txt",
+      "Inno-Setup-7.1.1.txt",
       "node/LICENSE",
       "dotnet/LICENSE.TXT",
       "dotnet/THIRD-PARTY-NOTICES.TXT",
@@ -806,6 +823,7 @@ async function buildInstaller() {
       embeddedArchiveSha256: payload.archiveSha256,
       embeddedArchiveBytes: payload.archiveBytes,
       projectedRuntimeBytes: payload.extractedBytes,
+      runtimeFiles: payload.runtimeFiles,
       unpackingLogicalBytes:
         payload.archiveBytes +
         payload.extractedBytes +

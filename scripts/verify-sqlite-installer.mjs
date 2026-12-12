@@ -17,6 +17,7 @@ await verifyInstallerLifecycle({
   freshOnly: profile !== "publication",
   maintenance: !["fresh", "publication"].includes(profile),
   verifySqliteRestore: profile === "fresh",
+  offlineFixture: profile === "fresh" ? process.env.DEVSTATION_OFFLINE_INSTALLER_FIXTURE : undefined,
   compatibleOnly: profile === "compatible",
   retentionOnly: profile === "retention",
   rollbackOnly: profile === "rollback",

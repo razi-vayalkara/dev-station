@@ -19,7 +19,12 @@ import {
 } from "../../scripts/package-windows-installer.mjs"
 import { withSmokeCleanup } from "../../scripts/windows-launcher-fixtures.mjs"
 import { powershell, run } from "../../scripts/windows-package-process.mjs"
-import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
+import {
+  readJson,
+  sha256,
+  windowsExcludedPackages,
+  windowsRedistributionFiles,
+} from "../../scripts/windows-package-runtime.mjs"
 import { fileURLToPath } from "node:url"
 
 test(
@@ -121,7 +126,7 @@ test("installer rejects an unpinned or redirected runtime before compilation", a
   )
 })
 
-test("production installer rejects fixture versions and synthetic or modified migrations", async () => {
+test("production installer verifies migrations and redistribution files", async () => {
   const root = new URL("../../", import.meta.url)
   const { version } = await readJson(new URL("package.json", root))
   const migrations = ["prisma/sqlite/migrations/20261211120000_foundation/migration.sql"]
@@ -129,7 +134,14 @@ test("production installer rejects fixture versions and synthetic or modified mi
     [
       ...migrations,
       "prisma/sqlite/migrations/migration_lock.toml",
-    ].map(async (path) => ({ path, sha256: await sha256(new URL(path, root)) }))
+      ...windowsRedistributionFiles,
+    ].map(async (path) => ({
+      path,
+      sha256: await sha256(new URL(
+        windowsRedistributionFiles.slice(1).includes(path) ? `windows/redistribution/${path}` : path,
+        root
+      )),
+    }))
   )
   const manifest = { build: { version, migrations }, files }
   await verifyProductionInstallerManifest(manifest)
@@ -150,6 +162,16 @@ test("production installer rejects fixture versions and synthetic or modified mi
     }),
     /migration inventory differs/
   )
+  await assert.rejects(
+    verifyProductionInstallerManifest({ ...manifest, files: files.filter(({ path }) => path !== "LICENSE") }),
+    /input differs from the checkout: LICENSE/
+  )
+  for (const prefix of windowsExcludedPackages) {
+    await assert.rejects(
+      verifyProductionInstallerManifest({ ...manifest, files: [...files, { path: `${prefix}/package.json` }] }),
+      /Unexpected package in Windows installer input/
+    )
+  }
   files[0].sha256 = "a".repeat(64)
   await assert.rejects(
     verifyProductionInstallerManifest(manifest),

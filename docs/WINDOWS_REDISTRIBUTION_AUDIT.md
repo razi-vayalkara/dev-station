@@ -1,5 +1,7 @@
 # Windows redistribution audit
 
+See the [Windows x64 redistribution candidate](WINDOWS_REDISTRIBUTION_CANDIDATE.md) for remediation and remaining release blockers.
+
 The audit covers the actual Windows x64 CI installer for `9b3603fb9b267ec83a9565e94c632953f6937584`, version `0.0.1`. It records issues to close on the first public preview. It is a snapshot of the built payload, including components bundled by other vendors. [CI run, attempt 3](https://github.com/razi-vayalkara/dev-station/actions/runs/49004324585/attempts/3) · [Hosted installer audit](https://github.com/razi-vayalkara/dev-station/actions/runs/49004324585/job/150739828102)
 
 ## Evidence

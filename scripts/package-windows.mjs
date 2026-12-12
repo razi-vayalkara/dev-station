@@ -36,6 +36,9 @@ import {
   verifyArchive,
   verifyManifest,
   verifyNodeExecutable,
+  windowsExcludedPackages,
+  windowsRedistributionFiles,
+  windowsSharpWasm,
   writeJson,
 } from "./windows-package-runtime.mjs"
 import {
@@ -218,6 +221,7 @@ async function installRuntime(stage, npm, metadata, lock, env) {
     version: metadata.version,
     type: metadata.type,
     private: true,
+    license: metadata.license,
     dependencies,
   }
   await writeJson(join(stage, "package.json"), runtime)
@@ -258,6 +262,14 @@ async function installRuntime(stage, npm, metadata, lock, env) {
     )
   }
   await npm(["ci", "--ignore-scripts", ...options], stage, env)
+  // Keep the lock and build tree intact. Only the staged x64 image is pruned.
+  for (const path of windowsExcludedPackages) {
+    const directory = runtimePath(stage, path)
+    if (!(await exists(directory))) continue
+    assert((await lstat(directory)).isDirectory(), `Invalid staged directory: ${path}`)
+    assert.equal(await realpath(directory), directory, `Redirected staged directory: ${path}`)
+    await rm(directory, { recursive: true })
+  }
   // The native binding comes from the locked workspace installation.
   // The staged SQLite addon is checked against its pinned digest before promotion.
   await copy(root, stage, sqliteBinding)
@@ -358,6 +370,9 @@ async function stageNext(stage) {
       const traced = relative(root, resolve(root, dirname(trace), path))
         .split(sep)
         .join("/")
+      // Next traces Sharp's generic cross-platform fallback. For this x64
+      // projection, verify that the installed native module can process images.
+      if (traced.startsWith(`${windowsSharpWasm}/`)) continue
       if (runtimeFile(traced))
         await access(runtimePath(stage, traced)).catch(() => {
           throw new Error(
@@ -541,6 +556,25 @@ try {
     }
   }
   await stageNext(stage)
+  await copy(root, stage, "LICENSE")
+  for (const path of windowsRedistributionFiles.slice(1)) {
+    await copy(join(root, "windows", "redistribution"), stage, path)
+  }
+  await run(runtimePath(stage, entryPoints.node), ["-e", `
+    const assert = require("node:assert/strict")
+    const path = require("node:path")
+    const sharp = require("sharp")
+    const native = path.join(process.cwd(), "node_modules", "@img", "sharp-win32-x64", "lib")
+    const cache = Object.keys(require.cache)
+    assert(cache.some((file) => path.dirname(file) === native && file.endsWith(".node")))
+    async function verifyImage() {
+      const input = { create: { width: 4, height: 4, channels: 3, background: "red" } }
+      const { data, info } = await sharp(input).resize(2).webp().toBuffer({ resolveWithObject: true })
+      assert.deepEqual([info.width, info.height, info.format], [2, 2, "webp"])
+      assert.equal(data.toString("ascii", 8, 12), "WEBP")
+    }
+    verifyImage().catch((error) => { console.error(error); process.exitCode = 1 })
+  `], { cwd: stage, env, signal })
   await copyFile(
     fileURLToPath(new URL("./windows-runtime.env.example", import.meta.url)),
     join(stage, "runtime.env.example")
@@ -607,6 +641,10 @@ try {
     },
     dependencies,
     excludedEmbeddedPostgres,
+    redistribution: {
+      notices: windowsRedistributionFiles,
+      excludedPackages: windowsExcludedPackages,
+    },
   })
   const manifest = await createManifest(stage, build, node, dependencies)
   await writeJson(join(stage, manifestName), manifest)

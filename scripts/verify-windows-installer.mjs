@@ -32,6 +32,7 @@ import {
   readJson,
   sha256,
   verifyX64Executable,
+  writeJson,
 } from "./windows-package-runtime.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -164,6 +165,15 @@ async function auditInstaller(manifest) {
   ])
     assert(manifest.files.some(({ path, size }) => path === name && size > 0))
   await withInstallerWorkspace(async (workspace) => {
+    const files = installerPayloadFiles(manifest.files)
+    const embeddedManifest = join(workspace, manifestName)
+    await writeJson(embeddedManifest, { ...manifest, files })
+    assert.equal(await sha256(embeddedManifest), metadata.embeddedManifestSha256)
+    assert.equal(files.length, metadata.runtimeFiles)
+    assert.equal(
+      (await stat(embeddedManifest)).size + files.reduce((bytes, file) => bytes + file.size, 0),
+      metadata.projectedRuntimeBytes
+    )
     const log = join(workspace, "embedded-audit.log")
     await run(path, ["/SP-", "/FOUNDATIONVERIFY=1", `/LOG=${log}`], {
       allowedExitCodes: [1],
@@ -181,6 +191,8 @@ async function auditInstaller(manifest) {
       buildMilliseconds: metadata.buildMilliseconds,
       compilationMilliseconds: metadata.compilationMilliseconds,
       bytes: metadata.installer.bytes,
+      runtimeBytes: metadata.projectedRuntimeBytes,
+      runtimeFiles: metadata.runtimeFiles,
     })
   )
 }

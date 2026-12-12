@@ -204,6 +204,7 @@ export async function verifyInstallerLifecycle({
   major,
   freshOnly = false,
   verifySqliteRestore = false,
+  offlineFixture,
   maintenance = false,
   upgradeRuntime,
   retentionOnly = false,
@@ -214,7 +215,8 @@ export async function verifyInstallerLifecycle({
   consentOnly = false,
 }) {
   const started = performance.now()
-  const fixture = randomUUID().replaceAll("-", "")
+  const fixture = offlineFixture ?? randomUUID().replaceAll("-", "")
+  assert.match(fixture, /^[a-f0-9]{32}$/)
   const scope = "DevStation.StageD." + fixture
   const state = (action = "read") => installerFixtureState(fixture, action)
   const original = await state()
@@ -1265,6 +1267,25 @@ export async function verifyInstallerLifecycle({
               )
             })
           let origin = await startRuntime()
+          if (offlineFixture) {
+            await run(join(install, "node", "node.exe"), ["-e", `
+              const assert = require("node:assert/strict")
+              const { connect } = require("node:net")
+              const socket = connect({ host: "192.0.2.1", port: 443 })
+              socket.once("error", (error) => assert.equal(error.code, "EACCES"))
+              socket.once("connect", () => { socket.destroy(); assert.fail("Unexpected external access") })
+            `], { cwd: install, timeout: 5_000 })
+          }
+          const image = await fetch(`${origin}/_next/image?url=%2Ficon.png&w=128&q=75`, {
+            headers: { Accept: "image/webp" },
+            signal: AbortSignal.timeout(15_000),
+          })
+          assert.equal(image.status, 200, "Installed image optimizer failed")
+          assert.equal(image.headers.get("content-type"), "image/webp")
+          const webp = Buffer.from(await image.arrayBuffer())
+          assert.equal(webp.toString("ascii", 0, 4), "RIFF")
+          assert.equal(webp.toString("ascii", 8, 12), "WEBP")
+          console.log(`Verified installed native image optimization${offlineFixture ? " with external network blocked" : ""}`)
           const call = async (method, path, data, expected = 200) => {
             const response = await fetch(origin + path, {
               method,

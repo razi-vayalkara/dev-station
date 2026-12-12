@@ -60,6 +60,17 @@ export const helpers = [
   "FolderPicker",
 ].map((name) => `dist/daemon/windows/DevStation.${name}.exe`)
 export const manifestName = "runtime-manifest.json"
+export const windowsSharpWasm = "node_modules/@img/sharp-wasm32"
+export const windowsExcludedPackages = [
+  windowsSharpWasm,
+  "node_modules/next/dist/compiled/@vercel/og",
+]
+export const windowsRedistributionFiles = [
+  "LICENSE",
+  "THIRD-PARTY-NOTICES.txt",
+  "THIRD-PARTY-LICENSES.txt",
+  "Inno-Setup-7.1.1.txt",
+]
 export const embeddedPostgresPayload =
   /^node_modules\/(?:@electric-sql\/pglite(?:-tools)?\/dist\/|@prisma\/dev\/dist\/runtime-assets\/).+\.(?:wasm|data|tar\.gz)$/i
 const legacyRequiredFiles = [
@@ -387,6 +398,22 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   assert.equal(verifiedSha256, nodeRelease.expectedSha256)
   assert.equal(authenticodePublisher, "OpenJS Foundation")
   assert.equal(inventory.dependencies.length, manifest.dependencyCount)
+  if (inventory.redistribution) {
+    assert.deepEqual(inventory.redistribution, {
+      notices: windowsRedistributionFiles,
+      excludedPackages: windowsExcludedPackages,
+    })
+    assert.equal(application.license, "MIT")
+    for (const path of windowsRedistributionFiles) {
+      assert(expected.get(path)?.size > 0, `Missing redistribution notice: ${path}`)
+    }
+    for (const prefix of inventory.redistribution.excludedPackages) {
+      assert(
+        !actual.some((path) => path.startsWith(`${prefix}/`)),
+        `Excluded package in runtime: ${prefix}`
+      )
+    }
+  }
   for (const packageName of sqlite ? ["@prisma/client", "@prisma/adapter-better-sqlite3"] : ["prisma", "@prisma/client", "@prisma/adapter-pg"]) {
     const metadata = await readJson(
       join(root, "node_modules", packageName, "package.json")

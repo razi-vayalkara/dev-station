@@ -1,0 +1,107 @@
+DevStation Windows x64 third-party notices
+
+DevStation's first-party terms are in LICENSE in the installation directory.
+This file and THIRD-PARTY-LICENSES.txt supplement the vendor notices shipped
+with the installed application. They apply to the audited payload, which
+uses Next.js 16.4.6, Sharp 0.35.5, Node.js 22.23.5 and .NET 10.0.15.
+third-party.json lists locked npm packages and their adjacent notices.
+
+Node.js and .NET
+
+Node.js terms are in node/LICENSE. Microsoft .NET terms and component
+notices are in dotnet/LICENSE.TXT and dotnet/THIRD-PARTY-NOTICES.TXT.
+
+Inno Setup
+
+The installer and uninstaller use Inno Setup 7.1.1 by Jordan Russell and
+Martijn Laan. https://jrsoftware.org/isinfo.php
+See Inno-Setup-7.1.1.txt. DevStation supplies its own installer script and
+Setup bridge. The Inno Setup compiler is a build dependency.
+https://github.com/jrsoftware/issrc/tree/is-7_1_1
+
+Next.js, browser assets and npm dependencies
+
+The Next.js 16.4.6 source and vendoring recipe are available at
+https://github.com/vercel/next.js/tree/54b876b6b161b0ecda19562eb264bec637e60d6d
+The Next.js MIT notice also covers @next/env, the Next.js SWC binding and
+@next/font. The SWC compiler sources use Apache-2.0. Next.js 16.4.6 locks
+SWC 77.0.0 and SWC core 79.0.0. See THIRD-PARTY-LICENSES.txt and the locked
+source archives.
+https://static.crates.io/crates/swc/swc-77.0.0.crate
+https://static.crates.io/crates/swc_core/swc_core-79.0.0.crate
+Next.js bundles additional code with adjacent notices in
+node_modules/next/dist/compiled. Its taskfile and lockfile identify the
+vendor inputs. THIRD-PARTY-LICENSES.txt provides supplemental notices for
+Babel, css.escape, constants-browserify, data-uri-to-buffer, the Edge Runtime
+packages, the proxy agents, punycode, setimmediate, string-hash, tar, Unistore
+and the client-only and server-only React markers.
+The Blue Oak Model License applies to the compiled tar package.
+The supplemental npm notices also cover pg-types, pgpass and
+react-remove-scroll-bar. Vendor notices and source maps that are already
+installed remain with their respective packages.
+
+The application uses caniuse-lite 1.0.30001828, by Ben Briggs and contributors,
+a compact representation of Can I Use data by Alexis Deveria and contributors.
+DevStation redistributes the package as received. CC BY 4.0 applies.
+https://github.com/browserslist/caniuse-lite
+https://github.com/Fyrd/caniuse
+See node_modules/caniuse-lite/LICENSE and https://creativecommons.org/licenses/by/4.0/.
+
+better-sqlite3 12.10.0 is MIT-licensed. The SQLite code in that native addon
+is dedicated to the public domain by its authors.
+https://github.com/WiseLibs/better-sqlite3/tree/v12.10.0/deps
+https://sqlite.org/copyright.html
+
+The browser build ships Inter and Geist Mono WOFF2 subsets supplied by
+Google Fonts. Next.js ships Geist and Geist Mono WOFF2 subsets. See the
+three SIL Open Font License notices in THIRD-PARTY-LICENSES.txt. DevStation
+uses the supplied subsets as build inputs and does not rename the fonts.
+https://github.com/google/fonts/tree/b0928647ba26c8d55548aa19feb2f7aeba622d4a/ofl/inter
+https://github.com/google/fonts/tree/1d9058a0342c5900d6088cdf81a518291edb45e3/ofl/geist
+https://github.com/google/fonts/tree/c5ab61088c14548190abde878e8062f293ba67ac/ofl/geistmono
+
+Sharp and libvips
+
+Sharp and the Windows x64 Node binding are Apache-2.0. See the LICENSE and
+README files in node_modules/sharp and node_modules/@img/sharp-win32-x64.
+The latter package supplies the two shared libvips DLLs used by DevStation.
+See its versions.json for the component versions and the supplemental
+licenses for LGPL, GPL, MPL, and other applicable terms. DevStation's MIT
+license places no restriction on modifying these libraries or debugging
+such modifications.
+
+Sharp 0.35.5 binding and C++ DLL build inputs and scripts
+https://github.com/lovell/sharp/tree/51a990faa26ade5586a4934ac9673c98d8893326
+
+Sharp libvips 1.3.4 repackaging script and upstream third-party notices
+https://github.com/lovell/sharp-libvips/tree/ebb95f8add54eee8bed840e3fb587e4cbec857d7
+
+libvips 8.18.7 source and upstream x64 web build inputs, recipes and patches
+https://github.com/libvips/libvips/tree/24ad4d042940e6bf99a68871ba886ca8847c9c82
+https://github.com/libvips/build-win64-mxe/tree/ef19ca09af2453d127453d677c849ccb37cf5694
+https://github.com/kleisauke/mxe/tree/c36160b231e66e1cbe032ed54aef7617e8b259da
+https://github.com/libvips/build-win64-mxe/releases/tag/v8.18.7
+
+The x64 web build recipes identify static inputs to the shared DLL. The
+build project lists the inputs and respective licenses under "libvips-web
+dependencies". Source archives for the LGPL- and MPL-covered components
+are identified here alongside the recipes and version-specific patches.
+
+Cairo 1.18.6        https://cairographics.org/releases/cairo-1.18.6.tar.xz
+FriBidi 1.0.17      https://github.com/fribidi/fribidi/tree/v1.0.17
+GLib 2.90.0        https://download.gnome.org/sources/glib/2.90/glib-2.90.0.tar.xz
+libexif 0.6.26     https://github.com/libexif/libexif/tree/v0.6.26
+libheif 1.23.5     https://github.com/strukturag/libheif/tree/v1.23.5
+librsvg 2.63.2     https://download.gnome.org/sources/librsvg/2.63/librsvg-2.63.2.tar.xz
+Pango 1.58.2       https://download.gnome.org/sources/pango/1.58/pango-1.58.2.tar.xz
+proxy-libintl 0.5  https://github.com/frida/proxy-libintl/tree/33934de09af6a6627eb44e310a8079df009abdbb
+
+The installed Sharp binding loads its shared DLLs from
+node_modules/@img/sharp-win32-x64/lib in the installation directory. For
+a modified library, rebuild the Windows x64 web DLL with the same ABI and
+filename using the upstream recipes, close DevStation and place the DLL in
+that directory in a disposable user-controlled installation. Keep the
+original files to restore the installed version. The installer verifies
+its own unmodified payload, and DevStation repair restores the shipped
+copy. An independently modified library is outside the official signed
+artifact and update chain.
