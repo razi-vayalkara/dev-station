@@ -217,17 +217,16 @@ async function verifyApplication() {
     (port) => ({ ...env, DEVSTATION_WEB_PORT: port }),
     /EADDRINUSE/
   )
-  let unavailable
   let upstream
   let frontend
   let projectId
   let service
   try {
-    unavailable = startRuntime(daemonArgs, {
-      ...env,
-      DEVSTATION_SQLITE_FILE: join(file, "unreachable.sqlite"),
-    })
-    assert.equal((await once(unavailable, "exit", { signal: AbortSignal.timeout(8_000) }))[0], 1)
+    await rejectStartup(
+      daemonArgs,
+      { ...env, DEVSTATION_SQLITE_FILE: join(file, "unreachable.sqlite") },
+      /DevStation daemon failed to start/
+    )
     upstream = startRuntime(daemonArgs, env)
     frontend = startRuntime(webArgs, env)
     await eventually(
@@ -387,7 +386,6 @@ async function verifyApplication() {
     try {
       if (service) await api(`${service}/stop`, "POST").catch(() => undefined)
       await Promise.all([
-        stop(unavailable, true),
         stop(upstream, true),
         stop(frontend, true),
       ])
