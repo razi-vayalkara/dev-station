@@ -39,6 +39,6 @@ Primary checks are `npm.cmd run typecheck`, `npm.cmd run daemon:typecheck`, `npm
 
 See [the architecture](docs/ARCHITECTURE.md), [daemon operations](docs/DAEMON.md), [database operations](docs/DATABASE.md), [development workflow](docs/DEVELOPMENT_WORKFLOW.md), and [PR-10 release-readiness record](docs/prs/PR-10-runtime-hardening.md) for security boundaries, resource limits, recovery behavior, and current residual risks.
 
-## Contributing and license status
+## Contributing and license
 
-See [contribution guidelines](CONTRIBUTING.md), the [security policy](SECURITY.md), and the [code of conduct](CODE_OF_CONDUCT.md). The [redistribution audit](docs/WINDOWS_REDISTRIBUTION_AUDIT.md) records first-party license status, third-party terms and remaining preview checks.
+See [contribution guidelines](CONTRIBUTING.md), the [security policy](SECURITY.md), and the [code of conduct](CODE_OF_CONDUCT.md). DevStation's first-party code and artwork are available under the [MIT License](LICENSE). Third-party components retain their own licenses and notices. See the [redistribution audit](docs/WINDOWS_REDISTRIBUTION_AUDIT.md) for remaining Windows preview checks.
