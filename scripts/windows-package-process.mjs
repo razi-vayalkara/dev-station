@@ -1,4 +1,3 @@
-import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { dirname, join, resolve } from "node:path"
 import { powershell } from "../daemon/src/terminals/powershell.ts"
@@ -26,23 +25,6 @@ export function controlledEnvironment(temp) {
     PRISMA_HIDE_UPDATE_MESSAGE: "1",
     CHECKPOINT_DISABLE: "1",
   }
-}
-
-export function disposableDatabaseUrl(value, database) {
-  const url = URL.parse(value ?? "")
-  assert(
-    url &&
-      ["postgresql:", "postgres:"].includes(url.protocol) &&
-      url.hostname === "127.0.0.1" &&
-      url.pathname === `/${database}` &&
-      url.port &&
-      url.username &&
-      url.password &&
-      !url.hash &&
-      (!url.search || url.search === "?schema=public"),
-    `Supply a disposable loopback ${database} URL with explicit credentials and the public schema`
-  )
-  return url.href
 }
 
 export function run(

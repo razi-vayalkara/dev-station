@@ -6,7 +6,7 @@ import { lstat, readFile, realpath, rm, stat } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
-import { powershell, run } from "./windows-package-process.mjs"
+import { controlledEnvironment, powershell, run } from "./windows-package-process.mjs"
 
 const provision = fileURLToPath(
   new URL("./provision-windows-launcher-test.ps1", import.meta.url)
@@ -32,11 +32,37 @@ export async function provisionFixture(
   webPort,
   daemonPort,
   database,
-  environment = process.env
+  environment = process.env,
+  packaged = false
 ) {
   const id = randomUUID().replaceAll("-", "")
   const path = join(local, "DevStation.Test." + id)
   paths.push(path)
+  if (packaged) {
+    const helper = spawn(join(runtime, "installer", "DevStation.Setup.exe"), ["--test-launcher-config", id], {
+      cwd: runtime,
+      windowsHide: true,
+      env: {
+        ...controlledEnvironment(process.env.TEMP),
+        LOCALAPPDATA: local,
+        USERPROFILE: process.env.USERPROFILE,
+        APPDATA: process.env.APPDATA,
+      },
+      stdio: ["pipe", "pipe", "ignore"],
+    })
+    const closed = once(helper, "close")
+    let output = ""
+    helper.stdout.setEncoding("utf8").on("data", (data) => { output += data })
+    helper.stdin.end(JSON.stringify({ runtimeRoot: runtime, webPort, daemonPort }) + "\n")
+    const timeout = setTimeout(() => helper.kill(), 90_000)
+    try {
+      const [code] = await closed
+      assert.equal(code, 0, "Disposable launcher provisioning failed: " + output)
+      assert.equal(JSON.parse(output).ok, true)
+      assert.equal(await realpath(path), path)
+    } finally { clearTimeout(timeout) }
+    return { id, path, webPort, daemonPort, origin: "http://127.0.0.1:" + webPort }
+  }
   const actual = await run(
     powershell,
     [

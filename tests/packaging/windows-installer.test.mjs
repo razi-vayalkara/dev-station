@@ -18,36 +18,9 @@ import {
   verifyProductionInstallerManifest,
 } from "../../scripts/package-windows-installer.mjs"
 import { withSmokeCleanup } from "../../scripts/windows-launcher-fixtures.mjs"
-import { migrationInventory } from "../../scripts/windows-installer-migrations.mjs"
-import { installerOpenSsl } from "../../scripts/windows-installer-fixtures.mjs"
 import { powershell, run } from "../../scripts/windows-package-process.mjs"
 import { readJson, sha256 } from "../../scripts/windows-package-runtime.mjs"
 import { fileURLToPath } from "node:url"
-
-test("OpenSSL discovery fails closed for a malformed candidate or an absent explicit override", async (t) => {
-  const directory = await mkdtemp(
-    join(tmpdir(), "devstation-openssl-discovery-")
-  )
-  t.after(() => rm(directory, { recursive: true, force: true }))
-  const original = process.env.ProgramFiles
-  t.after(() => {
-    if (original === undefined) delete process.env.ProgramFiles
-    else process.env.ProgramFiles = original
-  })
-  process.env.ProgramFiles = directory
-  const installed = join(directory, "OpenSSL", "bin")
-  const git = join(directory, "Git", "mingw64", "bin")
-  await mkdir(installed, { recursive: true })
-  await mkdir(git, { recursive: true })
-  await writeFile(join(installed, "openssl.exe"), Buffer.alloc(64))
-  await writeFile(join(git, "openssl.exe"), Buffer.alloc(1))
-  await assert.rejects(installerOpenSsl(), /Missing DOS header/)
-  await assert.rejects(installerOpenSsl(join(directory, "missing.exe")), {
-    code: "ENOENT",
-  })
-  await rm(join(installed, "openssl.exe"))
-  await assert.rejects(installerOpenSsl(), /Incomplete DOS header/)
-})
 
 test(
   "restricted token default DACL preserves same-account child access and existing ACEs",
@@ -151,15 +124,11 @@ test("installer rejects an unpinned or redirected runtime before compilation", a
 test("production installer rejects fixture versions and synthetic or modified migrations", async () => {
   const root = new URL("../../", import.meta.url)
   const { version } = await readJson(new URL("package.json", root))
-  const migrations = (await migrationInventory()).map(
-    ({ name }) => `prisma/migrations/${name}/migration.sql`
-  )
+  const migrations = ["prisma/sqlite/migrations/20261211120000_foundation/migration.sql"]
   const files = await Promise.all(
     [
       ...migrations,
-      "prisma/migrations/migration_lock.toml",
-      "prisma/schema.prisma",
-      "scripts/windows-installer-schema.json",
+      "prisma/sqlite/migrations/migration_lock.toml",
     ].map(async (path) => ({ path, sha256: await sha256(new URL(path, root)) }))
   )
   const manifest = { build: { version, migrations }, files }
@@ -176,7 +145,7 @@ test("production installer rejects fixture versions and synthetic or modified mi
       ...manifest,
       build: {
         ...manifest.build,
-        migrations: [...migrations, "prisma/migrations/fixture/migration.sql"],
+        migrations: [...migrations, "prisma/sqlite/migrations/fixture/migration.sql"],
       },
     }),
     /migration inventory differs/

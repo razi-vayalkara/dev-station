@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { win32 } from "node:path"
 
-import type { Service } from "../../../generated/prisma/client.ts"
+import type { Service } from "../../../lib/persistence/services.ts"
 import type {
   ProjectRuntimeSummary,
   ServiceOperationItem,

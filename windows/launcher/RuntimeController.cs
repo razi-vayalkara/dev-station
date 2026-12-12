@@ -57,7 +57,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         record = new InstanceRecord(install.Id, generation, "starting", package.Build.GetProperty("sourceCommit").GetString()!,
             identity.Session, install.WebPort, install.DaemonPort, "DevStation.activate." + generation, ProcessStamp.From(owner));
         using var listener = WindowsPipe.Listen(record.ActivationPipe, identity);
-        using var maintenance = !probe && install.Database is not null
+        using var maintenance = !probe && install.Generation != Guid.Empty
             ? WindowsPipe.Listen(MaintenanceChannel.PipeName(generation), identity) : null;
         store.Write(record);
         startupClock.Start();

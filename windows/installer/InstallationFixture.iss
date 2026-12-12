@@ -43,13 +43,6 @@ begin
     Values.Text := Input;
     if (Values.Count <> 9) and ((Values.Count <> 13) or (Values[12] <> 'end')) then
       RaiseException('Invalid disposable setup fields.');
-    DatabasePage.Values[0] := Values[0];
-    DatabasePage.Values[1] := Values[1];
-    DatabasePage.Values[2] := Values[2];
-    DatabasePage.Values[3] := Values[3];
-    DatabasePage.Values[4] := Values[4];
-    TlsPage.Values[0] := Values[5];
-    KeyPage.Values[0] := Values[6];
     FixtureReject := Values[7] = 'reject';
     FixtureCancel := Values[7] = 'cancel';
     FixtureRollback := Values[7] = 'rollback';
@@ -57,9 +50,6 @@ begin
     if (Values.Count = 13) and (Values[9] <> '') then begin
       UpgradeDatabasePage.Values[0] := Values[2];
       UpgradeDatabasePage.Values[1] := Values[3];
-      UpgradeDatabasePage.Values[2] := Values[9];
-      UpgradeDatabasePage.Values[3] := Values[10];
-      UpgradeDatabasePage.Values[4] := Values[11];
     end;
   finally
     Values.Clear;
@@ -97,9 +87,9 @@ end;
 procedure CurPageChanged(PageID: Integer);
 begin
   if not FixtureAuto or (PageID = FixtureLastPage) then Exit;
-  if (PageID = wpWelcome) or (PageID = wpInfoBefore) or (PageID = MaintenancePage.ID) or (PageID = wpSelectDir) or (PageID = DatabasePage.ID) or
-    (PageID = UpgradeDatabasePage.ID) or (PageID = TlsPage.ID) or (PageID = AccountRecoveryPage.ID) or
-    (PageID = KeyPage.ID) or (PageID = ReviewPage.ID) or
+  if (PageID = wpWelcome) or (PageID = wpInfoBefore) or (PageID = MaintenancePage.ID) or (PageID = wpSelectDir) or
+    (PageID = UpgradeDatabasePage.ID) or
+    (PageID = ReviewPage.ID) or
     (PageID = wpSelectTasks) or (PageID = wpReady) then begin
     FixtureLastPage := PageID;
     if not FixturePost(WizardForm.NextButton.Handle, $00F5, 0, 0) then

@@ -11,7 +11,7 @@ internal sealed class LauncherException(string code, string message, Exception? 
 }
 
 internal sealed record Installation(Guid Id, string Root, int WebPort, int DaemonPort, DatabaseBinding? Database = null,
-    Guid Generation = default);
+    Guid Generation = default, bool NativeSqlite = false);
 internal sealed record Secrets(string DatabaseUrl, string DaemonToken, string EnvironmentKey);
 
 internal sealed class LauncherConfiguration
@@ -65,7 +65,7 @@ internal sealed class LauncherConfiguration
                     directory = prefix + installFixture.ToString("N");
             }
             string root = SafePaths.Canonical(Path.Combine(localAppData, directory));
-            if (!legacyFixture)
+            if (!legacyFixture || PrivateFiles.Exists(Path.Combine(root, "Config", "current.json")))
             {
                 var installed = new ConfigurationStore(root, new SecurityIdentifier(userSid)).Read();
                 var registration = installed.Registration;
@@ -73,8 +73,8 @@ internal sealed class LauncherConfiguration
                     throw new InvalidDataException();
                 return new LauncherConfiguration(root,
                     new(registration.InstallationId, registration.RuntimeRoot, registration.WebPort, registration.DaemonPort,
-                        registration.Database, registration.Generation),
-                    new(registration.Database.Url(installed.Secrets.RuntimePassword), installed.Secrets.DaemonAuthToken,
+                        registration.LegacyDatabase, registration.Generation, registration.NativeSqlite),
+                    new("", installed.Secrets.DaemonAuthToken,
                         installed.Secrets.EnvironmentEncryptionKey), installed.CaFile);
             }
             return LoadLegacy(runtimeRoot, root, userSid);
@@ -196,13 +196,13 @@ internal sealed class LauncherConfiguration
 
     internal void LoadSqlite(LogonIdentity identity)
     {
-        if (Installation.Database is not { } database) return;
-        var state = new SqliteInstallationState(MaintenanceChannel.Store(this, identity));
+        if (Installation.Generation == Guid.Empty && Installation.Database is null) return;
+        var state = new SqliteInstallationState(MaintenanceChannel.Store(this, identity), Installation.NativeSqlite);
         try
         {
-            sqlite = state.Read(Installation.Id);
-            sqlite?.Binding.CheckSource(Installation.Id, database);
-            sqliteRoot = sqlite is null ? null : state.DirectoryFor(sqlite.Slot);
+            sqlite = state.Read(Installation.Id) ?? throw new InvalidDataException();
+            if (Installation.Database is { } database) sqlite.Binding.CheckSource(Installation.Id, database);
+            sqliteRoot = state.DirectoryFor(sqlite.Slot);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or
             UnauthorizedAccessException or System.ComponentModel.Win32Exception or KeyNotFoundException or FormatException)
@@ -237,8 +237,14 @@ internal sealed class LauncherConfiguration
             }
             return env;
         }
+        return env;
+    }
+
+    internal Dictionary<string, string> LegacyMigrationEnvironment()
+    {
+        var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var install = Installation;
         env["DATABASE_URL"] = Secrets.DatabaseUrl;
-        if (role == "daemon") env["DEVSTATION_ENV_ENCRYPTION_KEY"] = Secrets.EnvironmentKey;
         if (install.Database is DatabaseBinding binding)
         {
             env["DEVSTATION_DATABASE_MODE"] = "installed";

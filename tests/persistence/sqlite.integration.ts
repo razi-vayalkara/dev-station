@@ -1,17 +1,11 @@
-import "dotenv/config"
-
 import assert from "node:assert/strict"
-import { spawnSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { after, before, test } from "node:test"
+import { after, test } from "node:test"
 
-import type { Prisma, Project } from "@/generated/prisma/client"
-import { PortStrategy, ServiceCategory } from "@/generated/prisma/enums"
-import {
-  createDatabaseClient,
-  getDatabaseClient,
-} from "@/lib/persistence/client"
-import { validateDatabaseUrl } from "@/lib/persistence/environment"
+import type { Prisma, Project } from "@/generated/sqlite/client"
+import { PortStrategy, ServiceCategory } from "@/generated/sqlite/enums"
+import { getApplicationDatabase } from "@/lib/persistence/application-database"
+import { openSqliteFixture } from "./sqlite-fixture.ts"
 import {
   createProject,
   findProjectByPath,
@@ -36,21 +30,7 @@ import {
   setServiceEnvironmentLock,
 } from "@/lib/persistence/service-environments"
 
-const testDatabaseName = "devstation_test"
-const database = createDatabaseClient(
-  validateDatabaseUrl(process.env.TEST_DATABASE_URL, testDatabaseName)
-)
-
-before(async () => {
-  const [target] = await database.$queryRaw<{ name: string }[]>`
-    SELECT current_database() AS name
-  `
-  assert.equal(target?.name, testDatabaseName)
-})
-
-after(async () => {
-  await database.$disconnect()
-})
+const database = await openSqliteFixture({ after })
 
 function projectInput() {
   return {
@@ -317,7 +297,7 @@ test("rejects duplicate normalized paths and invalid or blank project fields", a
     ]) {
       await assert.rejects(
         database.project.update({ where: { id: project.id }, data }),
-        /Project_(name|root_paths)_not_blank/
+        /constraint/i
       )
     }
   })
@@ -485,13 +465,13 @@ test("rejects out-of-range ports, inconsistent settings, and blank service field
     for (const configuredPort of [-1, 0, 65536]) {
       await assert.rejects(
         database.service.update({ where: { id }, data: { configuredPort } }),
-        /Service_configured_port_range/
+        /constraint/i
       )
     }
     for (const data of invalidConfigurations) {
       await assert.rejects(
         database.service.update({ where: { id }, data }),
-        /Service_port_configuration/
+        /constraint/i
       )
     }
     for (const data of [
@@ -504,7 +484,7 @@ test("rejects out-of-range ports, inconsistent settings, and blank service field
     ]) {
       await assert.rejects(
         database.service.update({ where: { id }, data }),
-        /Service_required_text_not_blank/
+        /constraint/i
       )
     }
   })
@@ -558,20 +538,8 @@ test("cascades project deletion to its services", async () => {
   })
 })
 
-test("reuses the process-scoped Prisma client", async () => {
-  const originalUrl = process.env.DATABASE_URL
-  process.env.DATABASE_URL = "postgresql://127.0.0.1:1/devstation"
-  try {
-    const client = getDatabaseClient()
-    try {
-      assert.strictEqual(getDatabaseClient(), client)
-    } finally {
-      await client.$disconnect()
-    }
-  } finally {
-    if (originalUrl === undefined) delete process.env.DATABASE_URL
-    else process.env.DATABASE_URL = originalUrl
-  }
+test("reuses the process-scoped Prisma client", () => {
+  assert.equal(getApplicationDatabase(), database)
 })
 
 test("manages project-scoped services through application persistence", async () => {
@@ -777,24 +745,4 @@ test("persists ordered pre-commands atomically with stable service-scoped identi
       0
     )
   })
-})
-
-test("standalone verification exits promptly on a failed connection without printing credentials", () => {
-  const password = randomUUID()
-  const result = spawnSync(
-    process.execPath,
-    ["--import", "tsx", "scripts/verify-database.ts"],
-    {
-      env: {
-        ...process.env,
-        DATABASE_URL: `postgresql://verification:${password}@127.0.0.1:1/devstation`,
-      },
-      encoding: "utf8",
-      timeout: 10000,
-    }
-  )
-  assert.ifError(result.error)
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /Database verification failed/)
-  assert.equal((result.stdout + result.stderr).includes(password), false)
 })

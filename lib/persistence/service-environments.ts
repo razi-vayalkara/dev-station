@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import type {
   PrismaClient,
   ServiceEnvironment,
-} from "../../generated/prisma/client.ts"
+} from "../../generated/sqlite/client.ts"
 import { environmentProfileSaveSchema } from "../contracts/service-environments.ts"
 import { getApplicationDatabase } from "./application-database.ts"
 import {

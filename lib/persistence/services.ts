@@ -1,14 +1,15 @@
 import type {
   Prisma,
   PrismaClient,
-  Service,
-} from "../../generated/prisma/client.ts"
-import { getApplicationDatabase, isSqliteApplicationDatabase } from "./application-database.ts"
+  Service as StoredService,
+} from "../../generated/sqlite/client.ts"
+import { getApplicationDatabase } from "./application-database.ts"
 import { parseServiceConfiguration } from "../services/configuration.ts"
 import {
   newPreCommandsSchema,
   preCommandsUpdateSchema,
   type PreCommandInput,
+  type ServiceConfiguration,
 } from "../contracts/services.ts"
 
 export class ServicePersistenceError extends Error {
@@ -43,6 +44,26 @@ async function requireProject(projectId: string, database: PrismaClient) {
   if (!project)
     throw new ServicePersistenceError("PROJECT_NOT_FOUND", "Project not found.")
   return project
+}
+
+export type Service = Omit<StoredService, "arguments" | "portArguments"> & {
+  arguments: string[]
+  portArguments: string[]
+}
+
+function argumentList(value: Prisma.JsonValue): string[] {
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string"))
+    throw new Error("Stored command arguments are invalid.")
+  return value
+}
+
+function decodeService(row: Prisma.ServiceGetPayload<{ include: typeof include }>) {
+  return {
+    ...row,
+    arguments: argumentList(row.arguments),
+    portArguments: argumentList(row.portArguments),
+    preCommands: row.preCommands.map((command) => ({ ...command, arguments: argumentList(command.arguments) })),
+  }
 }
 
 function configuration(
@@ -91,11 +112,12 @@ export async function listServices(
   database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
-  return database.service.findMany({
+  const rows = await database.service.findMany({
     where: { projectId },
     orderBy: [{ name: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     include,
   })
+  return rows.map(decodeService)
 }
 
 export async function getService(
@@ -110,18 +132,11 @@ export async function getService(
   })
   if (!service)
     throw new ServicePersistenceError("SERVICE_NOT_FOUND", "Service not found.")
-  return service
+  return decodeService(service)
 }
 
-type CreateInput = Omit<
-  Prisma.ServiceUncheckedCreateInput,
-  "projectId" | "preCommands"
-> & {
-  preCommands?: Omit<PreCommandInput, "id">[]
-}
-type UpdateInput = Omit<Prisma.ServiceUncheckedUpdateInput, "preCommands"> & {
-  preCommands?: PreCommandInput[]
-}
+type CreateInput = ServiceConfiguration & { id?: string; preCommands?: Omit<PreCommandInput, "id">[] }
+type UpdateInput = Partial<ServiceConfiguration> & { preCommands?: PreCommandInput[] }
 
 function invalidPreCommands() {
   return new ServicePersistenceError(
@@ -136,11 +151,11 @@ export async function createService(
   database: PrismaClient = getApplicationDatabase()
 ) {
   await requireProject(projectId, database)
-  configuration(input as Parameters<typeof configuration>[0])
+  configuration(input)
   const commands = newPreCommandsSchema.safeParse(preCommands)
   if (!commands.success) throw invalidPreCommands()
   try {
-    return await database.service.create({
+    return decodeService(await database.service.create({
       data: {
         ...input,
         projectId,
@@ -152,7 +167,7 @@ export async function createService(
         },
       },
       include,
-    })
+    }))
   } catch (error) {
     if (isPrismaCode(error, "P2002"))
       throw new ServicePersistenceError(
@@ -179,13 +194,7 @@ export async function updateService(
   if (!commands.success) throw invalidPreCommands()
   try {
     return await database.$transaction(async (transaction) => {
-      const locked = isSqliteApplicationDatabase(database)
-        ? await transaction.$executeRaw`UPDATE "Service" SET id = id WHERE id = ${serviceId} AND "projectId" = ${projectId}`
-        : (await transaction.$queryRaw<Array<{ id: string }>>`
-            SELECT "id" FROM "Service"
-            WHERE "id" = ${serviceId}::uuid AND "projectId" = ${projectId}::uuid
-            FOR UPDATE
-          `).length
+      const locked = await transaction.$executeRaw`UPDATE "Service" SET id = id WHERE id = ${serviceId} AND "projectId" = ${projectId}`
       if (!locked)
         throw new ServicePersistenceError(
           "SERVICE_NOT_FOUND",
@@ -195,9 +204,7 @@ export async function updateService(
         where: { id: serviceId },
         include,
       })
-      configuration({ ...existing, ...input } as Parameters<
-        typeof configuration
-      >[0])
+      configuration({ ...decodeService(existing), ...input })
       if (commands.data !== undefined) {
         const ownedIds = new Set(existing.preCommands.map(({ id }) => id))
         if (commands.data.some(({ id }) => id && !ownedIds.has(id)))
@@ -211,11 +218,11 @@ export async function updateService(
           })),
         })
       }
-      return transaction.service.update({
+      return decodeService(await transaction.service.update({
         where: { id: serviceId },
         data: { ...input, updatedAt: new Date() },
         include,
-      })
+      }))
     })
   } catch (error) {
     if (isPrismaCode(error, "P2002"))

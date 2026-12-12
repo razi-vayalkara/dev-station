@@ -14,10 +14,14 @@ internal static partial class SetupHost
     private const string JournalName = "installation-transaction.json";
 
     private sealed record InstallJournal(Guid Id, string Destination, string Manifest, string Phase,
-        bool Desktop, bool StartMenu);
-    private sealed record ProvisioningInput(string operation, string packageRoot, string manifestSha256,
-        Guid installationId, string runtimeRoot, JsonElement endpoint, string username, string password, string? caSource);
+        bool Desktop, bool StartMenu, bool LegacyRecovery = false);
     private sealed record SafeResult(bool ok, string state);
+
+    private static InstallJournal ReadInstallJournal(JsonElement frame) =>
+        frame.TryGetProperty("legacyRecovery", out _)
+            ? StrictJson.Read<InstallJournal>(frame, "id", "destination", "manifest", "phase", "desktop", "startMenu", "legacyRecovery")
+            : StrictJson.Read<InstallJournal>(frame, "id", "destination", "manifest", "phase", "desktop", "startMenu");
+
 
     private static async Task<object> InstallAsync(string operation, JsonElement request, ConfigurationStore store,
         string sid, CancellationToken stop)
@@ -42,18 +46,17 @@ internal static partial class SetupHost
         }
 
         bool publish = operation == "install-publish";
-        bool configure = operation == "install-configure";
+        bool recover = operation is "install-legacy-preview" or "install-legacy-configure";
+        bool configure = operation is "install-configure" or "install-legacy-configure";
         bool abandon = operation == "install-abandon";
-        if (!publish && !configure && !abandon && operation != "install-preview") throw new SetupFailure("INVALID_OPERATION");
+        if (!publish && !configure && !abandon && operation != "install-preview" && !recover) throw new SetupFailure("INVALID_OPERATION");
         string[] common = ["operation", "destination", "manifestSha256"];
-        string[] preview = ["archive", "archiveSha256", "endpoint", "username", "password", "caSource"];
-        bool accountRecovery = !publish && !abandon && request.TryGetProperty("accountRecovery", out var recoveryInput) && recoveryInput.ValueKind == JsonValueKind.Object;
-        if (accountRecovery) preview = [..preview, "accountRecovery"];
+        string[] preview = recover ? ["archive", "archiveSha256", "legacyRecovery"] : ["archive", "archiveSha256"];
         bool testPause = fixture && request.TryGetProperty("testPause", out _);
         StrictJson.Fields(request, publish ? (testPause ? [..common, "uninstaller", "version", "testPause"] :
             [..common, "uninstaller", "version"]) :
             abandon ? [..common, "archive", "archiveSha256"] :
-            configure ? [..common, ..preview, "confirmation", "keyImport", "desktop", "startMenu"] : [..common, ..preview]);
+            configure ? [..common, ..preview, "desktop", "startMenu"] : [..common, ..preview]);
 
         string destination = Canonical(request, "destination");
         string root = destination;
@@ -74,27 +77,19 @@ internal static partial class SetupHost
         if (!publish && !abandon) _ = ChromeLauncher.Find(Path.Combine(store.Root, "Browser"), 7700);
 
         store.EnsureLayout();
-        using var lease = store.Files.Lock(Path.Combine(store.JournalRoot, "installation.lock"));
-        JsonElement? recovery = accountRecovery ? request.GetProperty("accountRecovery") : null;
-        Guid? recoveredInstallation = recovery is { } recoveryDetails ? RecoveryInstallationId(recoveryDetails) : null;
-        string recoveryIntent = Path.Combine(store.JournalRoot, "account-recovery.json");
-        if (PrivateFiles.Exists(recoveryIntent))
-        {
-            using var saved = JsonDocument.Parse(store.Files.Read(recoveryIntent, 4096));
-            StrictJson.Fields(saved.RootElement, "id");
-            if (!abandon && !store.HasCurrent && recoveredInstallation != saved.RootElement.GetProperty("id").GetGuid())
-                throw new SetupFailure("BACKUP_BINDING_MISMATCH");
-        }
+        using var lease = new MaintenanceChannel.Lease(store);
+        var recovery = recover ? request.GetProperty("legacyRecovery") : default;
+        Guid? recoveredId = recover ? LegacyRecoveryId(recovery) : null;
         bool journalExists = PrivateFiles.Exists(journalPath);
         InstallJournal journal;
         if (journalExists)
         {
             using var frame = JsonDocument.Parse(store.Files.Read(journalPath, 8192));
-            journal = StrictJson.Read<InstallJournal>(frame.RootElement, "id", "destination", "manifest", "phase", "desktop", "startMenu");
+            journal = ReadInstallJournal(frame.RootElement);
             if (journal.Id == Guid.Empty || journal.Manifest != digest || journal.Phase is not
                 ("staging" or "staged" or "configuring" or "placing" or "ready" or "publishing"))
                 throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
-            if (recoveredInstallation is Guid expectedId && journal.Id != expectedId)
+            if (!publish && (journal.LegacyRecovery != recover || recover && recoveredId != journal.Id))
                 throw new SetupFailure("BACKUP_BINDING_MISMATCH");
             bool sameLocation = journal.Destination.Equals(destination, StringComparison.OrdinalIgnoreCase);
             if (abandon || !sameLocation)
@@ -115,11 +110,6 @@ internal static partial class SetupHost
                 Save(journal);
                 if (abandon)
                 {
-                    if (PrivateFiles.Exists(recoveryIntent))
-                    {
-                        File.Delete(journalPath);
-                        File.Delete(recoveryIntent);
-                    }
                     return new SafeResult(true, "cancelled");
                 }
             }
@@ -129,9 +119,7 @@ internal static partial class SetupHost
             if (publish || configure || abandon || store.HasCurrent || Directory.Exists(destination) &&
                 Directory.EnumerateFileSystemEntries(destination).Any())
                 throw new SetupFailure("EXISTING_INSTALLATION");
-            if (recoveredInstallation is Guid recoveryId && !PrivateFiles.Exists(recoveryIntent))
-                store.Files.Publish(recoveryIntent, StrictJson.Write(new { id = recoveryId }), replace: false);
-            journal = new(recoveredInstallation ?? Guid.NewGuid(), destination, digest, "staging", false, false);
+            journal = new(recoveredId ?? Guid.NewGuid(), destination, digest, "staging", false, false, recover);
             Save(journal);
         }
         var executable = Path.Combine(root, "DevStation.exe");
@@ -150,7 +138,6 @@ internal static partial class SetupHost
         {
             if (journal.Phase is not ("ready" or "publishing")) throw new SetupFailure("INSTALLATION_NOT_READY");
             VerifyInventory(root, digest, installed: true);
-            _ = await Run(Verification(root, digest), store, sid, stop);
             var registration = RequireRegistration();
             string candidatePath = Path.Combine(store.JournalRoot, "candidate.json");
             var binding = InstallationActivation.For(registration, digest);
@@ -174,7 +161,6 @@ internal static partial class SetupHost
             if (journal.StartMenu) PublishLink(store, journal.Id, Environment.SpecialFolder.Programs, executable, displayName);
             SaveInstalledManifest(store, root, digest);
             store.Files.Publish(Path.Combine(store.JournalRoot, "activation.json"), StrictJson.Write(binding), replace: false);
-            if (PrivateFiles.Exists(recoveryIntent)) File.Delete(recoveryIntent);
             return new SafeResult(true, "installed");
         }
 
@@ -203,34 +189,40 @@ internal static partial class SetupHost
 
         if (!store.HasCurrent && PrivateFiles.Exists(Path.Combine(store.Root, "State", "instance.json")))
             throw new SetupFailure("OWNERSHIP_UNCERTAIN");
-        ProvisioningInput Input(string op) => new(op, package, digest, journal.Id, root,
-            request.GetProperty("endpoint"), StrictJson.Text(request, "username", 63),
-            SecretText(request, "password", 4096), request.GetProperty("caSource").GetString());
-        if (!configure)
-        {
-            if (store.HasCurrent)
-            {
-                _ = RequireRegistration();
-                return new { ok = true, state = "resume", canProvision = true };
-            }
-            return recovery is { } recover ? await RecoverAccountAsync(Input("preview"), recover, store, commit: false, stop) :
-                await Run(JsonSerializer.SerializeToElement(Input("preview"), StrictJson.Options), store, sid, stop);
-        }
+        if (!configure) return new SafeResult(true, store.HasCurrent ? "resume" : "verified");
 
-        if (!store.HasCurrent)
+        if (journal.Phase is "staged" or "configuring")
         {
             if (request.GetProperty("desktop").GetBoolean()) RequireVacantLink(Environment.SpecialFolder.DesktopDirectory, displayName);
             if (request.GetProperty("startMenu").GetBoolean()) RequireVacantLink(Environment.SpecialFolder.Programs, displayName);
-            string confirmation = Digest(request, "confirmation");
-            var properties = JsonSerializer.SerializeToElement(Input("configure"), StrictJson.Options)
-                .EnumerateObject().ToDictionary(item => item.Name, item => item.Value);
-            properties.Add("confirmation", JsonSerializer.SerializeToElement(confirmation));
-            properties.Add("keyImport", request.GetProperty("keyImport"));
             journal = journal with { Phase = "configuring" };
             Save(journal);
-            if (recovery is { } recover)
-                _ = await RecoverAccountAsync(Input("configure"), recover, store, commit: true, stop, confirmation);
-            else _ = await Run(JsonSerializer.SerializeToElement(properties), store, sid, stop);
+            if (!store.HasCurrent)
+            {
+                using var web = Listen(7700);
+                using var daemon = Listen(7701);
+                var registration = new Registration(3, journal.Id, root,
+                    ((System.Net.IPEndPoint)web.LocalEndpoint).Port, ((System.Net.IPEndPoint)daemon.LocalEndpoint).Port, Guid.NewGuid());
+                using var configurationLease = store.Lock();
+                if (recover)
+                    await CommitLegacyRecoveryAsync(recovery, store, journal.Id, root, package, digest, registration.WebPort, registration.DaemonPort, stop);
+                else store.Commit(registration, null, Token(), Key());
+            }
+
+            var current = store.Read();
+            var registrationForSetup = RequireRegistration();
+            var identity = LogonIdentity.Current();
+            var config = new LauncherConfiguration(store.Root,
+                new(registrationForSetup.InstallationId, root, registrationForSetup.WebPort, registrationForSetup.DaemonPort,
+                    registrationForSetup.LegacyDatabase, registrationForSetup.Generation, registrationForSetup.NativeSqlite),
+                new(registrationForSetup.LegacyDatabase?.Url(current.Secrets.RuntimePassword!) ?? "",
+                    current.Secrets.DaemonAuthToken, current.Secrets.EnvironmentEncryptionKey), current.CaFile);
+            using var fence = await MaintenanceWriterFence.AcquireAsync(store, config, identity, lease, stop);
+            if (recover)
+                await MigrateLegacySqliteAsync(store, current, config, fence, package, digest,
+                    StrictJson.Text(recovery, "username", 63), SecretText(recovery, "password", 4096), stop);
+            else
+                await InitializeNativeSqliteAsync(store, current, fence, package, digest, stop);
         }
         var prepared = RequireRegistration();
         if (journal.Phase != "publishing")
@@ -254,7 +246,6 @@ internal static partial class SetupHost
         }
         store.Files.RequireDirectory(root);
         VerifyInventory(root, digest, installed: true);
-        _ = await Run(Verification(root, digest), store, sid, stop);
         var candidate = InstallationActivation.For(prepared, digest);
         store.Files.Publish(Path.Combine(store.JournalRoot, "candidate.json"), StrictJson.Write(candidate), replace: true);
         long ready = await ProbeAsync(store, executable, stop);
@@ -264,7 +255,7 @@ internal static partial class SetupHost
         Registration RequireRegistration()
         {
             var registration = store.Read().Registration;
-            if (registration.InstallationId != journal.Id ||
+            if ((!registration.NativeSqlite && !recover && !publish) || registration.InstallationId != journal.Id ||
                 !registration.RuntimeRoot.Equals(root, StringComparison.OrdinalIgnoreCase))
                 throw new SetupFailure("CONFIGURATION_CONFLICT");
             return registration;
@@ -276,6 +267,55 @@ internal static partial class SetupHost
             await Task.Delay(TimeSpan.FromSeconds(90), stop);
             throw new SetupFailure("FIXTURE_INTERRUPTION_EXPIRED");
         }
+    }
+
+    private static async Task InitializeNativeSqliteAsync(ConfigurationStore store, ConfigurationGeneration current,
+        MaintenanceWriterFence fence, string package, string digest, CancellationToken stop)
+    {
+        Guid id = current.Registration.InstallationId;
+            var sqlite = new SqliteInstallationState(store, native: true);
+            var generation = Guid.NewGuid();
+            var selected = sqlite.Begin(fence, new(new(id, generation, SqliteInstallationState.NativeFingerprint(id)), generation));
+            if (sqlite.HasSealedSelection)
+                _ = sqlite.Read(id);
+            else
+            {
+                string dbRoot = sqlite.PrepareDirectory(fence, selected.Slot);
+                using var pins = new DirectoryPins(dbRoot);
+                var result = await new ProvisioningClient(package, digest).CallAsync("sqlite-init",
+                    new { root = dbRoot, identity = selected.Binding, key = current.Secrets.EnvironmentEncryptionKey },
+                    checkpoint =>
+                    {
+                        fence.RequireHeld(store);
+                        StrictJson.Fields(checkpoint, "action");
+                        if (StrictJson.Text(checkpoint, "action", 24) != "fence") throw new SetupFailure("PROVISIONER_PROTOCOL");
+                    }, stop);
+                if (!result.GetProperty("ok").GetBoolean()) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+                sqlite.Publish(fence, selected);
+            }
+    }
+
+    private static async Task<object> ProvisionLauncherFixtureAsync(JsonElement request, ConfigurationStore store, Guid id, CancellationToken stop)
+    {
+        StrictJson.Fields(request, "runtimeRoot", "webPort", "daemonPort");
+        if (id == Guid.Empty || PrivateFiles.Exists(store.Root)) throw new InvalidDataException();
+        string package = Canonical(request, "runtimeRoot");
+        string digest = InstallationActivation.ManifestDigest(package);
+        VerifyInventory(package, digest);
+        var registration = new Registration(3, id, package, request.GetProperty("webPort").GetInt32(),
+            request.GetProperty("daemonPort").GetInt32(), Guid.NewGuid());
+        store.EnsureLayout();
+        using var setup = new MaintenanceChannel.Lease(store);
+        using (store.Lock()) store.Commit(registration, null, Token(), Key());
+        var current = store.Read();
+        var config = new LauncherConfiguration(store.Root,
+            new(id, package, registration.WebPort, registration.DaemonPort, null, registration.Generation, true),
+            new("", current.Secrets.DaemonAuthToken, current.Secrets.EnvironmentEncryptionKey));
+        using (var fence = await MaintenanceWriterFence.AcquireAsync(store, config, LogonIdentity.Current(), setup, stop))
+            await InitializeNativeSqliteAsync(store, current, fence, package, digest, stop);
+        store.Files.Publish(Path.Combine(store.JournalRoot, "activation.json"),
+            StrictJson.Write(InstallationActivation.For(registration, digest)), false);
+        return new SafeResult(true, "verified");
     }
 
     private static string StagePath(InstallJournal journal) =>
@@ -302,9 +342,6 @@ internal static partial class SetupHost
             directory = Path.GetDirectoryName(directory) ?? throw new IOException();
         return new DirectoryPins(directory);
     }
-
-    private static JsonElement Verification(string root, string digest) => JsonSerializer.SerializeToElement(
-        new { operation = "verify", packageRoot = root, manifestSha256 = digest });
 
     private static void VerifyInventory(string root, string digest, bool installed = false, string? stage = null)
     {

@@ -1,13 +1,12 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { copyFile, mkdir, mkdtemp, rm } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import {
   controlledEnvironment,
-  disposableDatabaseUrl,
   run,
   system32,
 } from "./windows-package-process.mjs"
@@ -72,15 +71,7 @@ console.log(
 console.table(sizes)
 
 if (!values["integrity-only"]) {
-  const prod = disposableDatabaseUrl(
-    process.env.DEVSTATION_PACKAGE_DATABASE_URL,
-    "devstation"
-  )
-  const test = disposableDatabaseUrl(
-    process.env.TEST_DATABASE_URL,
-    "devstation_test"
-  )
-  const work = await mkdtemp(join(tmpdir(), "devstation-package-"))
+  const work = await mkdtemp(join(await realpath(tmpdir()), "devstation-package-"))
   const controller = new AbortController()
   const interrupt = () =>
     controller.abort(new Error("Package verification interrupted"))
@@ -115,8 +106,7 @@ if (!values["integrity-only"]) {
     await mkdir(profile)
     const env = {
       ...controlledEnvironment(profile),
-      DATABASE_URL: prod,
-      TEST_DATABASE_URL: test,
+      DEVSTATION_SQLITE_FILE: join(profile, "application.sqlite"),
       DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
       ...(process.env.DEVSTATION_BROWSER
         ? { DEVSTATION_BROWSER: process.env.DEVSTATION_BROWSER }
@@ -179,12 +169,6 @@ if (!values["integrity-only"]) {
         fileURLToPath(new URL(`./${name}`, import.meta.url)),
         join(fixtures, name)
       )
-    }
-    await execute([join(fixtures, "verify-packaged-app.mjs"), "--preflight"])
-    const cli = runtimePath(installed, entryPoints.migrate.path)
-    const config = runtimePath(installed, entryPoints.migrate.config)
-    for (const command of ["deploy", "status"]) {
-      await execute([cli, "migrate", command, "--config", config])
     }
     await execute([join(fixtures, "verify-packaged-app.mjs")], 120_000)
     const browser = join(fixtures, "verify-logs-browser.mjs")

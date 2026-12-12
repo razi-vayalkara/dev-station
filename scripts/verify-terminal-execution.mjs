@@ -220,14 +220,13 @@ export async function verifyNativeProbeControls(
   const [
     { NativeTerminal },
     { TerminalManager },
-    { disconnectDatabaseClient },
+    { connectApplicationDatabase, disconnectApplicationDatabase },
   ] = await Promise.all([
     import("../dist/daemon/src/terminals/native.js"),
     import("../dist/daemon/src/terminals/manager.js"),
-    import("../dist/lib/persistence/client.js"),
+    import("../dist/lib/persistence/application-database.js"),
   ])
   const controlEnvironment = {
-    DATABASE_URL: process.env.TEST_DATABASE_URL,
     NODE_ENV: "test",
     USERPROFILE: shellProfile,
     APPDATA: join(shellProfile, "AppData", "Roaming"),
@@ -240,6 +239,7 @@ export async function verifyNativeProbeControls(
   const arithmetic = probes[0]
   const combined = probes.find(({ name }) => name === "combined")
   try {
+    await connectApplicationDatabase()
     for (const mode of ["helper", "manager"]) {
       for (const probe of [
         { ...arithmetic, name: "arithmetic-no-focus" },
@@ -406,7 +406,7 @@ export async function verifyNativeProbeControls(
     }
   } finally {
     try {
-      await disconnectDatabaseClient()
+      await disconnectApplicationDatabase()
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key]

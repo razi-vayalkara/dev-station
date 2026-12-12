@@ -15,14 +15,8 @@
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "typecheck": "tsc --noEmit",
-    "db:validate": "prisma validate",
-    "db:generate": "prisma generate && prisma generate --config prisma7.sqlite.config.ts",
-    "db:migrate": "prisma migrate dev",
-    "db:migrate:deploy": "prisma migrate deploy",
-    "db:migrate:status": "prisma migrate status",
-    "db:test:migrate:deploy": "prisma migrate deploy --config prisma7.test.config.ts",
-    "db:test:migrate:status": "prisma migrate status --config prisma7.test.config.ts",
-    "db:studio": "prisma studio",
+    "db:validate": "prisma validate --config prisma7.sqlite.config.ts",
+    "db:generate": "prisma generate --config prisma7.sqlite.config.ts",
     "db:verify": "tsx scripts/verify-database.ts",
     "daemon:dev": "npm run daemon:build:supervisor && tsx watch daemon/src/index.ts",
     "daemon:build": "npm run daemon:build:supervisor && npm run db:generate && tsc -p tsconfig.daemon.json",
@@ -38,12 +32,11 @@
     "logs:verify:browser:dev": "set DEVSTATION_NEXT_MODE=dev&& node scripts/verify-logs-browser.mjs",
     "test:daemon": "npm run daemon:build:supervisor && tsx --test tests/daemon/*.test.ts",
     "test:persistence": "tsx --test tests/persistence/*.test.ts",
-    "test:persistence:integration": "tsx --test tests/persistence/postgresql.integration.ts"
+    "test:persistence:integration": "tsx --test tests/persistence/sqlite.integration.ts"
   },
   "dependencies": {
     "@hono/node-server": "2.1.11",
     "@prisma/adapter-better-sqlite3": "7.10.1",
-    "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "@tanstack/react-query": "5.108.4",
     "@xterm/addon-fit": "0.11.0",
@@ -70,6 +63,7 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
+    "@types/pg": "8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@types/ws": "8.18.1",

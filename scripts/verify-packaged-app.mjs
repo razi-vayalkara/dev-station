@@ -7,41 +7,19 @@ import { createServer } from "node:net"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
-import pg from "pg"
+import Database from "better-sqlite3"
+import { initializeDevelopmentSqlite } from "../dist/lib/persistence/sqlite-development.mjs"
+import { nativeBinding } from "../dist/lib/persistence/sqlite-runtime.mjs"
 import { verifyPackagedDependencies } from "./verify-package-paths.mjs"
 
-const db = new pg.Client({
-  connectionString: process.env.DATABASE_URL,
-  connectionTimeoutMillis: 5_000,
-  query_timeout: 5_000,
-})
-await db.connect()
+assert.match(process.env.DEVSTATION_SQLITE_FILE, /[\\/]devstation-package-[^\\/]+[\\/]profile[\\/]application\.sqlite$/i)
+const file = initializeDevelopmentSqlite(process.env.DEVSTATION_SQLITE_FILE, nativeBinding)
+const db = new Database(file, { fileMustExist: true, timeout: 100, nativeBinding })
 try {
-  const {
-    rows: [identity],
-  } = await db.query(
-    "SELECT current_database() AS name, to_regclass('public._prisma_migrations') AS migrations"
-  )
-  assert.equal(identity.name, "devstation")
-  if (process.argv.includes("--preflight")) {
-    assert.equal(
-      identity.migrations,
-      null,
-      "A fresh disposable devstation database is required"
-    )
-    const { rows } = await db.query(
-      "SELECT name FROM (SELECT relname AS name FROM pg_class WHERE relnamespace = 'public'::regnamespace UNION ALL SELECT typname FROM pg_type WHERE typnamespace = 'public'::regnamespace) AS public_objects LIMIT 1"
-    )
-    assert.equal(
-      rows.length,
-      0,
-      "The disposable devstation schema must be empty"
-    )
-  } else {
-    await verifyApplication()
-  }
+  assert.equal(db.prepare('SELECT count(*) FROM "Project"').pluck().get(), 0)
+  await verifyApplication()
 } finally {
-  await db.end()
+  db.close()
 }
 
 async function listener() {
@@ -97,8 +75,8 @@ async function verifyApplication() {
     "next",
     "@hono/node-server",
     "@prisma/client/runtime/client",
-    "@prisma/adapter-pg",
-    "pg",
+    "@prisma/adapter-better-sqlite3",
+    "better-sqlite3",
     "ws",
   ])
   const build = JSON.parse(
@@ -110,13 +88,6 @@ async function verifyApplication() {
     builtAt: build.builtAt,
     dirty: build.dirty,
   }
-  const { rows } = await db.query(
-    'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name'
-  )
-  assert.deepEqual(
-    rows.map((row) => row.migration_name),
-    build.migrations.map((path) => path.split("/")[2])
-  )
   const [webPort, daemonPort, servicePort] = await Promise.all([
     freePort(),
     freePort(),
@@ -126,12 +97,11 @@ async function verifyApplication() {
   const daemon = new URL(`http://127.0.0.1:${daemonPort}`)
   const token = randomBytes(32).toString("base64url")
   const base = { ...process.env }
-  delete base.TEST_DATABASE_URL
   delete base.GITHUB_ACTIONS
   delete base.DEVSTATION_BROWSER
   const env = {
     ...base,
-    NODE_ENV: "production",
+    NODE_ENV: "test",
     DAEMON_HOST: daemon.hostname,
     DAEMON_PORT: daemon.port,
     DAEMON_URL: daemon.origin,
@@ -247,26 +217,16 @@ async function verifyApplication() {
     (port) => ({ ...env, DEVSTATION_WEB_PORT: port }),
     /EADDRINUSE/
   )
-  const offlinePort = await freePort()
-  let unavailable
   let upstream
   let frontend
   let projectId
   let service
   try {
-    unavailable = startRuntime(daemonArgs, {
-      ...env,
-      DATABASE_URL: `postgresql://fixture@127.0.0.1:${offlinePort}/devstation`,
-    })
-    await eventually(
-      async () => (await request(daemon, "/health/live", { headers: auth })).ok,
-      "daemon when PostgreSQL is unavailable"
+    await rejectStartup(
+      daemonArgs,
+      { ...env, DEVSTATION_SQLITE_FILE: join(file, "unreachable.sqlite") },
+      /DevStation daemon failed to start/
     )
-    assert.equal(
-      (await request(daemon, "/health/ready", { headers: auth })).status,
-      503
-    )
-    await stop(unavailable, true)
     upstream = startRuntime(daemonArgs, env)
     frontend = startRuntime(webArgs, env)
     await eventually(
@@ -373,12 +333,9 @@ async function verifyApplication() {
       ],
     })
     assert.equal(saved.rows[0].value, undefined)
-    const cipher = await db.query(
-      'SELECT "encryptedValue" FROM "ServiceEnvironmentVariable" WHERE "serviceId" = $1',
-      [created.id]
-    )
-    assert.equal(cipher.rowCount, 1)
-    assert(!cipher.rows[0].encryptedValue.includes(value))
+    const cipher = db.prepare('SELECT "encryptedValue" FROM "ServiceEnvironmentVariable" WHERE "serviceId" = ?').pluck().get(created.id)
+    assert.equal(typeof cipher, "string")
+    assert(!cipher.includes(value))
     const serviceUrl = new URL(`http://127.0.0.1:${servicePort}`)
     async function servicePid() {
       const [pid, injected] = await eventually(
@@ -429,14 +386,13 @@ async function verifyApplication() {
     try {
       if (service) await api(`${service}/stop`, "POST").catch(() => undefined)
       await Promise.all([
-        stop(unavailable, true),
         stop(upstream, true),
         stop(frontend, true),
       ])
     } finally {
       if (projectId)
-        await db.query('DELETE FROM "Project" WHERE id = $1', [projectId])
-      assert.equal((await db.query("SELECT 1 AS alive")).rows[0].alive, 1)
+        db.prepare('DELETE FROM "Project" WHERE id = ?').run(projectId)
+      assert.equal(db.prepare("SELECT 1").pluck().get(), 1)
     }
   }
 }

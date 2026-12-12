@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient, Project } from "../../generated/prisma/client.ts"
+import type { Prisma, PrismaClient, Project } from "../../generated/sqlite/client.ts"
 import { getApplicationDatabase } from "./application-database.ts"
 import { normalizeWindowsProjectPath } from "./paths.ts"
 

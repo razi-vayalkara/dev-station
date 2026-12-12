@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { lstat, mkdir, mkdtemp, realpath, rm, statfs } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, statfs } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
 import { powershell, run, system32 } from "./windows-package-process.mjs"
@@ -8,18 +8,6 @@ import {
   sha256,
   verifyX64Executable,
 } from "./windows-package-runtime.mjs"
-
-// The fixture supplies all request settings and extensions explicitly.
-export const installerOpenSslRequest = ["req", "-config", "NUL"]
-export const installerOpenSslCa = [
-  "-x509",
-  "-addext",
-  "basicConstraints=critical,CA:TRUE",
-  "-addext",
-  "subjectKeyIdentifier=hash",
-  "-addext",
-  "authorityKeyIdentifier=keyid:always",
-]
 
 export async function installerStage(stage, operation) {
   const started = performance.now()
@@ -40,16 +28,6 @@ export async function installerStage(stage, operation) {
   }
 }
 
-export function installerFixtureEnvironment() {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(([name]) =>
-      /^(SystemRoot|windir|SystemDrive|COMSPEC|TEMP|TMP|USERPROFILE|LOCALAPPDATA|APPDATA|PATH|PATHEXT|PSModulePath)$/i.test(
-        name
-      )
-    )
-  )
-}
-
 export async function postgresToolVersion(tool, major) {
   const version = await run(tool, ["--version"], {
     capture: true,
@@ -62,49 +40,6 @@ export async function postgresToolVersion(tool, major) {
     `Unexpected PostgreSQL version from ${tool}: ${version}`
   )
   return { version, release: `${detected[1]}.${detected[2]}` }
-}
-
-export async function installerOpenSsl(explicit, dumpbin) {
-  const programFiles = process.env.ProgramFiles ?? "C:\\Program Files"
-  const imageOpenSsl = join(programFiles, "OpenSSL", "bin", "openssl.exe")
-  const gitOpenSsl = join(programFiles, "Git", "mingw64", "bin", "openssl.exe")
-  // The hosted image provisions native OpenSSL separately from Git for Windows.
-  // Never fall back to PATH, which can contain an MSYS or Cygwin executable.
-  let source = "explicit override"
-  let candidate = explicit
-  if (candidate === undefined) {
-    const installed = await lstat(imageOpenSsl).catch((error) => {
-      if (error.code !== "ENOENT") throw error
-    })
-    source = installed ? "Program Files OpenSSL" : "Git for Windows"
-    candidate = installed ? imageOpenSsl : gitOpenSsl
-  }
-  const path = await realpath(resolve(candidate))
-  await verifyX64Executable(path)
-  const dependencies = await run(dumpbin, ["/dependents", path], {
-    capture: true,
-    timeout: 8_000,
-  })
-  assert.doesNotMatch(
-    dependencies,
-    /\b(?:msys|cygwin)[^\s]*\.dll/i,
-    "Installer TLS fixtures require a native OpenSSL executable"
-  )
-  const version = await run(path, ["version"], {
-    capture: true,
-    timeout: 8_000,
-  })
-  assert.match(
-    version,
-    /^OpenSSL 3\./,
-    "Installer TLS fixtures require native OpenSSL 3 x64"
-  )
-  console.log(
-    JSON.stringify({
-      nativeOpenSsl: { path, version, sha256: await sha256(path), source },
-    })
-  )
-  return path
 }
 
 export async function withPostgresTools(root, major, explicit, callback) {
@@ -162,9 +97,6 @@ export async function withPostgresTools(root, major, explicit, callback) {
         "postgres",
         "initdb",
         "pg_ctl",
-        "pg_dump",
-        "pg_restore",
-        "psql",
       ]) {
         const tool = join(bin, `${name}.exe`)
         assert.equal(await realpath(tool), tool)

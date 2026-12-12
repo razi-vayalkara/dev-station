@@ -1,4 +1,3 @@
-import "dotenv/config"
 import { serve } from "@hono/node-server"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
@@ -38,11 +37,7 @@ import {
   DISCOVERY_RESPONSE_BYTES,
 } from "../../lib/contracts/discovery.ts"
 import { handleServiceGateway } from "../../lib/daemon/service-gateway.ts"
-import {
-  disconnectDatabaseClient,
-  getDatabaseClient,
-} from "../../lib/persistence/client.ts"
-import { validateDatabaseUrl } from "../../lib/persistence/environment.ts"
+import { openSqliteFixture } from "../persistence/sqlite-fixture.ts"
 import {
   discoveryKey,
   fetchDirectoryDiscovery,
@@ -604,17 +599,12 @@ test("serves independent authenticated HTTP requests during concurrent near-limi
   )
 })
 
-test("discovery pins the saved project root before scanning a registered service", async () => {
+test("discovery pins the saved project root before scanning a registered service", async (context) => {
   const env = {
     DAEMON_URL: "http://127.0.0.1:7701",
     DAEMON_AUTH_TOKEN: "x".repeat(43),
   }
-  const previousDatabase = process.env.DATABASE_URL
   const previousMode = process.env.NODE_ENV
-  process.env.DATABASE_URL = validateDatabaseUrl(
-    process.env.TEST_DATABASE_URL,
-    "devstation_test"
-  )
   Reflect.set(process.env, "NODE_ENV", "test")
   try {
     await fixture(
@@ -629,7 +619,7 @@ test("discovery pins the saved project root before scanning a registered service
       async (root) => {
         const ancestor = path.join(root, "Registered")
         const parked = path.join(root, "Parked")
-        const database = getDatabaseClient()
+        const database = await openSqliteFixture(context)
         const config = validateDaemonEnvironment(env)
         let scans = 0
         const discovery = new DiscoveryService(5_000, undefined, (...args) => {
@@ -892,9 +882,6 @@ test("discovery pins the saved project root before scanning a registered service
       }
     )
   } finally {
-    await disconnectDatabaseClient()
-    if (previousDatabase === undefined) delete process.env.DATABASE_URL
-    else process.env.DATABASE_URL = previousDatabase
     if (previousMode === undefined)
       Reflect.deleteProperty(process.env, "NODE_ENV")
     else Reflect.set(process.env, "NODE_ENV", previousMode)

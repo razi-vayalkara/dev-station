@@ -5,13 +5,22 @@ namespace DevStation.Launcher;
 
 internal sealed record SqliteSelection(SqliteGenerationBinding Binding, Guid Slot);
 
-internal sealed class SqliteInstallationState(ConfigurationStore store)
+internal sealed class SqliteInstallationState(ConfigurationStore store, bool native = false)
 {
     private const string IntentName = "sqlite-intent.bin";
     private const string SelectionName = "sqlite-selection.bin";
     private const string SealName = "sqlite-selection-sealed.bin";
     private readonly SqliteRollbackBoundary boundary = new(store);
     private sealed record ProtectedSelection(int Version, string Purpose, SqliteSelection Selection);
+
+    internal static string NativeFingerprint(Guid installation) =>
+        StrictJson.Digest(StrictJson.Write(new[] { "DevStation native SQLite v1", installation.ToString("D") }));
+
+    internal void RequireStoragePolicy(Guid installation, SqliteGenerationBinding binding)
+    {
+        if (!native) boundary.RequireClosed(installation, binding);
+        else if (boundary.BlocksLegacyRuntime || binding.SourceFingerprint != NativeFingerprint(installation)) throw Invalid();
+    }
 
     internal bool Started => Exists(IntentName) || Exists(SelectionName) || Exists(SealName) || boundary.BlocksLegacyRuntime || PrivateFiles.Exists(StorageRoot);
 
@@ -21,7 +30,7 @@ internal sealed class SqliteInstallationState(ConfigurationStore store)
         var initial = RequireIntent(installation);
         var selected = Require(SelectionName, installation);
         if (selected.Binding != initial.Binding || Require(SealName, installation) != initial) throw Invalid();
-        boundary.RequireClosed(installation, selected.Binding);
+        RequireStoragePolicy(installation, selected.Binding);
         if (verifyDirectory) store.Files.RequireDirectory(DirectoryFor(selected.Slot));
         return selected;
     }
@@ -32,7 +41,7 @@ internal sealed class SqliteInstallationState(ConfigurationStore store)
         if (!Started) Save(IntentName, initial, replace: false);
         var actual = RequireIntent(fence.InstallationId);
         if (actual.Binding.SourceFingerprint != initial.Binding.SourceFingerprint) throw Invalid();
-        if (boundary.BlocksLegacyRuntime) boundary.RequireClosed(fence.InstallationId, actual.Binding);
+        if (native || boundary.BlocksLegacyRuntime) RequireStoragePolicy(fence.InstallationId, actual.Binding);
         if (Exists(SealName)) _ = Read(fence.InstallationId, verifyDirectory: false);
         else if (Exists(SelectionName) && Require(SelectionName, fence.InstallationId) != actual) throw Invalid();
         return actual;
@@ -42,7 +51,7 @@ internal sealed class SqliteInstallationState(ConfigurationStore store)
     {
         fence.RequireHeld(store);
         var initial = RequireIntent(fence.InstallationId);
-        boundary.RequireClosed(fence.InstallationId, selection.Binding);
+        RequireStoragePolicy(fence.InstallationId, selection.Binding);
         if (initial.Binding != selection.Binding) throw Invalid();
         store.Files.RequireDirectory(DirectoryFor(selection.Slot));
         if (Exists(SealName)) _ = Read(fence.InstallationId, verifyDirectory: false);

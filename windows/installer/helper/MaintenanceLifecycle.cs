@@ -26,7 +26,7 @@ internal static partial class SetupHost
         bool fixture = scope.StartsWith("DevStation.StageD.", StringComparison.Ordinal);
         string? fixtureCheckpoint = fixture && replace && request.TryGetProperty("testPause", out var hook) ? hook.GetString() : null;
         string[] replacementFields = ["operation", "destination", "manifestSha256", "version", "archive", "archiveSha256", "confirmation", "action"];
-        if (replace && request.TryGetProperty("databaseAuthorization", out _)) replacementFields = [..replacementFields, "databaseAuthorization"];
+        if (replace && request.TryGetProperty("legacyAuthorization", out _)) replacementFields = [..replacementFields, "legacyAuthorization"];
         StrictJson.Fields(request, detect ? ["operation", "version"] :
             preview ? ["operation", "destination"] :
             remove ? ["operation", "destination", "confirmation"] :
@@ -54,14 +54,14 @@ internal static partial class SetupHost
         var identity = LogonIdentity.Current();
         var config = new LauncherConfiguration(store.Root,
             new(registration.InstallationId, root, registration.WebPort, registration.DaemonPort,
-                registration.Database, registration.Generation),
-            new(registration.Database.Url(current.Secrets.RuntimePassword), current.Secrets.DaemonAuthToken,
+                registration.LegacyDatabase, registration.Generation, registration.NativeSqlite),
+            new(registration.LegacyDatabase?.Url(current.Secrets.RuntimePassword!) ?? "", current.Secrets.DaemonAuthToken,
                 current.Secrets.EnvironmentEncryptionKey), current.CaFile);
         var instances = new InstanceStore(config, identity);
         if (!detect && Canonical(request, "destination") != root) throw new SetupFailure("UNSAFE_RUNTIME_PATH");
         using var parentPins = PinExisting(parent);
         using var setupLock = new MaintenanceChannel.Lease(store);
-        var sqliteState = new SqliteInstallationState(store);
+        var sqliteState = new SqliteInstallationState(store, registration.NativeSqlite);
         MaintenanceWriterFence? schemaFence = null;
 
         MaintenanceJournal? journal = null;
@@ -119,9 +119,10 @@ internal static partial class SetupHost
                 catch (Exception error) when (error is IOException or SetupFailure or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 { mode = "damaged"; }
             }
-            bool canRollback = !sqliteState.Started && existing is not null &&
+            bool canRollback = sqliteState.HasSealedSelection && ReadInstalledManifest(store, oldDigest).SqliteSchema == 1 && existing is not null &&
                 journal is { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" };
-            return new { ok = true, state = mode, destination = root, installedVersion = oldVersion, uninstallCommand = uninstaller, canRollback };
+            return new { ok = true, state = mode, destination = root, installedVersion = oldVersion, uninstallCommand = uninstaller, canRollback,
+                legacyMigration = !registration.NativeSqlite && !sqliteState.HasSealedSelection };
         }
 
         if (preview)
@@ -205,8 +206,7 @@ internal static partial class SetupHost
         string version = replace ? StrictJson.Text(request, "version", 32) : oldVersion;
         string newDigest = replace ? Digest(request, "manifestSha256") : oldDigest;
         bool rollback = replace && StrictJson.Text(request, "action", 24) == "rollback";
-        if (replace && sqliteState.Started && !sqliteState.HasSealedSelection) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
-        if (rollback && sqliteState.Started) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+        if (rollback && !sqliteState.HasSealedSelection) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
         if (Version.Parse(version) < Version.Parse(oldVersion)) throw new SetupFailure("DOWNGRADE_UNSUPPORTED");
         if (replace && !rollback && StrictJson.Text(request, "action", 24) is not ("repair" or "reinstall" or "upgrade" or "recover"))
             throw new SetupFailure("INVALID_OPERATION");
@@ -243,7 +243,7 @@ internal static partial class SetupHost
             if (PrivateFiles.Exists(initialJournal))
             {
                 using var initial = JsonDocument.Parse(store.Files.Read(initialJournal, 8192));
-                var ownership = StrictJson.Read<InstallJournal>(initial.RootElement, "id", "destination", "manifest", "phase", "desktop", "startMenu");
+                var ownership = ReadInstallJournal(initial.RootElement);
                 if (ownership.Id != registration.InstallationId || ownership.Destination != root)
                     throw new SetupFailure("CONFIGURATION_CONFLICT");
                 desktop |= ownership.Desktop;
@@ -268,6 +268,7 @@ internal static partial class SetupHost
         var oldInventory = ReadInstalledManifest(store, journal.OldManifest);
         if (rollback)
         {
+            if (oldInventory.SqliteSchema != 1) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
             string rejected = Path.Combine(scratch, "rejected");
             if (journal.Phase is "placing" or "ready")
             {
@@ -276,6 +277,7 @@ internal static partial class SetupHost
                 VerifyInventory(root, journal.NewManifest, installed: true);
                 if (!oldInventory.SchemaFiles.SequenceEqual(ReadInventory(root, journal.NewManifest).SchemaFiles))
                     throw new SetupFailure("VERIFIED_BACKUP_REQUIRED");
+                await VerifySchema(previous, journal.OldManifest);
                 await VerifySchema(root, journal.NewManifest);
                 SaveInstalledManifest(store, root, journal.NewManifest);
                 Save(journal = journal with { Phase = "rollback-evacuating" });
@@ -336,23 +338,18 @@ internal static partial class SetupHost
             VerifyInventory(staged, journal.NewManifest);
             if (ReadVersion(store, staged, journal.NewManifest) != journal.NewVersion)
                 throw new SetupFailure("PACKAGE_INTEGRITY");
-            var newInventory = ReadInventory(staged, journal.NewManifest);
-            if (!sqliteState.Started && !oldInventory.SchemaFiles.SequenceEqual(newInventory.SchemaFiles))
+            if (!registration.NativeSqlite && !sqliteState.HasSealedSelection)
             {
-                VerifyInventory(root, journal.OldManifest, installed: true);
-                await VerifySchema(root, journal.OldManifest);
-                await UpgradeSchemaAsync(store, current, journal, root, staged, request,
-                    phase => Save(journal = journal with { Phase = phase }), stop);
+                if (!request.TryGetProperty("legacyAuthorization", out var authorization))
+                    throw new SetupFailure("SQLITE_LEGACY_AUTHORIZATION_REQUIRED");
+                StrictJson.Fields(authorization, "username", "password");
+                await MigrateLegacySqliteAsync(store, current, config, launcherLease, staged, journal.NewManifest,
+                    StrictJson.Text(authorization, "username", 63), SecretText(authorization, "password", 4096), stop);
             }
-            else await VerifySchema(staged, journal.NewManifest);
+            await VerifySchema(staged, journal.NewManifest, upgrade: true);
         }
         else if (journal.Phase is "schema-authorized" or "schema-migrating")
-        {
-            VerifyInventory(root, journal.OldManifest, installed: true);
-            VerifyInventory(staged, journal.NewManifest);
-            await UpgradeSchemaAsync(store, current, journal, root, staged, request,
-                phase => Save(journal = journal with { Phase = phase }), stop);
-        }
+            throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
 
         if (journal.Phase is "staging" or "schema-authorized" or "schema-migrating")
         {
@@ -416,31 +413,26 @@ internal static partial class SetupHost
                 throw new SetupFailure("OWNERSHIP_UNCERTAIN");
         }
 
-        async Task VerifySchema(string path, string digest)
+        async Task VerifySchema(string path, string digest, bool upgrade = false)
         {
             var provisioner = new ProvisioningClient(path, digest);
-            var selected = sqliteState.Read(registration.InstallationId);
-            if (selected is null)
-            {
-                await VerifyAsync(provisioner, registration.Database, current.Secrets, current.CaFile, stop, requireCurrentSchema: true);
-                return;
-            }
-            selected.Binding.CheckSource(registration.InstallationId, registration.Database);
+            if (ReadInventory(path, digest).SqliteSchema != 1) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
+            var selected = sqliteState.Read(registration.InstallationId) ?? throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
+            if (registration.LegacyDatabase is { } source) selected.Binding.CheckSource(registration.InstallationId, source);
             var fence = schemaFence ?? throw new SetupFailure("OWNERSHIP_UNCERTAIN");
             fence.RequireHeld(store);
             string selectedRoot = sqliteState.DirectoryFor(selected.Slot);
             using var pins = new DirectoryPins(selectedRoot);
-            var boundary = new SqliteRollbackBoundary(store);
-            var result = await provisioner.CallAsync("sqlite-verify", new {
+            var result = await provisioner.CallAsync(upgrade ? "sqlite-upgrade" : "sqlite-verify", new {
                 root = selectedRoot, identity = selected.Binding, key = current.Secrets.EnvironmentEncryptionKey
-            }, null, null, checkpoint =>
+            }, checkpoint =>
             {
                 fence.RequireHeld(store);
                 StrictJson.Fields(checkpoint, "action");
                 string action = StrictJson.Text(checkpoint, "action", 24);
-                if (action == "verify-rollback") boundary.RequireClosed(registration.InstallationId, selected.Binding);
+                if (action == "verify-rollback") sqliteState.RequireStoragePolicy(registration.InstallationId, selected.Binding);
                 else if (action != "fence") throw new SetupFailure("PROVISIONER_PROTOCOL");
-            }, stop, sqlite: true);
+            }, stop);
             fence.RequireHeld(store);
             if (!result.GetProperty("ok").GetBoolean()) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
         }
@@ -482,7 +474,7 @@ internal static partial class SetupHost
             throw new SetupFailure("REGISTRATION_CONFLICT");
     }
 
-    private sealed record MaintenanceInventory(Dictionary<string, (string Hash, long Size)> Files, HashSet<string> Directories, string[] SchemaFiles)
+    private sealed record MaintenanceInventory(Dictionary<string, (string Hash, long Size)> Files, HashSet<string> Directories, string[] SchemaFiles, int SqliteSchema)
     {
         internal string[] TopLevel => Files.Keys.Select(path => path.Split('/')[0])
             .Append("runtime-manifest.json").Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
@@ -501,15 +493,17 @@ internal static partial class SetupHost
                 !files.TryAdd(path, (entry.GetProperty("sha256").GetString()!, entry.GetProperty("size").GetInt64())))
                 throw new SetupFailure("PACKAGE_INTEGRITY");
         }
-        var schema = files.Where(file => file.Key.StartsWith("prisma/migrations/", StringComparison.Ordinal) ||
-                file.Key is "scripts/windows-installer-schema.json" or "prisma/schema.prisma")
+        int format = manifest.RootElement.GetProperty("formatVersion").GetInt32();
+        int sqliteSchema = format == 3 ? manifest.RootElement.GetProperty("sqliteSchema").GetInt32() : 0;
+        var schema = files.Where(file => sqliteSchema == 1 ? file.Key.StartsWith("prisma/sqlite/migrations/", StringComparison.Ordinal) :
+                file.Key.StartsWith("prisma/migrations/", StringComparison.Ordinal) || file.Key is "scripts/windows-installer-schema.json" or "prisma/schema.prisma")
             .OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => file.Key + "=" + file.Value.Hash).ToArray();
-        if (schema.Length < 3) throw new SetupFailure("PACKAGE_INTEGRITY");
+        if (schema.Length == 0 || format is not (2 or 3) || (format == 3 && sqliteSchema != 1)) throw new SetupFailure("PACKAGE_INTEGRITY");
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in files.Keys)
             for (int index = file.LastIndexOf('/'); index > 0; index = file.LastIndexOf('/', index - 1))
                 directories.Add(file[..index]);
-        return new(files, directories, schema);
+        return new(files, directories, schema, sqliteSchema);
     }
 
     private static MaintenanceInventory ReadInventory(string root, string digest) =>
