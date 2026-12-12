@@ -7,6 +7,8 @@ const frontend =
   /^(?:app\/globals\.css|components\/(?:ui|shared)\/[\w-]+\.tsx|lib\/app-shell\/sidebar-presentation\.ts|tests\/daemon\/(?:application-shell-layout|sidebar-presentation)\.test\.ts)$/
 const discovery =
   /^(?:daemon\/src\/discovery\/detectors\/[\w-]+\.ts|tests\/daemon\/discovery\.test\.ts)$/
+const sqlitePaths =
+  /^(?:tests\/persistence\/sqlite\/|prisma\/|lib\/(?:persistence|contracts)\/|package(?:-lock)?\.json$|prisma7[^/]*\.config\.ts$|\.github\/workflows\/(?:ci|sqlite-foundation)\.yml$|\.github\/scripts\/ci-routing\.mjs$|scripts\/(?:ci-postgresql\.mjs|windows-package-runtime\.mjs|invoke-installer-standard-user\.ps1)$)/
 
 // Only regular file additions and edits can take a fast path. Deletions also
 // cover renames that Git's similarity detection cannot recognize.
@@ -80,14 +82,29 @@ export function classifyPullRequest({ cwd, base, head, merge }) {
       ...range,
       "--"
     )
-  const profile = classifyChanges(diff(`${base}...${head}`), diff(base, merge))
+  const changes = [diff(`${base}...${head}`), diff(base, merge)]
+  const profile = classifyChanges(...changes)
   if (profile === "docs")
     git("diff", "--check", "--no-ext-diff", base, merge, "--")
-  return profile
+  return { profile, sqlite: requiresSqlite(...changes) }
+}
+
+export function requiresSqlite(...diffs) {
+  return diffs.some((diff) => {
+    try {
+      return new TextDecoder("utf-8", { fatal: true })
+        .decode(diff)
+        .split("\0")
+        .some((field) => sqlitePaths.test(field))
+    } catch {
+      return true
+    }
+  })
 }
 
 export function verifyGate(event, needs) {
   const profile = needs?.routing?.outputs?.profile
+  const sqlite = needs?.routing?.outputs?.sqlite
   const focused = focusedProfiles.includes(profile)
   const full = profile === "full"
   if (
@@ -96,6 +113,13 @@ export function verifyGate(event, needs) {
       : event !== "push" || !full
   ) {
     throw new Error("Missing or unsupported CI routing decision for this event")
+  }
+  if (
+    (sqlite !== "true" && sqlite !== "false") ||
+    (sqlite === "true" && !full) ||
+    (event === "push" && sqlite !== "true")
+  ) {
+    throw new Error("Missing or inconsistent SQLite routing decision")
   }
   const required = {
     routing: true,
@@ -106,6 +130,7 @@ export function verifyGate(event, needs) {
     installer_build: full,
     installer_verification: full,
     installer_diagnostics: full && event === "pull_request",
+    sqlite_foundation: sqlite === "true",
   }
   for (const [job, shouldRun] of Object.entries(required)) {
     const expected = shouldRun ? "success" : "skipped"
@@ -142,12 +167,12 @@ if (import.meta.main) {
   } = process.env
   const [command] = process.argv.slice(2)
   if (command === "route") {
-    const profile = classifyPullRequest({
+    const { profile, sqlite } = classifyPullRequest({
       base: PR_BASE_SHA,
       head: PR_HEAD_SHA,
       merge: GITHUB_SHA,
     })
-    appendFileSync(GITHUB_OUTPUT, `profile=${profile}\n`)
+    appendFileSync(GITHUB_OUTPUT, `profile=${profile}\nsqlite=${sqlite}\n`)
     console.log(`CI profile ${profile}`)
   } else if (command === "gate") {
     verifyGate(GITHUB_EVENT_NAME, JSON.parse(CI_NEEDS))

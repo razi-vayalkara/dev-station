@@ -100,9 +100,9 @@ test("uses the exact event commits and considers changes hidden by the base", (c
   git("switch", "main")
   git("merge", "--no-ff", "docs", "-m", "test merge")
   const docsMerge = git("rev-parse", "HEAD")
-  assert.equal(
+  assert.deepEqual(
     classifyPullRequest({ cwd, base, head: docsHead, merge: docsMerge }),
-    "docs"
+    { profile: "docs", sqlite: false }
   )
   assert.throws(
     () =>
@@ -131,9 +131,9 @@ test("uses the exact event commits and considers changes hidden by the base", (c
   git("merge", "--no-ff", "mixed", "-m", "test merge with updated base")
   const merge = git("rev-parse", "HEAD")
   assert.equal(git("diff", "--name-only", updatedBase, merge), "")
-  assert.equal(
+  assert.deepEqual(
     classifyPullRequest({ cwd, base: updatedBase, head, merge }),
-    "full"
+    { profile: "full", sqlite: true }
   )
 })
 
@@ -145,9 +145,13 @@ const fullJobs = [
   "installer_verification",
 ]
 
-function results(profile, event = "pull_request") {
+function results(profile, event = "pull_request", sqlite = event === "push") {
   return {
-    routing: { result: "success", outputs: { profile } },
+    routing: {
+      result: "success",
+      outputs: { profile, sqlite: String(sqlite) },
+    },
+    sqlite_foundation: { result: sqlite ? "success" : "skipped" },
     focused: {
       result: profile.startsWith("focused-") ? "success" : "skipped",
       outputs: Object.fromEntries(
@@ -226,5 +230,28 @@ test("rejects missing, failed, cancelled and unexpectedly skipped jobs", () => {
   assert.throws(
     () => verifyGate("pull_request", mixed),
     /focused discovery: expected success, got missing/
+  )
+})
+
+test("requires SQLite qualification for applicable full reviews and all pushes", () => {
+  for (const event of ["pull_request", "push"]) {
+    assert.doesNotThrow(() => verifyGate(event, results("full", event, true)))
+    for (const outcome of [undefined, "failure", "cancelled", "skipped"]) {
+      const needs = results("full", event, true)
+      if (outcome === undefined) delete needs.sqlite_foundation
+      else needs.sqlite_foundation.result = outcome
+      assert.throws(
+        () => verifyGate(event, needs),
+        /sqlite_foundation: expected success/
+      )
+    }
+  }
+  assert.throws(
+    () => verifyGate("pull_request", results("docs", "pull_request", true)),
+    /inconsistent SQLite routing/
+  )
+  assert.throws(
+    () => verifyGate("push", results("full", "push", false)),
+    /inconsistent SQLite routing/
   )
 })

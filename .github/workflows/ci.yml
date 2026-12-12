@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 4
     outputs:
       profile: ${{ steps.select.outputs.profile }}
+      sqlite: ${{ steps.select.outputs.sqlite }}
     steps:
       - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,7 +40,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            echo 'profile=full' >> "$GITHUB_OUTPUT"
+            printf 'profile=full\nsqlite=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           [[ "$GITHUB_EVENT_NAME" == pull_request ]]
@@ -56,9 +57,18 @@ jobs:
             git show "$PR_BASE_SHA:$policy" > "$RUNNER_TEMP/ci-routing.mjs"
             node "$RUNNER_TEMP/ci-routing.mjs" route
           fi
+          # During the rollout the base policy has no SQLite output yet.
+          if [[ -z "$(git ls-tree "$PR_BASE_SHA" -- .github/workflows/sqlite-foundation.yml)" ]]; then
+            echo 'sqlite=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Test routing and gate behavior
         if: github.event_name == 'pull_request'
         run: node --test tests/ci/ci-routing.test.mjs
+
+  sqlite_foundation:
+    needs: routing
+    if: needs.routing.outputs.profile == 'full' && needs.routing.outputs.sqlite == 'true'
+    uses: ./.github/workflows/sqlite-foundation.yml
 
   focused:
     name: Focused implementation verification
@@ -600,6 +610,7 @@ jobs:
     needs:
       [
         routing,
+        sqlite_foundation,
         focused,
         windows,
         installer_upgrade_runtime,
@@ -629,7 +640,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
             base_policy="$(git ls-tree "$PR_BASE_SHA" -- "$policy")"
-            if [[ -n "$base_policy" ]]; then
+            if [[ -n "$base_policy" && -n "$(git ls-tree "$PR_BASE_SHA" -- .github/workflows/sqlite-foundation.yml)" ]]; then
               git show "$PR_BASE_SHA:$policy" > "$RUNNER_TEMP/ci-routing.mjs"
               policy="$RUNNER_TEMP/ci-routing.mjs"
             fi
