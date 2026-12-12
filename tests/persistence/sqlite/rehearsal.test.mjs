@@ -13,10 +13,21 @@ import { join } from "node:path"
 import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
+import Database from "better-sqlite3"
 import pg from "pg"
 import { encryptEnvironmentValue } from "../../../lib/persistence/environment-crypto.ts"
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
-import { createFixture, openFixture, verifyPrivateFixture } from "./fixture.mjs"
+import {
+  openActiveSqliteGeneration,
+  publishSqliteGeneration,
+  stageSqliteGeneration,
+} from "../../../lib/persistence/sqlite-cutover.mjs"
+import {
+  createFixture,
+  createPrivateFixture,
+  openFixture,
+  verifyPrivateFixture,
+} from "./fixture.mjs"
 import {
   exportSnapshot,
   importSnapshot,
@@ -394,6 +405,39 @@ test(
         destination.close()
       }
       assert.deepEqual(await read(exportSnapshot), snapshot)
+
+      const cutover = createPrivateFixture(context)
+      const options = {
+        Database,
+        root: cutover.root,
+        identity: {
+          installation: randomUUID(),
+          generation: randomUUID(),
+          sourceFingerprint: "a".repeat(64),
+        },
+        key,
+        assertMaintenance: () => true,
+        verifyPrivateStorage: (root) => {
+          assert.equal(root, cutover.root)
+          verifyPrivateFixture(cutover.id)
+          return true
+        },
+      }
+      stageSqliteGeneration(options, snapshot)
+      publishSqliteGeneration(options)
+      const active = openActiveSqliteGeneration(options)
+      try {
+        assert.deepEqual(readDestination(active), snapshot)
+        assert.equal(
+          active
+            .prepare("SELECT firstApplicationWrite FROM CutoverState")
+            .pluck()
+            .get(),
+          null
+        )
+      } finally {
+        active.close()
+      }
     })
   }
 )
