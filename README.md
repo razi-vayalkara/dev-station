@@ -1,5 +1,7 @@
 # DevStation
 
+<img src="app/icon.png" alt="DevStation logo" width="96" height="96">
+
 DevStation is a local, Windows-first control plane for registered development projects, structured service processes, ports, retained live logs, and interactive Windows PowerShell terminals. It is intended for one trusted local developer and is not a remote administration service or an operating-system sandbox.
 
 ## Requirements

@@ -27,6 +27,7 @@ AppVersion={#ProductVersion}
 AppPublisher=DevStation
 VersionInfoVersion={#ProductVersion}
 VersionInfoDescription={#ProductName}
+SetupIconFile=..\assets\devstation.ico
 WizardStyle=modern
 DisableWelcomePage=no
 DefaultDirName={#DefaultPath}

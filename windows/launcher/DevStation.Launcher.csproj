@@ -8,6 +8,7 @@
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>../assets/devstation.ico</ApplicationIcon>
     <AssemblyName>DevStation</AssemblyName>
     <AssemblyTitle>DevStation Windows Launcher</AssemblyTitle>
     <ImplicitUsings>enable</ImplicitUsings>
