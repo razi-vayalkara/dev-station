@@ -23,6 +23,6 @@ if (id !== undefined) {
 
 export default defineConfig({
   schema: "schema.prisma",
-  migrations: { path: "migrations" },
+  migrations: { path: "../../../prisma/sqlite/migrations" },
   datasource: { url },
 })

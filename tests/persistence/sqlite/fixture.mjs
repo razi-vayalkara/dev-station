@@ -14,7 +14,7 @@ const aclScript = fileURLToPath(
 )
 const migration = readFileSync(
   new URL(
-    "./migrations/20261211120000_foundation/migration.sql",
+    "../../../prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
     import.meta.url
   ),
   "utf8"
@@ -67,8 +67,7 @@ export function openFixture(id, file = "fixture.sqlite", timeout = 100) {
   })
 }
 
-export function createFixture(context, mode) {
-  assert.ok(["delete", "wal"].includes(mode))
+export function createPrivateFixture(context) {
   const id = randomUUID().replaceAll("-", "")
   const root = fixturePath(id)
   verifyPrivateFixture(id, "Create")
@@ -77,6 +76,12 @@ export function createFixture(context, mode) {
     assert.equal(realpathSync(root).toLowerCase(), root.toLowerCase())
     rmSync(root, { recursive: true, force: false })
   })
+  return { id, root }
+}
+
+export function createFixture(context, mode) {
+  assert.ok(["delete", "wal"].includes(mode))
+  const { id, root } = createPrivateFixture(context)
   const path = join(root, "fixture.sqlite")
   const db = new Database(path, { timeout: 100 })
   try {

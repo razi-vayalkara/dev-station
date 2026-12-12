@@ -10,7 +10,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { after, before, test } from "node:test"
 import { fileURLToPath } from "node:url"
 import Database from "better-sqlite3"
@@ -28,6 +28,7 @@ import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
 import { nodeRelease } from "../../../scripts/windows-package-runtime.mjs"
 import {
   createFixture,
+  createPrivateFixture,
   openFixture,
   replaceCommands,
   saveEnvironment,
@@ -550,8 +551,9 @@ test("Prisma deploys and records the separate SQLite migration on a disposable f
   }
 })
 
-test("relocated Windows runtime loads the pinned native SQLite addon and generated client", async (context) => {
+test("relocated Windows runtime loads the native addon, generated client, and cutover store", async (context) => {
   const fixture = createFixture(context, "delete")
+  const cutover = createPrivateFixture(context)
   const database = openFixture(fixture.id)
   let project
   try {
@@ -585,6 +587,17 @@ test("relocated Windows runtime loads the pinned native SQLite addon and generat
     join(stage, "generated"),
     { recursive: true }
   )
+  for (const file of [
+    "lib/persistence/sqlite-cutover.mjs",
+    "lib/persistence/sqlite-snapshot.mjs",
+    "lib/persistence/environment-crypto.ts",
+    "lib/persistence/paths.ts",
+    "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
+  ]) {
+    const target = join(stage, file)
+    mkdirSync(dirname(target), { recursive: true })
+    copyFileSync(new URL(`../../../${file}`, import.meta.url), target)
+  }
   const native = "build/Release/better_sqlite3.node"
   mkdirSync(join(addon, "build", "Release"), { recursive: true })
   const binding = join(addon, native)
@@ -600,20 +613,37 @@ test("relocated Windows runtime loads the pinned native SQLite addon and generat
   assert.equal(binary.readUInt16LE(pe + 4), 0x8664)
   writeFileSync(
     probe,
-    `import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3'
+    `import assert from 'node:assert/strict'
+import { randomBytes, randomUUID } from 'node:crypto'
+import Database from 'better-sqlite3'
+import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3'
 import { PrismaClient } from './generated/client.ts'
+import { openActiveSqliteGeneration, publishSqliteGeneration, stageSqliteGeneration } from './lib/persistence/sqlite-cutover.mjs'
 const db = new PrismaClient({adapter: new PrismaBetterSqlite3({url: process.argv[2], readonly: true, fileMustExist: true})})
 try {
   const [engine] = await db.$queryRawUnsafe('SELECT sqlite_version() AS version')
-  const {id} = await db.project.findFirstOrThrow()
-  console.log(JSON.stringify({id, sqlite: engine.version, node: process.version, abi: process.versions.modules}))
+  const project = await db.project.findFirstOrThrow()
+  const root = process.argv[3]
+  const options = {Database, root,
+    identity: {installation: randomUUID(), generation: randomUUID(), sourceFingerprint: 'a'.repeat(64)},
+    key: randomBytes(32).toString('base64'), assertMaintenance: () => true, verifyPrivateStorage: path => path === root}
+  const snapshot = JSON.parse(JSON.stringify({Project: [project], Service: [], ServicePreCommand: [], ServiceEnvironmentVariable: []}))
+  stageSqliteGeneration(options, snapshot)
+  publishSqliteGeneration(options)
+  const active = openActiveSqliteGeneration(options)
+  try {
+    assert.equal(active.prepare('SELECT id FROM Project').pluck().get(), project.id)
+    active.exec("UPDATE Project SET name = 'Relocated'")
+    assert.ok(active.prepare('SELECT firstApplicationWrite FROM CutoverState').pluck().get())
+  } finally { active.close() }
+  console.log(JSON.stringify({id: project.id, sqlite: engine.version, node: process.version, abi: process.versions.modules}))
 } finally { await db.$disconnect() }
 `
   )
   const systemRoot = process.env.SystemRoot
   const output = execFileSync(
     executable,
-    ["--experimental-transform-types", probe, fixture.path],
+    ["--experimental-transform-types", probe, fixture.path, cutover.root],
     {
       cwd: stage,
       env: {
@@ -627,6 +657,7 @@ try {
       encoding: "utf8",
     }
   )
+  verifyPrivateFixture(cutover.id)
   assert.deepEqual(JSON.parse(output), {
     id: project.id,
     sqlite: "3.53.1",
