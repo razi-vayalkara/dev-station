@@ -8,6 +8,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:DEVSTATION_SANDBOX_SIGNING -ne 'true') {
     throw 'Disposable signing requires an isolated GitHub-hosted Windows runner.'
 }
+Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')
 
 switch ($Mode) {
     'create' {

@@ -43,6 +43,7 @@ export async function verifyAuthenticode(path, { certificateSha256, sandbox }) {
         "-Command",
         [
           "$ErrorActionPreference = 'Stop'",
+          "Import-Module -Name (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1')",
           "$s = Get-AuthenticodeSignature -LiteralPath $env:DEVSTATION_SIGN_FILE",
           "if ($s.Status -ne 'Valid' -or $s.SignatureType -ne 'Authenticode') { throw 'Invalid embedded Authenticode signature' }",
           "$sha = [Security.Cryptography.SHA256]::Create()",
