@@ -40,6 +40,24 @@ function optionsFor(context, existing) {
   }
 }
 
+function backupLocations(context, options) {
+  const backup = optionsFor(context, options)
+  const restored = optionsFor(context, options)
+  // Each private root is verified by the same maintenance owner.
+  const verifyPrivateStorage = (root) => {
+    const owner = [options, backup, restored].find(
+      (candidate) => candidate.root === root
+    )
+    assert.ok(owner)
+    return owner.verifyPrivateStorage(root)
+  }
+  return {
+    source: { ...options, verifyPrivateStorage },
+    target: { ...restored, verifyPrivateStorage },
+    backupRoot: backup.root,
+  }
+}
+
 function sample() {
   return {
     Project: [
@@ -190,21 +208,12 @@ test("commits the write marker atomically and restores a verified backup to a se
     writer.close()
   }
 
-  const backup = optionsFor(context, options)
-  const restored = optionsFor(context, options)
-  // Each private root is verified by the same maintenance owner.
-  const verifyPrivateStorage = (root) => {
-    const owner = [options, backup, restored].find(
-      (candidate) => candidate.root === root
-    )
-    assert.ok(owner)
-    return owner.verifyPrivateStorage(root)
-  }
-  const source = { ...options, verifyPrivateStorage }
-  const target = { ...restored, verifyPrivateStorage }
-  const receipt = await makeSqliteBackup(source, backup.root)
+  const { source, target, backupRoot } = backupLocations(context, options)
+  target.verifyPostgresRollbackBlocked = (identity) =>
+    identity === options.identity
+  const receipt = await makeSqliteBackup(source, backupRoot)
   await assert.rejects(
-    restoreSqliteBackup(target, backup.root, {
+    restoreSqliteBackup(target, backupRoot, {
       ...receipt,
       snapshot: "0".repeat(64),
     }),
@@ -217,7 +226,7 @@ test("commits the write marker atomically and restores a verified backup to a se
   } finally {
     current.close()
   }
-  await restoreSqliteBackup(target, backup.root, receipt)
+  await restoreSqliteBackup(target, backupRoot, receipt)
   const recovered = openActiveSqliteGeneration(target)
   try {
     assert.equal(firstWrite(recovered), marker)
@@ -228,9 +237,65 @@ test("commits the write marker atomically and restores a verified backup to a se
   } finally {
     recovered.close()
   }
-  await assert.rejects(restoreSqliteBackup(target, backup.root, receipt), {
+  await assert.rejects(restoreSqliteBackup(target, backupRoot, receipt), {
     code: "EEXIST",
   })
+})
+
+test("restoring a pre-write backup after committed writes requires an independent rollback block", async (context) => {
+  const options = optionsFor(context)
+  const { source, target, backupRoot } = backupLocations(context, options)
+  stageSqliteGeneration(source, sample())
+  publishSqliteGeneration(source)
+  const receipt = await makeSqliteBackup(source, backupRoot)
+
+  const database = openActiveSqliteGeneration(source)
+  try {
+    assert.equal(firstWrite(database), null)
+    database.exec("UPDATE \"Project\" SET name = 'Committed after backup'")
+    assert.match(firstWrite(database), /^\d{4}-\d\d-\d\dT/)
+  } finally {
+    database.close()
+  }
+
+  const restoredPath = join(target.root, target.identity.generation + ".sqlite")
+  const error = /protected installation state must block PostgreSQL rollback/
+  await assert.rejects(restoreSqliteBackup(target, backupRoot, receipt), error)
+  const protectedState = {
+    ...options.identity,
+    generation: randomUUID(),
+    postgresRollbackBlocked: true,
+  }
+  const fencedTarget = {
+    ...target,
+    verifyPostgresRollbackBlocked: (identity) =>
+      protectedState.postgresRollbackBlocked &&
+      protectedState.installation === identity.installation &&
+      protectedState.generation === identity.generation &&
+      protectedState.sourceFingerprint === identity.sourceFingerprint,
+  }
+  await assert.rejects(
+    restoreSqliteBackup(fencedTarget, backupRoot, receipt),
+    error
+  )
+  assert.equal(existsSync(restoredPath), false)
+
+  protectedState.generation = options.identity.generation
+  await restoreSqliteBackup(fencedTarget, backupRoot, receipt)
+  const recovered = openActiveSqliteGeneration(target)
+  try {
+    assert.equal(firstWrite(recovered), null)
+    assert.equal(
+      recovered.prepare('SELECT name FROM "Project"').pluck().get(),
+      "Imported"
+    )
+    assert.equal(
+      fencedTarget.verifyPostgresRollbackBlocked(target.identity),
+      true
+    )
+  } finally {
+    recovered.close()
+  }
 })
 
 test("legacy export verifies the installed identity within a read-only transaction", async () => {
