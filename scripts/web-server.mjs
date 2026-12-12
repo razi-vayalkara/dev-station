@@ -103,7 +103,6 @@ function shutdown() {
     ])
     const resources = await Promise.allSettled([
       Promise.resolve().then(() => app.close()),
-      import("../lib/persistence/client.ts").then(({ disconnectDatabaseClient }) => disconnectDatabaseClient()),
     ])
     const clean = [...intake, ...resources].every((result) => result.status === "fulfilled")
     if (!clean) process.exitCode = 1

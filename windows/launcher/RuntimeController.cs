@@ -46,6 +46,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             return;
         }
         CheckMaintenance();
+        using var sqlitePins = configuration.PinSqlite();
         await store.RecoverAsync();
         var install = configuration.Installation;
         CheckPort(install.WebPort);
@@ -134,6 +135,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         {
             if (!probe && MaintenanceChannel.BlocksActivation(configuration, identity))
                 throw new LauncherException("MAINTENANCE_PENDING", "DevStation maintenance is in progress. Complete Setup before launching.");
+            configuration.LoadSqlite(identity);
         }
     }
 

@@ -9,6 +9,8 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
 {
     internal const string NodeVersion = "22.23.5";
     internal const string NodeSha256 = "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a";
+    private const string SqliteBinding = "node_modules/better-sqlite3/build/Release/better_sqlite3.node";
+    private const string SqliteSha256 = "b936c55e4d59433fce3e84b6e98ccdc8af0e7eb9243d0c12f1570045da972b9f";
     internal const string SdkVersion = "10.0.404";
     internal const string RuntimeVersion = "10.0.15";
 
@@ -60,7 +62,7 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
             }
             if (asset is null) throw new InvalidDataException();
             string[] helpers = ["JobSupervisor", "TerminalSupervisor", "PortManager", "FolderPicker"];
-            string[] executableFiles = ["DevStation.exe", node, ..helpers.Select(name => $"dist/daemon/windows/DevStation.{name}.exe")];
+            string[] executableFiles = ["DevStation.exe", node, ..helpers.Select(name => $"dist/daemon/windows/DevStation.{name}.exe"), SqliteBinding];
             string[] sources =
             [
                 daemon, web, "scripts/web-http-listener.mjs", "build-info.json", "package.json",
@@ -68,6 +70,9 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
                 "next.config.ts", asset, "lib/launcher/runtime-control.ts", "lib/launcher/web-control-http.ts",
                 "dist/lib/launcher/runtime-control.js", "dotnet/LICENSE.TXT", "dotnet/THIRD-PARTY-NOTICES.TXT",
                 "node_modules/next/package.json", "node_modules/pg/package.json",
+                "dist/generated/sqlite/client.js", "dist/lib/persistence/application-database.js",
+                "dist/lib/persistence/sqlite-runtime.mjs",
+                "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
                 "node_modules/prisma/build/index.js", "generated/prisma/client.ts", "dist/generated/prisma/client.js",
             ];
             foreach (string relative in executableFiles.Concat(sources))
@@ -79,7 +84,8 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
                 using var stream = File.OpenRead(fullPath);
                 if (stream.Length != file.GetProperty("size").GetInt64()) throw new InvalidDataException();
                 string digest = Convert.ToHexStringLower(SHA256.HashData(stream));
-                if (digest != file.GetProperty("sha256").GetString() || (relative == node && digest != NodeSha256))
+                if (digest != file.GetProperty("sha256").GetString() || (relative == node && digest != NodeSha256) ||
+                    (relative == SqliteBinding && digest != SqliteSha256))
                     throw new InvalidDataException();
                 if (executableFiles.Contains(relative))
                 {

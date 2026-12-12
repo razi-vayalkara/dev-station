@@ -73,6 +73,8 @@ internal static partial class SetupHost
     {
         string operation = StrictJson.Text(request, "operation", 24);
         if (operation is "maint-backup-key" or "maint-check-key") return BackupKey(operation, request, store);
+        if (operation.StartsWith("maint-sqlite-", StringComparison.Ordinal))
+            return await SqliteMaintenanceAsync(operation, request, store, stop);
         if (operation.StartsWith("maint-", StringComparison.Ordinal)) return await MaintainAsync(operation, request, store, stop);
         if (operation.StartsWith("install-", StringComparison.Ordinal))
             return await InstallAsync(operation, request, store, sid, stop);

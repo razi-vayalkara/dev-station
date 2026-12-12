@@ -4,7 +4,7 @@ import type {
   ServiceEnvironment,
 } from "../../generated/prisma/client.ts"
 import { environmentProfileSaveSchema } from "../contracts/service-environments.ts"
-import { getDatabaseClient } from "./client.ts"
+import { getApplicationDatabase } from "./application-database.ts"
 import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
@@ -37,7 +37,7 @@ export async function listServiceEnvironment(
   projectId: string,
   serviceId: string,
   environment: ServiceEnvironment,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   const service = await getService(projectId, serviceId, database)
   const rows = await database.serviceEnvironmentVariable.findMany({
@@ -73,7 +73,7 @@ export async function revealServiceEnvironmentValue(
   serviceId: string,
   environment: ServiceEnvironment,
   id: string,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await getService(projectId, serviceId, database)
   const row = await database.serviceEnvironmentVariable.findFirst({
@@ -99,7 +99,7 @@ export async function loadServiceEnvironment(
   projectId: string,
   serviceId: string,
   environment: ServiceEnvironment,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ): Promise<Record<string, string>> {
   await getService(projectId, serviceId, database)
   const rows = await database.serviceEnvironmentVariable.findMany({
@@ -124,7 +124,7 @@ export async function saveServiceEnvironment(
   serviceId: string,
   environment: ServiceEnvironment,
   raw: unknown,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   const input = environmentProfileSaveSchema.parse(raw)
   await getService(projectId, serviceId, database)
@@ -247,7 +247,7 @@ export async function setServiceEnvironmentLock(
   id: string,
   locked: boolean,
   expectedRevision: number,
-  database: PrismaClient = getDatabaseClient()
+  database: PrismaClient = getApplicationDatabase()
 ) {
   await getService(projectId, serviceId, database)
   await database.$transaction(async (tx) => {

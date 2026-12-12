@@ -206,6 +206,7 @@ export async function verifyInstallerLifecycle({
   runtimeRoot,
   major,
   freshOnly = false,
+  sqliteCutover = false,
   interruptionOnly = false,
   maintenance = false,
   upgradeRuntime,
@@ -1271,6 +1272,199 @@ export async function verifyInstallerLifecycle({
         const conflict = await begin("existing")
         await conflict.observe("prerequisites declined EXISTING_INSTALLATION")
         await conflict.exited
+        if (sqliteCutover) {
+          const helper = join(install, "Maintenance", "DevStation.Setup.exe")
+          assert.equal(
+            await sha256(helper),
+            manifest.files.find(
+              ({ path }) => path === "installer/DevStation.Setup.exe"
+            ).sha256
+          )
+          const instance = join(original.root, "State", "instance.json")
+          const startRuntime = async () => {
+            const child = spawn(launcher, [], { cwd: install, stdio: "ignore" })
+            liveLauncher = { child, exit: once(child, "close") }
+            let record
+            assert(
+              await waitFor(async () => {
+                if (!(await exists(instance))) return false
+                const candidate = JSON.parse(await readFile(instance, "utf8"))
+                if (
+                  candidate.owner.pid !== child.pid ||
+                  candidate.phase !== "running" ||
+                  !candidate.browser
+                )
+                  return false
+                record = candidate
+                browserStamp = candidate.browser
+                return true
+              }, 90_000),
+              "Relocated launcher did not reach running"
+            )
+            return `http://127.0.0.1:${record.webPort}`
+          }
+          const setup = (operation, fields) =>
+            new Promise((resolve, reject) => {
+              const child = spawn(helper, [], {
+                cwd: install,
+                windowsHide: true,
+                stdio: ["pipe", "pipe", "ignore"],
+              })
+              let output = ""
+              child.stdout.setEncoding("utf8").on("data", (chunk) => {
+                output += chunk
+              })
+              child.once("error", reject)
+              child.stdin.on("error", reject)
+              const deadline = setTimeout(() => child.kill(), 120_000)
+              child.once("close", () => {
+                clearTimeout(deadline)
+                try {
+                  resolve(JSON.parse(output))
+                } catch (error) {
+                  reject(error)
+                }
+              })
+              child.stdin.end(
+                JSON.stringify({
+                  operation,
+                  fixture,
+                  destination: install,
+                  ...fields,
+                }) + "\n"
+              )
+            })
+          let origin = await startRuntime()
+          const call = async (method, path, data, expected = 200) => {
+            const response = await fetch(origin + path, {
+              method,
+              headers: {
+                "Content-Type": "application/json",
+                Origin: origin,
+                "X-DevStation-CSRF": "1",
+              },
+              body: data === undefined ? undefined : JSON.stringify(data),
+              signal: AbortSignal.timeout(8000),
+            })
+            const payload = await response.json()
+            assert.equal(
+              response.status,
+              expected,
+              method + " " + path + " " + JSON.stringify(payload)
+            )
+            return payload.data
+          }
+          const pause = async (operation, data = {}) => {
+            const preview = await setup("maint-preview", {})
+            assert.equal(preview.ok, true)
+            const result = await setup(operation, {
+              manifestSha256: binding.manifestSha256,
+              confirmation: preview.confirmation,
+              ...data,
+            })
+            if (preview.state === "active" && liveLauncher) {
+              assert.equal(await liveLauncher.exit.then(([code]) => code), 0)
+              await closeOwnedBrowser()
+            }
+            return result
+          }
+          const project = await call(
+            "POST",
+            "/api/projects",
+            { name: "Migrated project", rootPath: workspace },
+            201
+          )
+          const path = "/api/projects/" + project.id
+          const collection = path + "/services"
+          const service = await call(
+            "POST",
+            collection,
+            {
+              name: "Migrated service",
+              category: "CUSTOM",
+              workingDirectory: workspace,
+              executable: join(install, "node", "node.exe"),
+              arguments: ["main.js", "two words"],
+              portStrategy: "MONITOR_ONLY",
+              configuredPort: null,
+              portEnvironmentVariable: null,
+              portArguments: [],
+              preCommands: [
+                { executable: "node.exe", arguments: ["first"] },
+                { executable: "node.exe", arguments: ["second"] },
+              ],
+            },
+            201
+          )
+          const item = collection + "/" + service.id
+          const profile = item + "/environments/DEVELOPMENT"
+          await call("PUT", profile, {
+            revision: 0,
+            rows: [
+              {
+                key: "EXAMPLE",
+                value: "fixture secret",
+                sensitive: true,
+                locked: false,
+              },
+            ],
+          })
+          const external = new pg.Client({ ...primary, database })
+          await external.connect()
+          try {
+            const busy = await pause("maint-sqlite-migrate", {
+              username: primary.user,
+              password: primary.password,
+            })
+            assert.equal(busy.code, "SQLITE_EXTERNAL_WRITERS")
+            await external.query("SELECT 1")
+          } finally {
+            await external.end()
+          }
+          const cutover = await pause("maint-sqlite-migrate", {
+            username: primary.user,
+            password: primary.password,
+          })
+          assert.equal(cutover.state, "active", JSON.stringify(cutover))
+          const {
+            rows: [legacy],
+          } = await admin.query(
+            "SELECT datallowconn FROM pg_database WHERE datname=$1",
+            [database]
+          )
+          assert.equal(legacy.datallowconn, false)
+          origin = await startRuntime()
+          assert.equal((await call("GET", path)).name, project.name)
+          const migrated = await call("GET", item)
+          assert.deepEqual(migrated.arguments, service.arguments)
+          const environment = await call("GET", profile)
+          assert.equal(environment.revision, 1)
+          assert.equal(environment.rows[0].value, undefined)
+          const reveal = profile + "/" + environment.rows[0].id + "/reveal"
+          assert.equal((await call("POST", reveal)).value, "fixture secret")
+          await call("PUT", profile, { revision: 0, rows: [] }, 409)
+          const reversed = [...migrated.preCommands].reverse()
+          assert.deepEqual(
+            (await call("PATCH", item, { preCommands: reversed })).preCommands,
+            reversed
+          )
+          const backup = await pause("maint-sqlite-backup")
+          assert.equal(backup.state, "backed-up", JSON.stringify(backup))
+          origin = await startRuntime()
+          await call("DELETE", item)
+          await call("DELETE", path)
+          const restored = await pause("maint-sqlite-restore", {
+            backupId: backup.backupId,
+          })
+          assert.equal(restored.state, "restored", JSON.stringify(restored))
+          assert.equal(restored.generation, cutover.generation)
+          origin = await startRuntime()
+          assert.deepEqual((await call("GET", item)).preCommands, reversed)
+          assert.equal((await call("POST", reveal)).value, "fixture secret")
+          console.log(
+            "Verified installed SQLite cutover, external writer refusal, API CRUD, restart, and restore"
+          )
+        }
         const readiness = Number(
           (await resume.logs()).match(/readiness, milliseconds (\d+)/)?.[1]
         )
