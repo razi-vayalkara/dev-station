@@ -2,41 +2,7 @@
 import test from "node:test"
 import type { IncomingMessage, ServerResponse } from "node:http"
 
-import {
-  disconnectDatabaseClient,
-  getDatabaseClient,
-} from "../../lib/persistence/client.ts"
 import { runtimeControlHttp } from "../../lib/launcher/web-control-http.ts"
-
-test("separate web module instances disconnect the same shared Prisma client", async (context) => {
-  const env = process.env.DATABASE_URL
-  process.env.DATABASE_URL = "postgresql://fixture@127.0.0.1:1/devstation"
-  try {
-    const runtimeUrl = new URL(
-      "../../lib/persistence/client.ts",
-      import.meta.url
-    )
-    runtimeUrl.search = "?web-runtime"
-    const web = (await import(
-      runtimeUrl.href
-    )) as typeof import("../../lib/persistence/client.ts")
-    const client = getDatabaseClient()
-    assert.equal(web.getDatabaseClient(), client)
-    await web.disconnectDatabaseClient()
-    assert.notEqual(getDatabaseClient(), client)
-    await disconnectDatabaseClient()
-
-    const disconnect = context.mock.fn(async () => {})
-    Object.assign(globalThis, { devstationPrisma: { $disconnect: disconnect } })
-    await web.disconnectDatabaseClient()
-    await disconnectDatabaseClient()
-    assert.equal(disconnect.mock.callCount(), 1)
-  } finally {
-    await disconnectDatabaseClient()
-    if (env === undefined) delete process.env.DATABASE_URL
-    else process.env.DATABASE_URL = env
-  }
-})
 
 test("shutdown HTTP rejects remote sockets and cross-origin requests before IPC", () => {
   const port = 7700

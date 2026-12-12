@@ -10,7 +10,6 @@ import {
   installShutdownHandlers,
   startDaemon,
 } from "./lifecycle/server.ts"
-import { probeDatabase } from "./services/readiness.ts"
 import { readWorkload } from "./lifecycle/workload.ts"
 import { readBuildIdentity } from "../../lib/build-identity.ts"
 import { connectApplicationDatabase, disconnectApplicationDatabase } from "../../lib/persistence/application-database.ts"
@@ -25,12 +24,11 @@ import { FolderPicker } from "./services/folder-picker.ts"
 
 async function main(): Promise<void> {
   const managed = launcherMode()
-  if (!managed) await import("dotenv/config")
+  if (!managed && process.env.NODE_ENV !== "test") await import("dotenv/config")
   const control = managed ? await connectRuntimeControl("daemon") : undefined
   try {
     const config = validateDaemonEnvironment()
     await connectApplicationDatabase()
-    if (managed && process.env.DEVSTATION_DATABASE_MODE === "installed") await probeDatabase()
     const protectedPorts = new Set([config.port])
     if (managed && config.webPort !== undefined)
       protectedPorts.add(config.webPort)

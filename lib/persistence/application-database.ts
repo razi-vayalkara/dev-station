@@ -1,21 +1,17 @@
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3"
 import { PrismaClient } from "../../generated/sqlite/client.ts"
-import type { PrismaClient as LegacyClient } from "../../generated/prisma/client.ts"
-import { getDatabaseClient, disconnectDatabaseClient } from "./client.ts"
 import { nativeBinding, openRuntimeSqlite } from "./sqlite-runtime.mjs"
 
-let sqlite: PrismaClient | undefined
+let applicationDatabase: PrismaClient | undefined
 
-export async function connectApplicationDatabase() {
-  if (process.env.DEVSTATION_DATABASE_MODE !== "sqlite") return
-  const path = openRuntimeSqlite(process.env)
+export function createSqliteClient(path: string): PrismaClient {
   const factory = new PrismaBetterSqlite3({
     url: path,
     nativeBinding,
     fileMustExist: true,
     timeout: 100,
   })
-  const database = new PrismaClient({
+  return new PrismaClient({
     adapter: {
       provider: factory.provider,
       adapterName: factory.adapterName,
@@ -33,10 +29,31 @@ export async function connectApplicationDatabase() {
       },
     },
   })
+}
+
+export async function connectApplicationDatabase() {
+  const path = openRuntimeSqlite(process.env)
+  const database = createSqliteClient(path)
   try {
     await database.$connect()
-    await database.$queryRaw`SELECT 1`
-    sqlite = database
+    const [settings] = await database.$queryRaw<Array<{
+      engine: string
+      journal: string
+      synchronous: number | bigint
+      foreignKeys: number | bigint
+      timeout: number | bigint
+    }>>`
+      SELECT sqlite_version() AS engine,
+        (SELECT journal_mode FROM pragma_journal_mode) AS journal,
+        (SELECT synchronous FROM pragma_synchronous) AS synchronous,
+        (SELECT foreign_keys FROM pragma_foreign_keys) AS foreignKeys,
+        (SELECT timeout FROM pragma_busy_timeout) AS timeout
+    `
+    if (settings.engine !== "3.53.1" || settings.journal !== "wal" ||
+        Number(settings.synchronous) !== 2 || Number(settings.foreignKeys) !== 1 ||
+        Number(settings.timeout) !== 100)
+      throw new Error("SQLite connection does not satisfy the runtime storage policy.")
+    applicationDatabase = database
   } catch (error) {
     await database.$disconnect()
     throw error
@@ -44,22 +61,12 @@ export async function connectApplicationDatabase() {
 }
 
 export async function disconnectApplicationDatabase() {
-  const database = sqlite
-  sqlite = undefined
-  if (database) await database.$disconnect()
-  else await disconnectDatabaseClient()
+  const database = applicationDatabase
+  applicationDatabase = undefined
+  await database?.$disconnect()
 }
 
-export function isSqliteApplicationDatabase(database: LegacyClient) {
-  return database === (sqlite as unknown)
-}
-
-export function getApplicationDatabase(): LegacyClient {
-  if (process.env.DEVSTATION_DATABASE_MODE === "sqlite") {
-    if (!sqlite) throw new Error("SQLite application storage is unavailable.")
-    // The temporary legacy repository contract uses PostgreSQL list types. The
-    // SQLite schema and its triggers enforce the same string-array contract.
-    return sqlite as unknown as LegacyClient
-  }
-  return getDatabaseClient()
+export function getApplicationDatabase(): PrismaClient {
+  if (!applicationDatabase) throw new Error("SQLite application storage is unavailable.")
+  return applicationDatabase
 }

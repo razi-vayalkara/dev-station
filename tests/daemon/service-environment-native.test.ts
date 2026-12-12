@@ -1,12 +1,11 @@
-import "dotenv/config"
 import assert from "node:assert/strict"
 import { rm } from "node:fs/promises"
 import test from "node:test"
 import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 
+import { getService, listServices } from "../../lib/persistence/services.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
-import { createDatabaseClient } from "../../lib/persistence/client.ts"
-import { validateDatabaseUrl } from "../../lib/persistence/environment.ts"
+import { openSqliteFixture } from "../persistence/sqlite-fixture.ts"
 import {
   loadServiceEnvironment,
   saveServiceEnvironment,
@@ -22,15 +21,13 @@ async function eventually(check: () => boolean, timeoutMs = 3_000) {
 }
 
 test(
-  "persisted PostgreSQL profiles reach a real managed Windows child",
+  "persisted SQLite profiles reach a real managed Windows child",
   { timeout: 30_000 },
-  async () => {
+  async (context) => {
     const root = await createTemporaryProjectDirectory(
       "devstation-persisted-env-fixture-"
     )
-    const database = createDatabaseClient(
-      validateDatabaseUrl(process.env.TEST_DATABASE_URL, "devstation_test")
-    )
+    const database = await openSqliteFixture(context)
     const projectId = crypto.randomUUID()
     const serviceId = crypto.randomUUID()
     const secondServiceId = crypto.randomUUID()
@@ -147,12 +144,8 @@ test(
                 _count: { services: 2 },
               }
             : null,
-        getService: async (owner, id) =>
-          database.service.findFirstOrThrow({
-            where: { id, projectId: owner },
-          }),
-        listServices: async (owner) =>
-          database.service.findMany({ where: { projectId: owner } }),
+        getService: (owner, id) => getService(owner, id, database),
+        listServices: (owner) => listServices(owner, database),
         loadEnvironment: (owner, id, profile) =>
           loadServiceEnvironment(owner, id, profile, database),
       })
@@ -260,8 +253,7 @@ test(
     } finally {
       await processes?.shutdown()
       await database.project.deleteMany({ where: { id: projectId } })
-      await database.$disconnect()
-      await rm(root, { recursive: true, force: true })
+        await rm(root, { recursive: true, force: true })
     }
   }
 )

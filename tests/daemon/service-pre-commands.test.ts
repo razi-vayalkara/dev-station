@@ -1,4 +1,3 @@
-import "dotenv/config"
 import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -9,11 +8,7 @@ import test from "node:test"
 import { createDaemonApp } from "../../daemon/src/app.ts"
 import { validateDaemonEnvironment } from "../../daemon/src/config/environment.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
-import {
-  disconnectDatabaseClient,
-  getDatabaseClient,
-} from "../../lib/persistence/client.ts"
-import { validateDatabaseUrl } from "../../lib/persistence/environment.ts"
+import { openSqliteFixture } from "../persistence/sqlite-fixture.ts"
 import { updateService } from "../../lib/persistence/services.ts"
 
 async function eventually<T>(
@@ -33,12 +28,7 @@ test(
   "authenticated operations admit preparation and preserve configuration and restart protections",
   { timeout: 30_000 },
   async (context) => {
-    Reflect.set(process.env, "NODE_ENV", "test")
-    process.env.DATABASE_URL = validateDatabaseUrl(
-      process.env.TEST_DATABASE_URL,
-      "devstation_test"
-    )
-    const database = getDatabaseClient()
+    const database = await openSqliteFixture(context)
     const root = await mkdtemp(join(tmpdir(), "devstation-pre-command-test-"))
     const config = validateDaemonEnvironment({
       DAEMON_URL: "http://127.0.0.1:7701",
@@ -201,7 +191,6 @@ test(
         if (projectId)
           await database.project.delete({ where: { id: projectId } })
       } finally {
-        await disconnectDatabaseClient()
         await rm(root, { recursive: true, force: true })
       }
     }

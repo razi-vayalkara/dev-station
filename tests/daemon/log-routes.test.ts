@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { request as httpRequest } from "node:http"
 
-import type { Service } from "../../generated/prisma/client.ts"
+import type { Service } from "../../lib/persistence/services.ts"
 import { createDaemonApp } from "../../daemon/src/app.ts"
 import type { DaemonConfig } from "../../daemon/src/config/environment.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"

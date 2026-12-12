@@ -19,7 +19,7 @@ import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { createTemporaryProjectDirectory } from "./project-fixture.ts"
 
-import type { Service } from "../../generated/prisma/client.ts"
+import type { Service } from "../../lib/persistence/services.ts"
 import type { ProjectRecord } from "../../lib/persistence/projects.ts"
 import { NodeProcessAdapter } from "../../daemon/src/process/adapter.ts"
 import { createChildEnvironment } from "../../daemon/src/process/environment.ts"

@@ -6,6 +6,7 @@ import test from "node:test"
 import Database from "better-sqlite3"
 import {
   makeSqliteBackup,
+  migrateSqliteSchema,
   openActiveSqliteGeneration,
   publishSqliteGeneration,
   restoreSqliteBackup,
@@ -363,4 +364,37 @@ test("legacy export verifies the installed identity within a read-only transacti
     INSTALLED_READINESS_QUERY,
     "ROLLBACK",
   ])
+})
+
+test("adopts the SQLite schema version atomically and preserves existing writes", (context) => {
+  const options = optionsFor(context)
+  stageSqliteGeneration(options, sample())
+  publishSqliteGeneration(options)
+  const read = () => {
+    const database = openActiveSqliteGeneration(options)
+    try {
+      const version = database.pragma("user_version", { simple: true })
+      return { version, write: firstWrite(database), name: database.prepare("SELECT name FROM Project").pluck().get() }
+    } finally {
+      database.close()
+    }
+  }
+  const initial = openActiveSqliteGeneration(options)
+  try {
+    initial.prepare("UPDATE Project SET name = ?").run("Retained data")
+  } finally {
+    initial.close()
+  }
+  const original = read()
+  assert.equal(original.version, 0)
+  assert.ok(original.write)
+  let checkpoints = 0
+  assert.throws(() => migrateSqliteSchema({
+    ...options,
+    assertMaintenance: () => ++checkpoints < 3,
+  }), /writer shutdown/)
+  assert.deepEqual(read(), original)
+  migrateSqliteSchema(options)
+  migrateSqliteSchema(options)
+  assert.deepEqual(read(), { ...original, version: 1 })
 })
