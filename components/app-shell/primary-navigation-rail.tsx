@@ -1,9 +1,11 @@
 "use client"
 
 import { House, Network, Settings } from "lucide-react"
+import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 
+import devStationIcon from "@/app/icon.png"
 import { ThemeSelector } from "@/components/app-shell/theme-selector"
 import { Button } from "@/components/ui/button"
 import {
@@ -71,6 +73,14 @@ export function PrimaryNavigationRail() {
       data-primary-navigation-rail
       className="flex w-14 shrink-0 flex-col items-center border-r bg-sidebar py-2 text-sidebar-foreground"
     >
+      <Image
+        src={devStationIcon}
+        alt="DevStation"
+        width={36}
+        height={36}
+        className="mb-2 size-9 object-contain"
+        unoptimized
+      />
       <nav aria-label="Primary navigation" className="grid gap-1">
         {destinations.map(({ href, label, module, icon: Icon }) => (
           <RailLink

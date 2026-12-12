@@ -16,6 +16,7 @@ const fontMono = Geist_Mono({
 })
 
 export const metadata: Metadata = {
+  applicationName: "DevStation",
   title: { default: "DevStation", template: "%s | DevStation" },
   description: "A workspace for local development projects.",
 }
