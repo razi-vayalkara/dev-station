@@ -24,8 +24,12 @@ import {
 } from "./windows-package-process.mjs"
 import { installerStage } from "./windows-installer-fixtures.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
+import { windowsReleaseVersion } from "./windows-release-version.mjs"
+import { signAuthenticode } from "./windows-authenticode.mjs"
 import {
   manifestName,
+  entryPoints,
+  helpers,
   readJson,
   runtimePath,
   sha256,
@@ -104,7 +108,7 @@ export async function compileInstaller(compiler, workspace, values) {
   const { version } = FixtureVersion
     ? { version: FixtureVersion }
     : await readJson(versionFile)
-  assert.match(version, /^\d{1,5}\.\d{1,5}\.\d{1,5}$/)
+  const { fileVersion } = windowsReleaseVersion(version)
   if (values.FixtureId) assert.match(values.FixtureId, /^[a-f0-9]{32}$/)
   if (values.InstallFixtureId)
     assert.match(values.InstallFixtureId, /^[a-f0-9]{32}$/)
@@ -121,6 +125,7 @@ export async function compileInstaller(compiler, workspace, values) {
       "--quiet-progress",
       `--output-dir=${workspace}`,
       `-dProductVersion=${version}`,
+      `-dWindowsFileVersion=${fileVersion}`,
       ...Object.entries(defines).map(([key, value]) => `-d${key}=${value}`),
       script,
     ],
@@ -716,6 +721,7 @@ async function buildInstaller() {
     options: {
       offline: { type: "boolean" },
       "manifest-sha256": { type: "string" },
+      "sandbox-release-evidence": { type: "string" },
     },
   })
   const source = join(installerRoot, "dist", "package", "windows-x64")
@@ -730,6 +736,30 @@ async function buildInstaller() {
       head
     )
     await verifyProductionInstallerManifest(manifest)
+    const evidencePath = values["sandbox-release-evidence"]
+    const evidence = evidencePath ? await readJson(evidencePath) : null
+    const signing = evidence && {
+      adapter: process.env.DEVSTATION_SIGN_ADAPTER,
+      certificateSha256: process.env.DEVSTATION_SIGN_CERTIFICATE_SHA256,
+      sandbox: true,
+    }
+    if (evidence) {
+      assert.equal(evidence.sourceSha, head)
+      assert.equal(evidence.version, manifest.build.version)
+      assert.equal(evidence.manifestSha256, values["manifest-sha256"])
+      assert.equal(manifest.build.dirty, false)
+      const firstParty = [entryPoints.launcher, ...helpers, "installer/DevStation.Setup.exe"]
+      for (const path of firstParty) {
+        const item = manifest.files.find((file) => file.path === path)
+        assert(item, `Missing first-party executable: ${path}`)
+        const executable = runtimePath(source, path)
+        await signAuthenticode(executable, signing)
+        item.sha256 = await sha256(executable)
+        item.size = (await stat(executable)).size
+      }
+      await writeJson(join(source, manifestName), manifest)
+      await verifyManifest(source)
+    }
     const toolchain = await resolveBridgeCompiler(workspace)
     const { compiler, provenance } = await prepareCompiler(
       workspace,
@@ -739,6 +769,10 @@ async function buildInstaller() {
       prepareArchive(workspace, source, manifest),
       buildSetupBridge(workspace, toolchain),
     ])
+    if (signing) {
+      await signAuthenticode(bridge.path, signing)
+      bridge.sha256 = await sha256(bridge.path)
+    }
     const { executable, compilationMilliseconds } =
       await compileLifecycleInstaller(
         compiler,
@@ -748,6 +782,7 @@ async function buildInstaller() {
         payload,
         bridge
       )
+    const signature = signing ? await signAuthenticode(executable, signing) : null
     assert.equal(await verifyBuildCheckout(), head)
     const metadata = {
       schemaVersion: 1,
@@ -760,6 +795,13 @@ async function buildInstaller() {
       runtimeBuildDirty: manifest.build.dirty,
       inputManifestSha256,
       independentlyPinnedInputDigest: Boolean(values["manifest-sha256"]),
+      ...(signing && {
+        sandboxRelease: evidence,
+        authenticode: signature,
+        windowsFileVersion: windowsReleaseVersion(manifest.build.version).fileVersion,
+        signedRuntimeManifestSha256: await sha256(join(source, manifestName)),
+        runtimeToolchain: manifest.build.toolchain,
+      }),
       embeddedManifestSha256: payload.stagedManifestSha256,
       embeddedArchiveSha256: payload.archiveSha256,
       embeddedArchiveBytes: payload.archiveBytes,

@@ -26,6 +26,7 @@ import {
   withPostgresTools,
 } from "./windows-installer-fixtures.mjs"
 import { run, system32 } from "./windows-package-process.mjs"
+import { verifyAuthenticode } from "./windows-authenticode.mjs"
 import {
   manifestName,
   readJson,
@@ -50,6 +51,7 @@ const {
     profile: { type: "string" },
     bin: { type: "string" },
     "download-compiler": { type: "boolean" },
+    "sandbox-release": { type: "boolean" },
   },
 })
 const runtime = resolve(
@@ -99,15 +101,26 @@ async function auditInstaller(manifest) {
     physical.replaceAll("\r\n", "\n"),
     `${executableSha}  ${exe}\n${await sha256(metaPath)}  ${build}\n`
   )
-  await verifyX64Executable(path, { unsigned: true })
+  const signed = values["sandbox-release"] === true
+  await verifyX64Executable(path, { unsigned: !signed })
   assert.equal(metadata.schemaVersion, 1)
   assert.equal(metadata.sourceCommit, head)
   assert.equal(metadata.version, manifest.build.version)
   assert.equal(metadata.runtimeBuildDirty, manifest.build.dirty)
   assert.equal(
-    metadata.inputManifestSha256,
+    signed ? metadata.signedRuntimeManifestSha256 : metadata.inputManifestSha256,
     await sha256(join(runtime, manifestName))
   )
+  if (signed) {
+    const signature = await verifyAuthenticode(path, {
+      certificateSha256: process.env.DEVSTATION_SIGN_CERTIFICATE_SHA256,
+      sandbox: true,
+    })
+    assert.deepEqual(signature, metadata.authenticode)
+    assert.equal(metadata.sandboxRelease.manifestSha256, metadata.inputManifestSha256)
+  } else {
+    assert.equal(metadata.sandboxRelease, undefined)
+  }
   assert.deepEqual(metadata.migrations, manifest.build.migrations)
   verifyBridgeCompiler(metadata.setupBridge.compiler)
   assert.equal(

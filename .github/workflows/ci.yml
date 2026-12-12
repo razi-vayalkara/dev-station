@@ -61,9 +61,9 @@ jobs:
           if [[ -z "$(git ls-tree "$PR_BASE_SHA" -- .github/workflows/sqlite-foundation.yml)" ]]; then
             echo 'sqlite=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Test routing and gate behavior
+      - name: Test routing, gate and release evidence behavior
         if: github.event_name == 'pull_request'
-        run: node --test tests/ci/ci-routing.test.mjs
+        run: node --test tests/ci/ci-routing.test.mjs tests/ci/windows-release.test.mjs
 
   sqlite_foundation:
     needs: routing
@@ -339,7 +339,34 @@ jobs:
           path: dist/installer-ci/runtime.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/release' && 14 || 1 }}
+
+      - name: Record the release runtime evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+        env:
+          ARTIFACT_ID: ${{ steps.installer_transfer.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.installer_transfer.outputs.artifact-digest }}
+          ARCHIVE_SHA: ${{ steps.installer_runtime.outputs.archive-sha256 }}
+          MANIFEST_SHA: ${{ steps.installer_runtime.outputs.manifest-sha256 }}
+        run: |
+          [ordered]@{
+            sourceSha = $env:GITHUB_SHA
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+            runtimeArtifactId = $env:ARTIFACT_ID
+            runtimeArtifactSha256 = $env:ARTIFACT_DIGEST
+            archiveSha256 = $env:ARCHIVE_SHA
+            manifestSha256 = $env:MANIFEST_SHA
+          } | ConvertTo-Json | Set-Content -Encoding utf8 dist/installer-ci/release-runtime.json
+
+      - name: Retain the release runtime evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-runtime-evidence-${{ github.run_attempt }}
+          path: dist/installer-ci/release-runtime.json
+          if-no-files-found: error
+          retention-days: 14
 
   installer_upgrade_runtime:
     name: Windows installer upgrade runtime
@@ -351,6 +378,7 @@ jobs:
       artifact-id: ${{ steps.transfer.outputs.artifact-id }}
       archive-sha256: ${{ steps.seal.outputs.archive-sha256 }}
       manifest-sha256: ${{ steps.seal.outputs.manifest-sha256 }}
+      version: ${{ steps.version.outputs.version }}
     env:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
@@ -370,13 +398,20 @@ jobs:
         timeout-minutes: 8
         run: npm.cmd ci
       - name: Build separately versioned disposable runtime
+        id: version
         timeout-minutes: 14
-        run: npm.cmd run package:windows -- --fixture-version 0.0.2
+        run: |
+          $version = node scripts/windows-release-version.mjs upgrade-fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          npm.cmd run package:windows -- --fixture-version $version
       - name: Seal the disposable runtime
         id: seal
         timeout-minutes: 4
+        env:
+          UPGRADE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          $runtime = 'dist/package/windows-x64-fixture-0.0.2'
+          $runtime = "dist/package/windows-x64-fixture-$env:UPGRADE_VERSION"
           $manifest = (Get-FileHash "$runtime/runtime-manifest.json" -Algorithm SHA256).Hash.ToLowerInvariant()
           node scripts/verify-windows-installer.mjs export-runtime --runtime $runtime --manifest-sha256 $manifest --archive dist/installer-ci/upgrade.tar
           exit $LASTEXITCODE
@@ -546,12 +581,13 @@ jobs:
           UPGRADE_ARCHIVE_SHA: ${{ needs.installer_upgrade_runtime.outputs.archive-sha256 }}
           UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
           HAS_UPGRADE: ${{ matrix.upgrade }}
+          UPGRADE_VERSION: ${{ needs.installer_upgrade_runtime.outputs.version }}
         run: |
           node scripts/verify-windows-installer.mjs import-runtime --archive dist/installer-ci/runtime.tar --archive-sha256 $env:ARCHIVE_SHA --manifest-sha256 $env:MANIFEST_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Remove-Item -LiteralPath dist/installer-ci/runtime.tar
           if ($env:HAS_UPGRADE -eq 'true') {
-            node scripts/verify-windows-installer.mjs import-runtime --runtime dist/package/windows-x64-fixture-0.0.2 --archive dist/installer-ci/upgrade.tar --archive-sha256 $env:UPGRADE_ARCHIVE_SHA --manifest-sha256 $env:UPGRADE_MANIFEST_SHA
+            node scripts/verify-windows-installer.mjs import-runtime --runtime "dist/package/windows-x64-fixture-$env:UPGRADE_VERSION" --archive dist/installer-ci/upgrade.tar --archive-sha256 $env:UPGRADE_ARCHIVE_SHA --manifest-sha256 $env:UPGRADE_MANIFEST_SHA
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Remove-Item -LiteralPath dist/installer-ci/upgrade.tar
           }
@@ -561,13 +597,14 @@ jobs:
           PROFILE: ${{ matrix.profile }}
           POSTGRES_MAJOR: ${{ matrix.major }}
           HAS_UPGRADE: ${{ matrix.upgrade }}
+          UPGRADE_VERSION: ${{ needs.installer_upgrade_runtime.outputs.version }}
           MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
           UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
         run: |
           $command = @('scripts/verify-windows-installer.mjs', 'run', '--profile', $env:PROFILE, '--manifest-sha256', $env:MANIFEST_SHA, '--download-compiler')
           if ($env:POSTGRES_MAJOR) { $command += @('--major', $env:POSTGRES_MAJOR) }
           if ($env:HAS_UPGRADE -eq 'true') {
-            $command += @('--upgrade-runtime', 'dist/package/windows-x64-fixture-0.0.2', '--upgrade-manifest-sha256', $env:UPGRADE_MANIFEST_SHA)
+            $command += @('--upgrade-runtime', "dist/package/windows-x64-fixture-$env:UPGRADE_VERSION", '--upgrade-manifest-sha256', $env:UPGRADE_MANIFEST_SHA)
           }
           & ./scripts/invoke-installer-standard-user.ps1 @command
           exit $LASTEXITCODE

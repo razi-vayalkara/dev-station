@@ -151,7 +151,7 @@ internal static partial class SetupHost
             SafePaths.Verify(uninstaller);
             SafePaths.Verify(Path.ChangeExtension(uninstaller, ".dat"));
             string version = StrictJson.Text(request, "version", 32);
-            if (!Version.TryParse(version, out _)) throw new InvalidDataException();
+            ReleaseVersion.Parse(version);
             journal = journal with { Phase = "publishing" };
             Save(journal);
             PublishRegistration(registry, journal, uninstaller, executable, version, uninstallName, displayName);

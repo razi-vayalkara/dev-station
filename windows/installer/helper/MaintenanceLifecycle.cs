@@ -107,7 +107,8 @@ internal static partial class SetupHost
 
         if (detect)
         {
-            var comparison = Version.Parse(StrictJson.Text(request, "version", 32)).CompareTo(Version.Parse(oldVersion));
+            var comparison = ReleaseVersion.Parse(StrictJson.Text(request, "version", 32))
+                .CompareTo(ReleaseVersion.Parse(oldVersion));
             string mode;
             if (journal is not null) mode = journal.Operation == "remove" ? "recover-uninstall" : "recover";
             else if (comparison < 0) mode = "downgrade";
@@ -207,7 +208,7 @@ internal static partial class SetupHost
         string newDigest = replace ? Digest(request, "manifestSha256") : oldDigest;
         bool rollback = replace && StrictJson.Text(request, "action", 24) == "rollback";
         if (rollback && !sqliteState.HasSealedSelection) throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
-        if (Version.Parse(version) < Version.Parse(oldVersion)) throw new SetupFailure("DOWNGRADE_UNSUPPORTED");
+        if (ReleaseVersion.Parse(version) < ReleaseVersion.Parse(oldVersion)) throw new SetupFailure("DOWNGRADE_UNSUPPORTED");
         if (replace && !rollback && StrictJson.Text(request, "action", 24) is not ("repair" or "reinstall" or "upgrade" or "recover"))
             throw new SetupFailure("INVALID_OPERATION");
         if (rollback && (existing is null || journal is not { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" }))

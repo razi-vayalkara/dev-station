@@ -1,0 +1,193 @@
+name: Windows sandbox release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        required: true
+        type: choice
+        options: [stage, publish]
+      promoted_sha:
+        description: Exact release merge commit
+        required: true
+        type: string
+      promotion_pr:
+        description: Merged main-to-release PR number
+        required: true
+        type: string
+      ci_run:
+        description: Successful CI run ID for the release push
+        required: true
+        type: string
+      draft_id:
+        description: Draft ID from staging, for publication
+        type: string
+      approval_sha256:
+        description: Approval digest from staging, for publication
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: windows-release-sandbox
+  cancel-in-progress: false
+
+env:
+  PROMOTED_SHA: ${{ inputs.promoted_sha }}
+  PROMOTION_PR: ${{ inputs.promotion_pr }}
+  CI_RUN: ${{ inputs.ci_run }}
+
+jobs:
+  package:
+    name: Reuse CI runtime and qualify signed sandbox installer
+    if: github.ref == 'refs/heads/main' && vars.WINDOWS_RELEASE_SANDBOX_ENABLED == 'true' && inputs.operation == 'stage'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      artifact: ${{ steps.signed.outputs.artifact-id }}
+    env:
+      DEVSTATION_SANDBOX_SIGNING: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - id: candidate
+        name: Verify exact promotion and successful release CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/windows-release-candidate.mjs resolve "$env:RUNNER_TEMP/candidate.json"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.promoted_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run }}
+          artifact-ids: ${{ steps.candidate.outputs.evidence }}
+          path: source/dist/installer-ci/evidence
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run }}
+          artifact-ids: ${{ steps.candidate.outputs.runtime }}
+          path: source/dist/installer-ci
+          digest-mismatch: error
+      - id: bind
+        name: Bind verified transport and runtime inventory to the CI attempt
+        run: node scripts/windows-release-candidate.mjs bind "$env:RUNNER_TEMP/candidate.json" source/dist/installer-ci/evidence/release-runtime.json
+      - name: Import the verified runtime
+        working-directory: source
+        env:
+          ARCHIVE_SHA: ${{ steps.bind.outputs.archive-sha256 }}
+          MANIFEST_SHA: ${{ steps.bind.outputs.manifest-sha256 }}
+        run: |
+          $env:GITHUB_SHA = $env:PROMOTED_SHA
+          node scripts/verify-windows-installer.mjs import-runtime --archive dist/installer-ci/runtime.tar --archive-sha256 $env:ARCHIVE_SHA --manifest-sha256 $env:MANIFEST_SHA
+          exit $LASTEXITCODE
+      - name: Create disposable Authenticode credentials
+        shell: powershell
+        timeout-minutes: 2
+        run: ./scripts/sign-windows-sandbox.ps1 -Mode create
+      - name: Sign and package the verified runtime
+        working-directory: source
+        env:
+          MANIFEST_SHA: ${{ steps.bind.outputs.manifest-sha256 }}
+        run: |
+          $env:DEVSTATION_SIGN_ADAPTER = (Resolve-Path ../scripts/sign-windows-sandbox.ps1).Path
+          node scripts/package-windows-installer.mjs --manifest-sha256 $env:MANIFEST_SHA --sandbox-release-evidence "$env:RUNNER_TEMP/candidate.json"
+          exit $LASTEXITCODE
+      - name: Verify exact signed installer and embedded archive
+        working-directory: source
+        shell: powershell
+        run: |
+          $env:GITHUB_SHA = $env:PROMOTED_SHA
+          $digest = (Get-FileHash dist/package/windows-x64/runtime-manifest.json -Algorithm SHA256).Hash.ToLowerInvariant()
+          & ./scripts/invoke-installer-standard-user.ps1 scripts/verify-windows-installer.mjs audit --sandbox-release --manifest-sha256 $digest
+          exit $LASTEXITCODE
+      - name: Remove the disposable certificate
+        if: always()
+        shell: powershell
+        run: ./scripts/sign-windows-sandbox.ps1 -Mode clean
+      - id: signed
+        name: Retain the signed staging bundle for review and retry
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-windows-release-${{ github.run_attempt }}
+          path: |
+            source/dist/installer/DevStation-Setup-x64.exe
+            source/dist/installer/DevStation-Setup-x64.build.json
+            source/dist/installer/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  stage:
+    name: Stage sandbox GitHub Release draft
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: windows-release-sandbox-staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: release-bundle
+          digest-mismatch: error
+      - name: Recheck exact source and CI evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/windows-release-candidate.mjs resolve "$RUNNER_TEMP/candidate.json"
+      - name: Create or resume the matching sandbox draft
+        env:
+          SANDBOX_REPOSITORY: ${{ vars.WINDOWS_RELEASE_SANDBOX_REPOSITORY }}
+          SANDBOX_TAG_ANCHOR: ${{ vars.WINDOWS_RELEASE_SANDBOX_TAG_ANCHOR }}
+          SANDBOX_TOKEN: ${{ secrets.WINDOWS_RELEASE_SANDBOX_TOKEN }}
+        run: node scripts/windows-release-draft.mjs stage "$RUNNER_TEMP/candidate.json" release-bundle
+
+  publish:
+    name: Approve and publish the sandbox draft
+    if: github.ref == 'refs/heads/main' && vars.WINDOWS_RELEASE_SANDBOX_ENABLED == 'true' && inputs.operation == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: windows-release-sandbox-publication
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - name: Recheck exact source and CI evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/windows-release-candidate.mjs publication-policy
+          node scripts/windows-release-candidate.mjs resolve "$RUNNER_TEMP/candidate.json"
+      - name: Verify approval digest and publish
+        env:
+          SANDBOX_REPOSITORY: ${{ vars.WINDOWS_RELEASE_SANDBOX_REPOSITORY }}
+          SANDBOX_TAG_ANCHOR: ${{ vars.WINDOWS_RELEASE_SANDBOX_TAG_ANCHOR }}
+          SANDBOX_TOKEN: ${{ secrets.WINDOWS_RELEASE_SANDBOX_PUBLISH_TOKEN }}
+          SANDBOX_PUBLICATION_ENABLED: ${{ vars.WINDOWS_RELEASE_SANDBOX_PUBLICATION_ENABLED }}
+          SANDBOX_DRAFT_ID: ${{ inputs.draft_id }}
+          SANDBOX_APPROVAL_SHA256: ${{ inputs.approval_sha256 }}
+        run: node scripts/windows-release-draft.mjs publish "$RUNNER_TEMP/candidate.json"
