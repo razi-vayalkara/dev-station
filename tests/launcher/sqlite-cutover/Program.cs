@@ -36,14 +36,14 @@ else
     // Supply a fresh proposed generation, as Setup does on each retry.
     Expect(state.Begin(fence, selection with { Binding = expected with { Generation = Guid.NewGuid() } }) == selection,
         "retry must reuse protected intent");
-    if (operation is "external-writer" or "retired" or "staged" or "rollback" or "active" or "selection")
+    if (operation is "wrong-key" or "external-writer" or "retired" or "staged" or "rollback" or "active" or "selection")
     {
         Blocked();
         byte[]? prior = File.Exists(rollback) ? store.Files.Read(rollback, 8192) : null;
         if (prior is not null) boundary.RequireClosed(input.Installation, expected);
         directory = state.PrepareDirectory(fence, selection.Slot);
         await RunWorker();
-        if (operation is "external-writer" or "retired" or "staged") Expect(!boundary.BlocksLegacyRuntime, "rollback record published too soon");
+        if (operation is "wrong-key" or "external-writer" or "retired" or "staged") Expect(!boundary.BlocksLegacyRuntime, "rollback record published too soon");
         else
         {
             boundary.RequireClosed(input.Installation, expected);
@@ -99,7 +99,8 @@ async Task RunWorker()
         runtime, env, redirectOutput: true);
     var (stdout, stdin) = worker.StartProtocol();
     var pipe = new JsonPipe(new BufferedStream(stdout), stdin, budget.Token);
-    var request = new { root = directory, identity = expected, key = input.Key, environment = config.LegacyMigrationEnvironment(),
+    var request = new { root = directory, identity = expected,
+        key = operation == "wrong-key" ? Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)) : input.Key, environment = config.LegacyMigrationEnvironment(),
         username = input.Username, password = input.Password };
     await pipe.SendAsync(new { operation = "sqlite-migrate", input = request });
     while (true)
@@ -110,7 +111,9 @@ async Task RunWorker()
         {
             var result = response.GetProperty("result");
             bool ok = result.GetProperty("ok").GetBoolean();
-            if (operation == "external-writer")
+            if (operation == "wrong-key")
+                Expect(!ok && result.GetProperty("code").GetString() == "SQLITE_LEGACY_KEY_MISMATCH", "wrong recovery key was not refused");
+            else if (operation == "external-writer")
                 Expect(!ok && result.GetProperty("code").GetString() == "SQLITE_EXTERNAL_WRITERS", "external session was not refused");
             else if (operation == "retired")
                 Expect(!ok && result.GetProperty("code").GetString() == "SQLITE_SOURCE_RETIRED_WITHOUT_STAGE", "unverified stage was not refused");

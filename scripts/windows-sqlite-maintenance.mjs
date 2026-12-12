@@ -18,10 +18,24 @@ import {
   stageSqliteGeneration,
   verifyStagedOrUnwrittenSqlite,
 } from "../lib/persistence/sqlite-cutover.mjs"
+import { verifyEnvironmentValue } from "../lib/persistence/environment-crypto.ts"
 import { nativeBinding } from "../lib/persistence/sqlite-runtime.mjs"
 import { exportInstalledSqliteSnapshot } from "../lib/persistence/sqlite-legacy-export.mjs"
 
 class MaintenanceFailure extends Error {}
+
+async function verifyLegacyKey(source, key) {
+  const { rows } = await source.query(
+    'SELECT "serviceId", environment, id, key, "encryptedValue" FROM "ServiceEnvironmentVariable"'
+  )
+  for (const row of rows) {
+    try {
+      verifyEnvironmentValue(row.serviceId, row.environment, row.id, row.key, row.encryptedValue, key)
+    } catch {
+      throw new MaintenanceFailure("SQLITE_LEGACY_KEY_MISMATCH")
+    }
+  }
+}
 
 async function migrate(input, options, checkpoint) {
   const { default: pg } = await import("pg")
@@ -86,6 +100,7 @@ async function migrate(input, options, checkpoint) {
         rows: [backend],
       } = await source.query("SELECT pg_backend_pid() AS pid")
       await sourceStatus(backend.pid)
+      await verifyLegacyKey(source, options.key)
       // The guarded database name comes from the verified installed registration.
       // Closing connection admission leaves the owned export session available.
       await admin.query(
@@ -151,6 +166,7 @@ async function run(operation, input, checkpoint) {
         await source.connect()
         const { rows: [identity] } = await source.query(INSTALLED_READINESS_QUERY)
         verifyInstalledDatabaseIdentity(input.environment, identity)
+        await verifyLegacyKey(source, input.key)
       } finally {
         await source.end()
       }

@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import Database from "better-sqlite3"
 import pg from "pg"
 import { run } from "./windows-package-process.mjs"
+import { encryptEnvironmentValue, verifyEnvironmentValue } from "../lib/persistence/environment-crypto.ts"
 
 const repository = realpathSync(process.cwd())
 const working = join(repository, "dist")
@@ -79,8 +80,25 @@ try {
       await source.query(readFileSync(join(migrations, name, "migration.sql"), "utf8"))
     }
     await source.query(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}; GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO ${role}`)
+    const project = randomUUID()
+    const service = randomUUID()
+    const row = randomUUID()
     await source.query('INSERT INTO "Project" (id, name, "rootPath", "normalizedRootPath", "updatedAt") VALUES ($1,$2,$3,$4,now())',
-      [randomUUID(), "Acceptance data", "C:\\Acceptance\\Project", "c:\\acceptance\\project"])
+      [project, "Acceptance data", "C:\\Acceptance\\Project", "c:\\acceptance\\project"])
+    await source.query('INSERT INTO "Service" (id, "projectId", name, category, "workingDirectory", executable, "updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
+      [service, project, "Acceptance service", "CUSTOM", "C:\\Acceptance\\Project", "unused"])
+    const oldKey = process.env.DEVSTATION_ENV_ENCRYPTION_KEY
+    try {
+      process.env.DEVSTATION_ENV_ENCRYPTION_KEY = key
+      await source.query(
+        'INSERT INTO "ServiceEnvironmentVariable" (id, "serviceId", environment, key, "normalizedKey", "encryptedValue", position, "updatedAt") VALUES ($1,$2,$3,$4,$4,$5,0,now())',
+        [row, service, "DEVELOPMENT", "FIXTURE_SECRET",
+          encryptEnvironmentValue(service, "DEVELOPMENT", row, "FIXTURE_SECRET", "legacy fixture secret")]
+      )
+    } finally {
+      if (oldKey === undefined) delete process.env.DEVSTATION_ENV_ENCRYPTION_KEY
+      else process.env.DEVSTATION_ENV_ENCRYPTION_KEY = oldKey
+    }
   } finally { await source.end() }
   const input = { installation, generation, webPort, daemonPort, dbPort: port, ...binding, runtimePassword, key, username: admin, password }
   const step = (name) => {
@@ -97,6 +115,8 @@ try {
       const state = db.prepare("SELECT phase, firstApplicationWrite FROM CutoverState").get()
       assert.deepEqual(state, { phase: expected, firstApplicationWrite: null })
       assert.equal(db.prepare('SELECT name FROM "Project"').pluck().get(), "Acceptance data")
+      const row = db.prepare('SELECT * FROM "ServiceEnvironmentVariable"').get()
+      verifyEnvironmentValue(row.serviceId, row.environment, row.id, row.key, row.encryptedValue, key)
     } finally { db.close() }
   }
   const sourceAllowsConnections = async () => {
@@ -104,6 +124,8 @@ try {
     return state.datallowconn
   }
   step("intent")
+  assert.equal(await sourceAllowsConnections(), true)
+  step("wrong-key")
   assert.equal(await sourceAllowsConnections(), true)
   const external = await connect(database)
   try {

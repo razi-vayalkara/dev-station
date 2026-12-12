@@ -46,9 +46,11 @@ internal static partial class SetupHost
             var configuration = new LauncherConfiguration(store.Root, new(id, destination, web, daemon, binding, registration.Generation),
                 new(binding.Url(runtimePassword), token, Convert.ToBase64String(key)), store.CaFile(selection));
             var result = await new ProvisioningClient(package, digest).CallAsync("sqlite-legacy-check",
-                new { environment = configuration.LegacyMigrationEnvironment() },
+                new { environment = configuration.LegacyMigrationEnvironment(), key = configuration.Secrets.EnvironmentKey },
                 checkpoint => StrictJson.Fields(checkpoint, "action"), stop);
-            if (!result.GetProperty("ok").GetBoolean()) throw new SetupFailure("DATABASE_BINDING_MISMATCH");
+            if (!result.GetProperty("ok").GetBoolean())
+                throw new SetupFailure(result.GetProperty("code").GetString() == "SQLITE_LEGACY_KEY_MISMATCH"
+                    ? "BACKUP_BINDING_MISMATCH" : "DATABASE_BINDING_MISMATCH");
             store.Commit(registration, runtimePassword, token, configuration.Secrets.EnvironmentKey);
         }
         finally { CryptographicOperations.ZeroMemory(key); }
