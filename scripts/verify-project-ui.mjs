@@ -15,16 +15,10 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import pg from "pg"
+import Database from "better-sqlite3"
+import { initializeDevelopmentSqlite } from "../lib/persistence/sqlite-development.mjs"
+import { nativeBinding } from "../lib/persistence/sqlite-runtime.mjs"
 
-const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
-assert.ok(["postgresql:", "postgres:"].includes(databaseUrl.protocol))
-assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
-const database = new pg.Client({
-  connectionString: databaseUrl.href,
-  connectionTimeoutMillis: 5_000,
-  query_timeout: 5_000,
-})
 const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
@@ -34,7 +28,10 @@ const smartServiceOnly = process.argv.includes("--smart-service")
 const token = randomBytes(32).toString("base64url")
 const children = new Set()
 const fixture = await mkdtemp(join(tmpdir(), "devstation-project-ui-"))
-const prefix = fixture.toLowerCase() + "\\"
+const sqliteFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
+const database = new Database(sqliteFile, { fileMustExist: true, timeout: 100, nativeBinding })
+database.pragma("foreign_keys = ON")
+const encryptionKey = randomBytes(32).toString("base64")
 const first = join(fixture, "First Project 日本語")
 const serviceChild = join(first, "web app")
 const second = join(fixture, "Second Project")
@@ -43,7 +40,6 @@ const large = join(fixture, "Large")
 const name = "Browser project " + randomUUID().slice(0, 8)
 let socket
 let daemon
-let connected = false
 let isolatedNextDir
 let originalClipboard
 let discardEnvironment = false
@@ -1261,16 +1257,9 @@ async function verifySmartService(id, projectPath, dialog, manual) {
 }
 
 async function verifyBrowser() {
-  await database.connect()
-  connected = true
-  assert.equal(
-    (await database.query("SELECT current_database() AS name")).rows[0].name,
-    "devstation_test"
-  )
   if (!smartServiceOnly)
     assert.equal(
-      (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
-        .rows[0].count,
+      database.prepare('SELECT COUNT(*) FROM "Project"').pluck().get(),
       0,
       "Empty test database required for empty-state assertion"
     )
@@ -1307,7 +1296,8 @@ async function verifyBrowser() {
     nextMode === "dev" ? `.next/verification-${app.port}` : undefined
   const env = {
     ...process.env,
-    DATABASE_URL: databaseUrl.href,
+    DEVSTATION_SQLITE_FILE: sqliteFile,
+    DEVSTATION_ENV_ENCRYPTION_KEY: encryptionKey,
     DAEMON_HOST: "127.0.0.1",
     DAEMON_PORT: upstream.port,
     DAEMON_URL: upstream.origin,
@@ -2144,17 +2134,16 @@ async function verifyBrowser() {
   )
   const secondServiceId = randomUUID()
   const longServiceName = "Second browser service " + "x".repeat(88)
-  await database.query(
-    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
-    [
+  database.prepare(
+    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)'
+  ).run(...[
       secondServiceId,
       id,
       longServiceName,
       "CUSTOM",
       serviceChild,
       join(serviceChild, "missing.exe"),
-    ]
-  )
+    ])
   await command("Page.reload", { ignoreCache: true })
   await see("2 configured")
   const flatRows = await evaluate(`(() => {
@@ -2874,10 +2863,9 @@ async function verifyBrowser() {
   await command("Page.reload", { ignoreCache: true })
   await see("Directory missing")
 
-  await database.query(
-    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES ($1,$2,$3,$4,$5,$6,now())',
-    [randomUUID(), id, "Browser fixture service", "CUSTOM", fixture, "unused"]
-  )
+  database.prepare(
+    'INSERT INTO "Service" ("id","projectId","name","category","workingDirectory","executable","updatedAt") VALUES (?,?,?,?,?,?,CURRENT_TIMESTAMP)'
+  ).run(...[randomUUID(), id, "Browser fixture service", "CUSTOM", fixture, "unused"])
   await command("Page.reload", { ignoreCache: true })
   await see("1 configured ·")
   await press("Edit Project")
@@ -2892,10 +2880,9 @@ async function verifyBrowser() {
   await press("Remove registration", '[role="alertdialog"]')
   await see("Remove configured services", "[role=alert]")
   await press("Cancel", '[role="alertdialog"]')
-  await database.query(
-    'DELETE FROM "Service" WHERE "projectId"=$1 AND "name"=$2',
-    [id, "Browser fixture service"]
-  )
+  database.prepare(
+    'DELETE FROM "Service" WHERE "projectId"=? AND "name"=?'
+  ).run(...[id, "Browser fixture service"])
   await press("Remove Project")
   await press("Cancel", '[role="alertdialog"]')
   assert.equal((await json(new URL("/api" + projectPath, app))).data.id, id)
@@ -3197,13 +3184,8 @@ try {
     await Promise.all([...children].map(stop))
   } finally {
     try {
-      if (connected)
-        await database.query(
-          'DELETE FROM "Project" WHERE starts_with("normalizedRootPath", $1)',
-          [prefix]
-        )
+      database.close()
     } finally {
-      await database.end()
       await rm(fixture, {
         recursive: true,
         force: true,

@@ -48,7 +48,7 @@ internal static class MaintenanceChannel
 
     internal static bool BlocksActivation(LauncherConfiguration config, LogonIdentity identity)
     {
-        if (config.Installation.Database is null) return false;
+        if (config.Installation.Generation == Guid.Empty) return false;
         var store = Store(config, identity);
         if (Locked(store)) return true;
         string journal = Path.Combine(store.JournalRoot, JournalName);

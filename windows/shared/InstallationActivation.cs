@@ -1,19 +1,21 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DevStation.Launcher;
 
 internal sealed record InstallationActivation(Guid InstallationId, Guid Generation, string RuntimeRoot,
-    string ManifestSha256, DatabaseBinding Database)
+    string ManifestSha256, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DatabaseBinding? Database = null)
 {
     internal static InstallationActivation For(Registration registration, string digest) =>
-        new(registration.InstallationId, registration.Generation, registration.RuntimeRoot, digest, registration.Database);
+        new(registration.InstallationId, registration.Generation, registration.RuntimeRoot, digest, registration.LegacyDatabase);
 
     internal static InstallationActivation Read(ConfigurationStore store, string name)
     {
         using var document = JsonDocument.Parse(store.Files.Read(Path.Combine(store.JournalRoot, name), 16 * 1024));
-        return StrictJson.Read<InstallationActivation>(document.RootElement, "installationId", "generation", "runtimeRoot",
-            "manifestSha256", "database");
+        var raw = document.RootElement;
+        string[] fields = ["installationId", "generation", "runtimeRoot", "manifestSha256"];
+        return StrictJson.Read<InstallationActivation>(raw, raw.TryGetProperty("database", out _) ? [..fields, "database"] : fields);
     }
 
     internal static string ManifestDigest(string root)

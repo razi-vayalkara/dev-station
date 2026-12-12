@@ -3,10 +3,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { test } from "node:test"
-import {
-  controlledEnvironment,
-  disposableDatabaseUrl,
-} from "../../scripts/windows-package-process.mjs"
+import { controlledEnvironment } from "../../scripts/windows-package-process.mjs"
 import {
   createManifest,
   entryPoints,
@@ -16,7 +13,6 @@ import {
   nodeRelease,
   requiredFiles,
   sqliteBinding,
-  sqliteRequiredFiles,
   runtimePath,
   verifyArchive,
   verifyManifest,
@@ -46,7 +42,7 @@ test("isolates the PowerShell module cache from the ambient environment", (t) =>
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "devstation-package-test-"))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const migrations = ["prisma/migrations/example/migration.sql"]
+  const migrations = ["prisma/sqlite/migrations/20261211120000_foundation/migration.sql"]
   const build = {
     version: "0.0.1",
     sourceCommit: "a".repeat(40),
@@ -76,10 +72,7 @@ async function fixture(t) {
   pe.writeUInt16LE(0x20b, 88)
   for (const file of [
     ...requiredFiles,
-    ...sqliteRequiredFiles,
-    ...migrations,
     ".next/static/chunks/test.js",
-    "node_modules/prisma/package.json",
   ]) {
     const path = runtimePath(root, file)
     await mkdir(dirname(path), { recursive: true })
@@ -93,7 +86,7 @@ async function fixture(t) {
       type: "module",
     })
   }
-  for (const name of ["prisma", "@prisma/client", "@prisma/adapter-pg"]) {
+  for (const name of ["@prisma/client", "@prisma/adapter-better-sqlite3"]) {
     await writeJson(runtimePath(root, `node_modules/${name}/package.json`), {
       version: build.prismaVersion,
     })
@@ -138,32 +131,6 @@ test("rejects a substituted x64 Node executable with a regenerated manifest", as
   )
 })
 
-test("restricts smoke migrations to the disposable public schema and omits credentials from input errors", () => {
-  const fixture = "postgresql://test:fixture-password@127.0.0.1:5544/devstation"
-  assert.equal(disposableDatabaseUrl(fixture, "devstation"), fixture)
-  assert.equal(
-    disposableDatabaseUrl(`${fixture}?schema=public`, "devstation"),
-    `${fixture}?schema=public`
-  )
-  for (const value of [
-    `${fixture}?schema=another_schema`,
-    `${fixture}?host=another-host`,
-    `${fixture}?schema=public&schema=other`,
-    fixture.replace("127.0.0.1", "[fixture-password]"),
-    fixture.replace("/devstation", "/another_database"),
-  ]) {
-    assert.throws(
-      () => disposableDatabaseUrl(value, "devstation"),
-      (error) => {
-        assert.match(error.message, /disposable loopback devstation URL/)
-        assert(!error.message.includes("fixture-password"))
-        assert.equal(error.input, undefined)
-        return true
-      }
-    )
-  }
-})
-
 test("rejects escaped and Windows-special manifest paths", async (t) => {
   const { root, save } = await fixture(t)
   for (const path of [
@@ -203,9 +170,8 @@ for (const [name, path] of [
   ["a runtime file", entryPoints.web.path],
   ["a native helper", helpers[0]],
   ["the launcher executable", entryPoints.launcher],
-  ["the generated Prisma client", "dist/generated/prisma/client.js"],
+  ["the generated Prisma client", "dist/generated/sqlite/client.js"],
   ["a Prisma runtime dependency", "node_modules/@prisma/client/package.json"],
-  ["the migration CLI", entryPoints.migrate.path],
 ]) {
   test(`rejects missing ${name} even after inventory regeneration`, async (t) => {
     const { root, save } = await fixture(t)

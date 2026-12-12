@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { createInterface } from "node:readline"
 import Database from "better-sqlite3"
-import pg from "pg"
 import {
   databaseEndpoint,
   installedDatabasePoolConfig,
@@ -10,7 +9,9 @@ import {
   verifyInstalledDatabaseIdentity,
 } from "../lib/persistence/installed-database.ts"
 import {
+  initializeSqliteGeneration,
   makeSqliteBackup,
+  migrateSqliteSchema,
   openActiveSqliteGeneration,
   publishSqliteGeneration,
   restoreSqliteBackup,
@@ -23,6 +24,7 @@ import { exportInstalledSqliteSnapshot } from "../lib/persistence/sqlite-legacy-
 class MaintenanceFailure extends Error {}
 
 async function migrate(input, options, checkpoint) {
+  const { default: pg } = await import("pg")
   const { environment, username, password } = input
   const endpoint = databaseEndpoint({
     host: environment.DEVSTATION_DATABASE_HOST,
@@ -112,6 +114,7 @@ async function migrate(input, options, checkpoint) {
     assert.equal(await sourceStatus(), false)
     await checkpoint("close-rollback")
     publishSqliteGeneration(options)
+    migrateSqliteSchema(options)
     assert.equal(await sourceStatus(), false)
     await checkpoint("verify-rollback")
     return { ok: true }
@@ -135,8 +138,31 @@ async function run(operation, input, checkpoint) {
       path === input.root || path === input.backupRoot,
   }
   switch (operation) {
+    case "sqlite-init":
+      initializeSqliteGeneration(options)
+      await checkpoint("fence")
+      return { ok: true }
+    case "sqlite-legacy-check": {
+      const { default: pg } = await import("pg")
+      const config = installedDatabasePoolConfig(input.environment)
+      assert.ok(config)
+      const source = new pg.Client(config)
+      try {
+        await source.connect()
+        const { rows: [identity] } = await source.query(INSTALLED_READINESS_QUERY)
+        verifyInstalledDatabaseIdentity(input.environment, identity)
+      } finally {
+        await source.end()
+      }
+      return { ok: true }
+    }
     case "sqlite-migrate":
       return migrate(input, options, checkpoint)
+    case "sqlite-upgrade":
+      await checkpoint("verify-rollback")
+      migrateSqliteSchema(options)
+      await checkpoint("verify-rollback")
+      return { ok: true }
     case "sqlite-verify":
       await checkpoint("verify-rollback")
       openActiveSqliteGeneration(options).close()

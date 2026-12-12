@@ -34,7 +34,7 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
             var build = manifest.GetProperty("build");
             var launcher = manifest.GetProperty("launcher");
             const string node = "node/node.exe", daemon = "dist/daemon/src/index.js", web = "scripts/web-server.mjs";
-            if (manifest.GetProperty("formatVersion").GetInt32() != 2 ||
+            if (manifest.GetProperty("formatVersion").GetInt32() != 3 || manifest.GetProperty("sqliteSchema").GetInt32() != 1 ||
                 entries.GetProperty("launcher").GetString() != "DevStation.exe" ||
                 entries.GetProperty("node").GetString() != node ||
                 !Entry(entries.GetProperty("daemon"), daemon, "{entry}") ||
@@ -73,7 +73,6 @@ internal sealed record RuntimePackage(string Root, string Node, string Daemon, s
                 "dist/generated/sqlite/client.js", "dist/lib/persistence/application-database.js",
                 "dist/lib/persistence/sqlite-runtime.mjs",
                 "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
-                "node_modules/prisma/build/index.js", "generated/prisma/client.ts", "dist/generated/prisma/client.js",
             ];
             foreach (string relative in executableFiles.Concat(sources))
             {

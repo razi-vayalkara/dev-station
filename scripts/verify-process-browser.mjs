@@ -8,21 +8,20 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import pg from "pg"
+import Database from "better-sqlite3"
+import { initializeDevelopmentSqlite } from "../lib/persistence/sqlite-development.mjs"
+import { nativeBinding } from "../lib/persistence/sqlite-runtime.mjs"
 import { WebSocket as NodeWebSocket } from "ws"
 
-const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
-assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
-const database = new pg.Client({
-  connectionString: databaseUrl.href,
-  connectionTimeoutMillis: 5_000,
-  query_timeout: 5_000,
-})
 const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-process-ui-"))
+const sqliteFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
+const database = new Database(sqliteFile, { fileMustExist: true, timeout: 100, nativeBinding })
+database.pragma("foreign_keys = ON")
+const encryptionKey = randomBytes(32).toString("base64")
 const projectRoot = join(fixture, "Runtime Project 日本語")
 let socket
 let nextId = 0
@@ -331,12 +330,10 @@ async function openBrowser(profile) {
 }
 
 try {
-  await database.connect()
   assert.equal(
-    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
-      .rows[0].count,
+    database.prepare('SELECT COUNT(*) FROM "Project"').pluck().get(),
     0,
-    "Empty devstation_test database required"
+    "Empty disposable SQLite database required"
   )
   await mkdir(projectRoot)
   await writeFile(join(projectRoot, "preserved.txt"), "unchanged")
@@ -344,7 +341,8 @@ try {
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
   environment = {
     ...process.env,
-    DATABASE_URL: databaseUrl.href,
+    DEVSTATION_SQLITE_FILE: sqliteFile,
+    DEVSTATION_ENV_ENCRYPTION_KEY: encryptionKey,
     DAEMON_HOST: "127.0.0.1",
     DAEMON_PORT: upstream.port,
     DAEMON_URL: upstream.origin,
@@ -1277,9 +1275,9 @@ try {
   await stop(next)
   await stop(daemon)
   for (const project of registrations.keys()) {
-    await database.query('DELETE FROM "Project" WHERE id = $1', [project])
+    database.prepare('DELETE FROM "Project" WHERE id = ?').run(project)
   }
-  await database.end().catch(() => undefined)
+  database.close()
   if (distDirectory)
     await rm(distDirectory, {
       recursive: true,

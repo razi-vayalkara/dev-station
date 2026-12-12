@@ -1,5 +1,3 @@
-import "dotenv/config"
-
 import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
@@ -20,7 +18,9 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import pg from "pg"
+import Database from "better-sqlite3"
+import { initializeDevelopmentSqlite } from "../dist/lib/persistence/sqlite-development.mjs"
+import { nativeBinding } from "../dist/lib/persistence/sqlite-runtime.mjs"
 import { WebSocket as NodeWebSocket } from "ws"
 import { pressureProgram, verifyTcp } from "./verify-logs-tcp.mjs"
 import {
@@ -29,13 +29,6 @@ import {
   verifyKeepAlive,
 } from "./verify-http-reception.mjs"
 
-const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
-assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
-const database = new pg.Client({
-  connectionString: databaseUrl.href,
-  connectionTimeoutMillis: 5_000,
-  query_timeout: 5_000,
-})
 const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
@@ -67,6 +60,8 @@ const nativeDesktop =
   nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
 const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
+const databaseFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
+const database = new Database(databaseFile, { fileMustExist: true, timeout: 100, nativeBinding })
 const terminalTrace = packaged && (terminalDelete || terminalExecution)
 const traceImport = terminalTrace
   ? [
@@ -676,13 +671,7 @@ async function verifyCombinedTerminalAndLogs(logsPath) {
 }
 
 try {
-  await database.connect()
-  assert.equal(
-    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
-      .rows[0].count,
-    0,
-    "Empty devstation_test database required"
-  )
+  assert.equal(database.prepare('SELECT count(*) FROM "Project"').pluck().get(), 0)
   await mkdir(projectRoot, { recursive: true })
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
@@ -690,7 +679,8 @@ try {
     nextMode === "dev" ? `.next/verification-${app.port}` : undefined
   const environment = {
     ...process.env,
-    DATABASE_URL: databaseUrl.href,
+    DEVSTATION_SQLITE_FILE: databaseFile,
+    DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     DAEMON_HOST: "127.0.0.1",
     DAEMON_PORT: upstream.port,
     DAEMON_URL: upstream.origin,
@@ -973,6 +963,7 @@ try {
       trace: (role, type, data) =>
         requestTrace(role === "web" ? next : daemon, type, data),
     })
+    process.env.DEVSTATION_SQLITE_FILE = databaseFile
     await verifyNativeProbeControls(
       probes,
       root,
@@ -4910,9 +4901,9 @@ try {
   await Promise.all([cleanup(() => stop(next)), cleanup(() => stop(daemon))])
   if (projectId)
     await cleanup(() =>
-      database.query('DELETE FROM "Project" WHERE id = $1', [projectId])
+      database.prepare('DELETE FROM "Project" WHERE id = ?').run(projectId)
     )
-  await cleanup(() => database.end())
+  await cleanup(() => database.close())
   await cleanup(() =>
     rm(fixture, {
       recursive: true,

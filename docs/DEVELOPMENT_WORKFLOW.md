@@ -2,13 +2,13 @@
 
 ## Service environment setup
 
-After deploying the reviewed Prisma migration to both databases, run `npx.cmd tsx scripts/provision-environment-key.ts` to add a dedicated encryption key to ignored `.env`. The script refuses key generation if encrypted rows already exist. Back up the key securely. Run `npx.cmd tsx scripts/audit-service-port-config.ts development` and `... test` before `npx.cmd tsx scripts/migrate-service-port-config.ts development` and `... test`; these scripts report counts and blockers without printing values. Never reset databases to apply this change.
+For development, use a separate SQLite file and generate the environment encryption key as described in [application database operations](DATABASE.md#development). Browser and integration fixtures create their own disposable SQLite files.
 
 Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
 
 ## Runtime-hardening verification
 
-The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, test database rows, native processes, listeners, and temporary project directory during cleanup.
+The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, the disposable SQLite database, native processes, listeners, and temporary project directory during cleanup.
 
 For changes affecting runtime hardening across the app, daemon, persistence, or native tooling, choose coverage for each affected boundary using the checks below and the relevant phase record. Keep generated Prisma output, native executables, browser profiles, terminal transcripts, and verification fixtures out of commits.
 
@@ -97,7 +97,7 @@ Choose local checks from the changed behavior and direct dependencies. Use exist
 | Documentation or agent instructions | Review the diff, links, and runnable examples. Run `git diff --check`.                                                                                                                  |
 | Frontend                            | Run `npm.cmd run typecheck` and `npm.cmd run lint -- <changed files>`. Run `npm.cmd run build` for build or runtime boundaries and exercise changed interactions in the UI.             |
 | Daemon or Windows-native behavior   | Use `npm.cmd run daemon:typecheck` and the relevant existing daemon tests. Use the native build and Windows fixture when behavior crosses a native boundary.                            |
-| Persistence or migrations           | Use the focused persistence tests and Prisma checks for the affected contract. Run integration coverage on the disposable `devstation_test` database when queries or migrations change. |
+| Persistence or migrations           | Use the focused persistence tests and Prisma checks for the affected contract. Run integration coverage on a disposable SQLite database when queries or migrations change. |
 | Installer or packaging              | Use `npm.cmd run test:package` or the relevant audit or lifecycle profile below, according to the affected boundary.                                                                    |
 
 Expand verification for shared contracts, dependency updates, security-sensitive behavior, and cross-component changes. Run a broader suite when focused checks leave material coverage gaps. Use supported Windows environments for Windows-specific behavior.
@@ -114,30 +114,8 @@ For a docs-only PR, confirm `CI profile docs` in **Select CI verification**. Bot
 
 ## Pull request preparation
 
-For PR-35 maintenance verification, build the Windows package and point the installer builder at its verified manifest digest. Run the disposable maintenance fixture on a standard-user Windows session. The harness provisions a new loopback cluster and isolates installation paths, Windows registration, shortcuts, and the browser profile. The separate backup regression compares a populated fixture database with an isolated restore. See the exact commands and outstanding acceptance in [PR-35](prs/PR-35-windows-installer.md#e-maintenance-lifecycle).
+Build the Windows runtime and point the installer builder at its verified manifest digest. Use a standard-user Windows session with supported Chrome.
 
-Run `npm.cmd run package:windows:installer:verify -- audit --manifest-sha256 <digest>` after compiling. Use `-- foundation` for the sentinel suite or `-- run --profile <profile> --major <17|18>` for an isolated database or maintenance job. Use `--download-compiler` for a cold compiler cache and `--upgrade-runtime dist/package/windows-x64-fixture-0.0.2` for the versioned upgrade profiles. The full profile list and hosted job budgets are in the [Stage F record](prs/PR-35-windows-installer.md#f-ci-and-acceptance).
+Run npm.cmd run package:windows:installer:verify with audit and the manifest digest to verify the embedded archive. Use foundation for the isolated installer foundation checks. Run the lifecycle profiles fresh, compatible, recovery, and consent with disposable installations. Use --upgrade-runtime for compatible and recovery. Use legacy with --major 17 or 18 only for the disposable PostgreSQL migration tests.
 
-For interactive acceptance, use the hash-verified unsigned Setup artifact on a disposable standard-user Windows 11 system with supported Chrome and a DBA-authorized PostgreSQL connection. Review the database and workload changes presented by Setup. After activation, start DevStation using either Windows shortcut. Use the matching or newer installer for maintenance, and Windows Apps & Features for the registered uninstaller. The uninstaller preserves the database and private user configuration. Follow the [DBA backup, migration and recovery procedure](DATABASE.md#windows-installer-maintenance-backups) before a schema-changing upgrade.
-
-A pull request description should state:
-
-- the immediate dependency/base branch;
-- scope and explicit non-goals;
-- key implementation decisions;
-- screenshots or recordings for visible UI changes in relevant themes/viewports;
-- verification commands and results;
-- migrations, security implications, risks, and unresolved follow-ups;
-- impact on descendant branches in the stack.
-
-When an ancestor changes, rebase or otherwise update descendants deliberately, verify the resulting diff against the new base, and rerun relevant checks. Do not change a stacked pull request to target `main` merely to simplify the graph.
-
-## Merge policy
-
-- No automatic merges.
-- No direct implementation pushes to `main`.
-- Merge in dependency order after explicit review.
-- After an ancestor merges, update the next pull request base/branch carefully so its diff contains only its own phase.
-- Delete branches only after their work is merged and no descendant still depends on them.
-
-For PR-09 terminal verification on Windows, run `node scripts/verify-logs-browser.mjs --terminal-final` against the compiled daemon and production web build; set `DEVSTATION_NEXT_MODE=dev` for the supported development entry point. This fixture uses a visible Microsoft Edge window and the actual Windows clipboard. It restores the original text clipboard value at cleanup when Edge remains available. Run daemon tests with `npx.cmd tsx --test --test-concurrency=2 tests/daemon/*.test.ts` to keep the inherited paused SSE timing fixture isolated from concurrent browser pressure. The terminal fixture creates only isolated test sessions and uses `devstation_test`.
+For interactive acceptance, use the hash-verified unsigned Setup artifact. Start DevStation through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.

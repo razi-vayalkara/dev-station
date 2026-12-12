@@ -214,13 +214,13 @@ export async function verifyProductionInstallerManifest(manifest) {
     (await readJson(versionFile)).version,
     "Production installer requires the checkout package version"
   )
-  const tracked = await run("git", ["ls-files", "--", "prisma/migrations"], {
+  const tracked = await run("git", ["ls-files", "--", "prisma/sqlite/migrations"], {
     cwd: installerRoot,
     capture: true,
   })
   const migrations = tracked
     .split(/\r?\n/)
-    .filter((path) => /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(path))
+    .filter((path) => /^prisma\/sqlite\/migrations\/[^/]+\/migration\.sql$/.test(path))
     .sort()
   assert.deepEqual(
     manifest.build.migrations,
@@ -232,9 +232,7 @@ export async function verifyProductionInstallerManifest(manifest) {
   )
   for (const path of [
     ...migrations,
-    "prisma/migrations/migration_lock.toml",
-    "prisma/schema.prisma",
-    "scripts/windows-installer-schema.json",
+    "prisma/sqlite/migrations/migration_lock.toml",
   ])
     assert.equal(
       files.get(path),
@@ -261,15 +259,8 @@ async function verifyBuildCheckout() {
     "windows/installer/postgresql-toolchain.json",
     ".github/workflows/ci.yml",
     "scripts/verify-windows-installer-foundation.mjs",
-    "scripts/verify-windows-installer-database.mjs",
-    "scripts/verify-windows-installer-config.mjs",
     "scripts/verify-windows-installer-lifecycle.mjs",
-    "scripts/windows-installer-database.mjs",
-    "scripts/windows-installer-migrations.mjs",
-    "scripts/windows-installer-schema.json",
-    "prisma7.installer.config.ts",
     "lib/persistence/installed-database.ts",
-    "lib/persistence/client.ts",
     "lib/persistence/environment-crypto.ts",
     "daemon/src/process/environment.ts",
     "daemon/src/services/readiness.ts",
@@ -289,7 +280,6 @@ async function verifyBuildCheckout() {
     "windows/installer/helper/MaintenanceLifecycle.cs",
     "windows/installer/helper/EnvironmentKeyBackup.cs",
     "windows/installer/helper/AccountRecovery.cs",
-    "windows/installer/helper/SchemaUpgrade.cs",
     "windows/installer/helper/InstalledShortcut.cs",
     "windows/installer/helper/ProvisioningClient.cs",
     "windows/installer/bridge/DevStation.SetupBridge.cpp",

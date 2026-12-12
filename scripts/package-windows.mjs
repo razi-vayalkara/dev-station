@@ -206,7 +206,6 @@ async function obtainNode(work, stage) {
 async function installRuntime(stage, npm, metadata, lock, env) {
   const dependencies = {
     ...metadata.dependencies,
-    prisma: metadata.devDependencies.prisma,
     // Next's server trace references semver/package.json from the locked tree.
     semver: lock.packages["node_modules/semver"].version,
   }
@@ -222,7 +221,9 @@ async function installRuntime(stage, npm, metadata, lock, env) {
   }
   await writeJson(join(stage, "package.json"), runtime)
   await writeJson(join(stage, "package-lock.json"), lock)
-  const options = ["--omit=dev", "--no-audit", "--no-fund", "--no-bin-links"]
+  // Prisma Client has an optional CLI peer. Build tools are installed in the
+  // workspace, while this separate package keeps its explicit runtime roots.
+  const options = ["--omit=dev", "--legacy-peer-deps", "--no-audit", "--no-fund", "--no-bin-links"]
   await npm(
     [
       "install",
@@ -256,10 +257,9 @@ async function installRuntime(stage, npm, metadata, lock, env) {
     )
   }
   await npm(["ci", "--ignore-scripts", ...options], stage, env)
-  // Both platform binaries come from the locked workspace installation.
+  // The native binding comes from the locked workspace installation.
   // The staged SQLite addon is checked against its pinned digest before promotion.
   await copy(root, stage, sqliteBinding)
-  await copy(root, stage, "node_modules/@prisma/engines/schema-engine-windows.exe")
   const installed = []
   for (const [path, pkg] of Object.entries(projection.packages)) {
     if (!path || pkg.dev) continue
@@ -296,13 +296,8 @@ async function installRuntime(stage, npm, metadata, lock, env) {
 async function stageSource(stage) {
   const pending = [
     entryPoints.web.path,
-    entryPoints.migrate.config,
     "next.config.ts",
-    "prisma7.installer.config.ts",
-    "scripts/windows-installer-database.mjs",
     "scripts/windows-sqlite-maintenance.mjs",
-    "scripts/windows-installer-migrations.mjs",
-    "scripts/windows-installer-schema.json",
   ]
   const seen = new Set(["package.json"])
   while (pending.length) {
@@ -490,7 +485,6 @@ try {
     npm_config_userconfig: join(work, "empty-user.npmrc"),
     npm_config_globalconfig: join(work, "empty-global.npmrc"),
     DOTENV_CONFIG_PATH: join(work, "no-build-env"),
-    DATABASE_URL: "postgresql://build@127.0.0.1:1/devstation?schema=public",
     __NEXT_PROCESSED_ENV: "true",
   }
   const npm = (args, cwd = root, environment = env, capture = false) =>
@@ -523,8 +517,6 @@ try {
   await npm(["run", "build"])
   await checkSourceStatus("after the web build")
   await stageSource(stage)
-  for (const path of await fileList(root, "generated/prisma"))
-    await copy(root, stage, path)
   for (const path of await fileList(daemon)) {
     await copy(daemon, join(stage, "dist"), path)
   }
@@ -545,10 +537,7 @@ try {
   }
   for (const path of await fileList(root, "prisma")) {
     if (
-      path === "prisma/schema.prisma" ||
-      path.startsWith("prisma/sqlite/migrations/") ||
-      path === "prisma/migrations/migration_lock.toml" ||
-      /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(path)
+      path.startsWith("prisma/sqlite/migrations/")
     ) {
       await copy(root, stage, path)
     }
@@ -558,7 +547,7 @@ try {
     fileURLToPath(new URL("./windows-runtime.env.example", import.meta.url)),
     join(stage, "runtime.env.example")
   )
-  const migrations = (await fileList(stage, "prisma/migrations")).filter(
+  const migrations = (await fileList(stage, "prisma/sqlite/migrations")).filter(
     (path) => path.endsWith("/migration.sql")
   )
   await stageWindowsLauncher(root, stage, metadata.version, { env, signal })
@@ -616,7 +605,7 @@ try {
         (name) => !["shadcn", "tw-animate-css"].includes(name)
       ),
       nextTrace: ["semver"],
-      migration: ["prisma", "dotenv"],
+      legacyMaintenance: ["pg"],
     },
     dependencies,
     excludedEmbeddedPostgres,

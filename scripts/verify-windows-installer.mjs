@@ -14,7 +14,6 @@ import { parseArgs } from "node:util"
 import {
   artifactDirectory,
   artifactName,
-  discoverBridgeCompiler,
   installerPayloadFiles,
   verifiedInstallerInput,
   verifyBridgeCompiler,
@@ -23,7 +22,6 @@ import {
 } from "./package-windows-installer.mjs"
 import {
   checkInstallerToken,
-  installerOpenSsl,
   measureInstallerJob,
   withPostgresTools,
 } from "./windows-installer-fixtures.mjs"
@@ -51,7 +49,6 @@ const {
     "upgrade-manifest-sha256": { type: "string" },
     profile: { type: "string" },
     bin: { type: "string" },
-    openssl: { type: "string" },
     "download-compiler": { type: "boolean" },
   },
 })
@@ -230,20 +227,11 @@ async function transfer() {
 }
 
 const profiles = {
-  database: [
-    ["--backup-regression", "--secure-config"],
-    ["--schema-upgrade-regression"],
-    ["--interrupt-migration-regression"],
-  ],
-  fresh: [["--installer-fresh-only"]],
-  publication: [["--installer-interruption-only"]],
-  compatible: [["--installer-maintenance", "--compatible-only"]],
-  schema: [
-    ["--installer-maintenance", "--compiled-schema-upgrade", "--schema-only"],
-  ],
-  retention: [["--installer-maintenance", "--retention-only"]],
-  rollback: [["--installer-maintenance", "--rollback-only"]],
-  consent: [["--installer-maintenance", "--consent-only"]],
+  fresh: ["fresh", "publication"],
+  compatible: ["compatible"],
+  recovery: ["retention", "rollback"],
+  consent: ["consent"],
+  legacy: [],
 }
 
 if (mode === "export-runtime" || mode === "import-runtime") await transfer()
@@ -272,7 +260,7 @@ else
       Object.hasOwn(profiles, values.profile),
       "Unknown installer verification profile"
     )
-    const withUpgrade = ["compatible", "rollback", "schema"].includes(
+    const withUpgrade = ["compatible", "recovery"].includes(
       values.profile
     )
     assert(
@@ -286,33 +274,20 @@ else
         resolve(values["upgrade-runtime"]),
         values["upgrade-manifest-sha256"]
       )
-    const { compilerDir } = await discoverBridgeCompiler(root)
-    const openssl = await installerOpenSsl(
-      values.openssl,
-      join(compilerDir, "dumpbin.exe")
-    )
-    await withPostgresTools(root, values.major, values.bin, async (bin) => {
-      for (const args of profiles[values.profile]) {
-        const sourceOnly =
-          args.includes("--schema-upgrade-regression") ||
-          args.includes("--interrupt-migration-regression")
-        const target = [
-          join(root, "scripts/verify-windows-installer-database.mjs"),
-          "--bin",
-          bin,
-          "--major",
-          values.major,
-          "--openssl",
-          openssl,
-        ]
-        if (!sourceOnly) target.push("--runtime", runtime)
-        if (args.includes("--secure-config"))
-          target.push(...args, join(runtime, "installer/DevStation.Setup.exe"))
-        else target.push(...args)
-        if (withUpgrade)
-          target.push("--upgrade-runtime", resolve(values["upgrade-runtime"]))
-        if (values["download-compiler"]) target.push("--download-compiler")
-        await run(process.execPath, target, { cwd: root, timeout: 45 * 60_000 })
-      }
-    })
+    if (values.profile === "legacy") {
+      await withPostgresTools(root, values.major, values.bin, async (bin) => {
+        await run(process.execPath, [join(root, "scripts/verify-legacy-sqlite.mjs"), bin, runtime], {
+          cwd: root,
+          timeout: 10 * 60_000,
+        })
+      })
+      return
+    }
+    for (const profile of profiles[values.profile]) {
+      const target = [join(root, "scripts/verify-sqlite-installer.mjs"), profile, runtime]
+      if (["compatible", "rollback"].includes(profile))
+        target.push(resolve(values["upgrade-runtime"]))
+      if (values["download-compiler"]) target.push("--download-compiler")
+      await run(process.execPath, target, { cwd: root, timeout: 30 * 60_000 })
+    }
   }, [root, process.env.LOCALAPPDATA])

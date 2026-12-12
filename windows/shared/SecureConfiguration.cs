@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace DevStation.Launcher;
@@ -96,31 +97,36 @@ internal sealed record DatabaseBinding(DatabaseSelection Selection, string Clust
 }
 
 internal sealed record Registration(int SchemaVersion, Guid InstallationId, string RuntimeRoot, int WebPort, int DaemonPort,
-    Guid Generation, DatabaseBinding Database)
+    Guid Generation, [property: JsonPropertyName("database"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DatabaseBinding? LegacyDatabase = null)
 {
+    internal bool NativeSqlite => SchemaVersion == 3;
+    internal DatabaseBinding Database => LegacyDatabase ?? throw new InvalidDataException();
+
     internal void Check()
     {
-        if (SchemaVersion != 2 || InstallationId == Guid.Empty || Generation == Guid.Empty ||
+        if (SchemaVersion is not (2 or 3) || (LegacyDatabase is null) != NativeSqlite || InstallationId == Guid.Empty || Generation == Guid.Empty ||
             WebPort is < 1 or > 65535 || DaemonPort is < 1 or > 65535 || WebPort == DaemonPort ||
             !string.Equals(SafePaths.Canonical(RuntimeRoot), RuntimeRoot, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();
-        Database.Check(InstallationId);
+        LegacyDatabase?.Check(InstallationId);
     }
 
     internal static Registration Read(JsonElement value)
     {
-        StrictJson.Fields(value, "schemaVersion", "installationId", "runtimeRoot", "webPort", "daemonPort", "generation", "database");
+        int version = value.GetProperty("schemaVersion").GetInt32();
+        string[] fields = ["schemaVersion", "installationId", "runtimeRoot", "webPort", "daemonPort", "generation"];
+        StrictJson.Fields(value, version == 3 ? fields : [..fields, "database"]);
         return new(value.GetProperty("schemaVersion").GetInt32(), value.GetProperty("installationId").GetGuid(),
             StrictJson.Text(value, "runtimeRoot", 1024), value.GetProperty("webPort").GetInt32(),
             value.GetProperty("daemonPort").GetInt32(), value.GetProperty("generation").GetGuid(),
-            DatabaseBinding.Read(value.GetProperty("database")));
+            version == 3 ? null : DatabaseBinding.Read(value.GetProperty("database")));
     }
 }
 
 internal sealed record RuntimeSecrets(int SchemaVersion, Guid InstallationId, Guid Generation, string RegistrationSha256,
-    string RuntimePassword, string DaemonAuthToken, string EnvironmentEncryptionKey)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RuntimePassword, string DaemonAuthToken, string EnvironmentEncryptionKey)
 {
-    internal static bool IsToken(string token) => token is not null && Regex.IsMatch(token, @"\A[a-zA-Z0-9_-]{32,128}\z");
+    internal static bool IsToken(string? token) => token is not null && Regex.IsMatch(token, @"\A[a-zA-Z0-9_-]{32,128}\z");
     internal static void CheckEnvironmentKey(string encoded)
     {
         if (encoded is null || encoded.Length != 44) throw new InvalidDataException();
@@ -134,8 +140,9 @@ internal sealed record RuntimeSecrets(int SchemaVersion, Guid InstallationId, Gu
 
     internal void Check(Registration registration, byte[] metadata)
     {
-        if (SchemaVersion != 2 || InstallationId != registration.InstallationId || Generation != registration.Generation ||
-            RegistrationSha256 != StrictJson.Digest(metadata) || !IsToken(RuntimePassword) ||
+        if (SchemaVersion != registration.SchemaVersion || InstallationId != registration.InstallationId || Generation != registration.Generation ||
+            RegistrationSha256 != StrictJson.Digest(metadata) ||
+            (registration.NativeSqlite ? RuntimePassword is not null : !IsToken(RuntimePassword)) ||
             !IsToken(DaemonAuthToken) || DaemonAuthToken.Length < 43)
             throw new InvalidDataException();
         CheckEnvironmentKey(EnvironmentEncryptionKey);
@@ -228,17 +235,22 @@ internal sealed class ConfigurationStore(string root, SecurityIdentifier user)
         try
         {
             using var secrets = JsonDocument.Parse(clear);
-            var credentials = StrictJson.Read<RuntimeSecrets>(secrets.RootElement, "schemaVersion", "installationId", "generation",
-                "registrationSha256", "runtimePassword", "daemonAuthToken", "environmentEncryptionKey");
+            var raw = secrets.RootElement;
+            string[] fields = ["schemaVersion", "installationId", "generation", "registrationSha256", "daemonAuthToken", "environmentEncryptionKey"];
+            StrictJson.Fields(raw, registration.NativeSqlite ? fields : [..fields, "runtimePassword"]);
+            var credentials = new RuntimeSecrets(raw.GetProperty("schemaVersion").GetInt32(), raw.GetProperty("installationId").GetGuid(),
+                raw.GetProperty("generation").GetGuid(), StrictJson.Text(raw, "registrationSha256", 64),
+                registration.NativeSqlite ? null : StrictJson.Text(raw, "runtimePassword", 128),
+                StrictJson.Text(raw, "daemonAuthToken", 128), StrictJson.Text(raw, "environmentEncryptionKey", 44));
             credentials.Check(registration, metadata);
-            return new(registration, credentials, CaFile(registration.Database.Selection));
+            return new(registration, credentials, registration.LegacyDatabase is { } legacy ? CaFile(legacy.Selection) : null);
         }
         finally { CryptographicOperations.ZeroMemory(clear); }
     }
 
     // The caller holds the configuration lease. Immutable generations are visible
     // to readers only after replacement of the single selector.
-    internal void Commit(Registration registration, string password, string token, string key)
+    internal void Commit(Registration registration, string? password, string token, string key)
     {
         registration.Check();
         if (HasCurrent)
@@ -248,7 +260,8 @@ internal sealed class ConfigurationStore(string root, SecurityIdentifier user)
                 current.Registration.RuntimeRoot != registration.RuntimeRoot ||
                 current.Registration.WebPort != registration.WebPort ||
                 current.Registration.DaemonPort != registration.DaemonPort ||
-                current.Registration.Database != registration.Database ||
+                current.Registration.LegacyDatabase != registration.LegacyDatabase ||
+                current.Registration.SchemaVersion != registration.SchemaVersion ||
                 current.Secrets.RuntimePassword != password || current.Secrets.DaemonAuthToken != token ||
                 current.Secrets.EnvironmentEncryptionKey != key)
                 throw new InvalidDataException();
@@ -258,7 +271,7 @@ internal sealed class ConfigurationStore(string root, SecurityIdentifier user)
         if (PrivateFiles.Exists(directory)) throw new InvalidDataException();
         Files.EnsureDirectory(directory);
         byte[] metadata = StrictJson.Write(registration);
-        var secrets = new RuntimeSecrets(2, registration.InstallationId, registration.Generation,
+        var secrets = new RuntimeSecrets(registration.SchemaVersion, registration.InstallationId, registration.Generation,
             StrictJson.Digest(metadata), password, token, key);
         secrets.Check(registration, metadata);
         byte[] plaintext = StrictJson.Write(secrets);

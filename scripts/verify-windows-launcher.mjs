@@ -18,11 +18,9 @@ import { join, resolve } from "node:path"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
-import pg from "pg"
 import { WebSocket } from "ws"
 import {
   controlledEnvironment,
-  disposableDatabaseUrl,
   powershell,
   run,
   system32,
@@ -48,10 +46,7 @@ assert(positionals.length <= 1, "Supply at most one package path.")
 assert.match(values["warm-cycles"], /^(?:[1-9]|10)$/)
 const warmCycles = Number(values["warm-cycles"])
 const source = resolve(positionals[0] ?? "dist/package/windows-x64")
-const database = disposableDatabaseUrl(
-  process.env.DEVSTATION_PACKAGE_DATABASE_URL,
-  "devstation"
-)
+const legacyFixtureUrl = "postgresql://fixture:unused@127.0.0.1:1/devstation"
 const chrome = join(
   process.env.ProgramFiles,
   "Google/Chrome/Application/chrome.exe"
@@ -94,7 +89,7 @@ async function ports() {
 async function fixture(
   webPort,
   daemonPort,
-  databaseUrl = database,
+  databaseUrl = legacyFixtureUrl,
   runtime = root
 ) {
   return provisionFixture(
@@ -103,7 +98,9 @@ async function fixture(
     runtime,
     webPort,
     daemonPort,
-    databaseUrl
+    databaseUrl,
+    { ...process.env, DEVSTATION_ENV_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64") },
+    runtime === root
   )
 }
 
@@ -615,7 +612,7 @@ async function smoke() {
     await expectStartupStatus(missing, "INVALID_CONFIGURATION")
     const invalid = await fixture(web, daemon)
     await writeFile(
-      join(invalid.path, "Config", "secrets.bin"),
+      join(invalid.path, "Config", "current.json"),
       "invalid DPAPI data"
     )
     await expectStartupStatus(launch(invalid), "INVALID_CONFIGURATION")
@@ -623,14 +620,14 @@ async function smoke() {
     await mkdir(partial)
     const copiedExe = join(partial, "DevStation.exe")
     await copyFile(executable, copiedExe)
-    const missingRuntime = await fixture(web, daemon, database, partial)
+    const missingRuntime = await fixture(web, daemon, legacyFixtureUrl, partial)
     missingRuntime.executable = copiedExe
     await expectMissingRuntime(copiedExe, missingRuntime, launch)
     console.log("PASS missing and corrupt configuration and missing runtime")
 
-    const occupied = await reserve()
+    const collision = await fixture(web, daemon)
+    const occupied = await reserve(web)
     try {
-      const collision = await fixture(occupied.address().port, daemon)
       await expectStartupStatus(launch(collision), "PORT_OCCUPIED")
       assert.match(await log(collision), /PORT_OCCUPIED/)
       assert.equal(occupied.listening, true)
@@ -657,19 +654,10 @@ async function smoke() {
     }
     console.log("PASS post-preflight bind race and owned startup rollback")
 
-    const unused = await reserve()
-    const offline = new URL(database)
-    offline.port = String(unused.address().port)
-    await new Promise((done) => unused.close(done))
-    const unreachable = await fixture(web, daemon, offline.href)
-    await expectStartupStatus(
-      launch(unreachable),
-      "DATABASE_NOT_READY",
-      1,
-      70_000
-    )
-    assert.match(await log(unreachable), /DATABASE_NOT_READY/)
-    console.log("PASS unreachable PostgreSQL and startup rollback")
+    const unavailable = await fixture(web, daemon)
+    await writeFile(join(unavailable.path, "Config", "Setup", "sqlite-selection.bin"), "damaged")
+    await expectStartupStatus(launch(unavailable), "SQLITE_RECOVERY_REQUIRED", 1, 70_000)
+    console.log("PASS damaged SQLite selection and startup rollback")
   }
 
   const config = await fixture(web, daemon)
@@ -804,42 +792,9 @@ async function smoke() {
   const cancelled = await browserPost("preview", {})
   assert.equal(cancelled.status, 200)
   assert.equal(cancelled.data.workload.terminals.count, 1)
-  const observer = new pg.Client({ connectionString: database })
-  await observer.connect()
-  async function databasePeers() {
-    const { rows } = await observer.query(
-      "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid()"
-    )
-    return rows.map(({ pid }) => pid)
-  }
-  await withSmokeCleanup(
-    async () => {
-      const pools = await eventually(
-        async () => {
-          await internal(config, "/api/projects")
-          const active = await databasePeers()
-          return active.length ? active : undefined
-        },
-        "a live daemon database connection",
-        3000
-      )
-      assert.equal(
-        (
-          await browserPost("confirm", {
-            confirmationId: fresh.data.confirmationId,
-          })
-        ).status,
-        202
-      )
-      assert.equal((await controller.exit)[0], 0)
-      await gone([first.web.pid, first.daemon.pid, shellPid, ...servicePids])
-      await eventually(async () => {
-        const remaining = await databasePeers()
-        return pools.every((pid) => !remaining.includes(pid))
-      }, "daemon database connections to close while PostgreSQL stays available")
-    },
-    () => observer.end()
-  )
+  assert.equal((await browserPost("confirm", { confirmationId: fresh.data.confirmationId })).status, 202)
+  assert.equal((await controller.exit)[0], 0)
+  await gone([first.web.pid, first.daemon.pid, shellPid, ...servicePids])
   assert.match(await log(config), /GRACEFUL_CLEANUP_VERIFIED/)
   console.log(
     "PASS forged peer rejection, real Chrome authorization, changed-workload confirmation, PowerShell execution and graceful cleanup"

@@ -6,6 +6,7 @@ import {
   lstat,
   mkdir,
   readFile,
+  readdir,
   realpath,
   rm,
   writeFile,
@@ -14,7 +15,7 @@ import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import pg from "pg"
+import Database from "better-sqlite3"
 import { WebSocket } from "ws"
 import {
   buildSetupBridge,
@@ -27,7 +28,7 @@ import {
   verifiedInstallerInput,
   withInstallerWorkspace,
 } from "./package-windows-installer.mjs"
-import { powershell, run, system32 } from "./windows-package-process.mjs"
+import { controlledEnvironment, powershell, run, system32 } from "./windows-package-process.mjs"
 import { manifestName, sha256 } from "./windows-package-runtime.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
 
@@ -199,19 +200,12 @@ export async function installerFixtureState(fixture, action = "read") {
 }
 
 export async function verifyInstallerLifecycle({
-  admin,
-  primary,
-  caFile,
-  wrongCa,
   runtimeRoot,
   major,
   freshOnly = false,
-  sqliteCutover = false,
-  interruptionOnly = false,
+  verifySqliteRestore = false,
   maintenance = false,
   upgradeRuntime,
-  schemaUpgrade,
-  schemaOnly = false,
   retentionOnly = false,
   rollbackOnly = false,
   compatibleOnly = false,
@@ -237,18 +231,17 @@ export async function verifyInstallerLifecycle({
   )
   const launcher = join(install, "DevStation.exe")
   const marker = join(original.root, "Config", "Setup", "activation.json")
-  const database =
-    major === "18"
-      ? freshOnly || interruptionOnly
-        ? "devstation"
-        : "stage_d_default_install"
-      : "stage_d_unicode_install"
-  const databaseExists = async () =>
-    (
-      await admin.query("SELECT 1 FROM pg_database WHERE datname=$1", [
-        database,
-      ])
-    ).rowCount
+  const storageRoot = join(original.root, "State", "SQLite")
+  const fileForFixture = async () => {
+    const directories = await readdir(storageRoot)
+    assert.equal(directories.length, 1)
+    assert.match(directories[0], /^[a-f0-9]{32}$/)
+    const folder = join(storageRoot, directories[0])
+    const name = (await readdir(folder)).find((entry) => /^[a-f0-9-]{36}\.sqlite$/.test(entry))
+    assert.ok(name)
+    return join(folder, name)
+  }
+  const databaseExists = async () => +(await exists(storageRoot))
   assert.equal(await databaseExists(), 0)
   await withInstallerWorkspace(async (workspace) => {
     const head = (
@@ -395,30 +388,19 @@ export async function verifyInstallerLifecycle({
     async function begin(
       label,
       {
-        password = primary.password,
         mode = "install",
         pause = "none",
         maintain = false,
         selected = build,
         checkFinish = false,
-        schema,
-        certificate = caFile,
       } = {}
     ) {
       const contents =
         [
-          major === "17" ? "localhost" : primary.host,
-          primary.port,
-          primary.user,
-          password,
-          database,
-          major === "17" ? certificate : "",
-          "",
+          "unused", "0", "unused", "", "", "", "",
           mode,
           pause,
-          schema?.receipt ?? "",
-          schema?.archive ?? "",
-          schema?.passphrase ?? "",
+          "", "", "",
           "end",
         ].join("\r\n") + "\r\n"
       const server = createServer((socket) => {
@@ -441,7 +423,17 @@ export async function verifyInstallerLifecycle({
           "/LOG=" + log,
           ...(major === "17" ? ["/DIR=" + install] : []),
         ],
-        { cwd: workspace, stdio: "ignore", windowsHide: false }
+        {
+          cwd: workspace,
+          env: {
+            ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+              !/^(PATH$|PG|DEVSTATION_|DAEMON_|(?:TEST_)?DATABASE_URL$|NODE_|PRISMA_)/i.test(key)
+            )),
+            PATH: controlledEnvironment(workspace).PATH,
+          },
+          stdio: "ignore",
+          windowsHide: false,
+        }
       )
       const exited = once(child, "exit").then(([code]) => code)
       const logs = () => readFile(log, "utf8").catch(() => "")
@@ -490,37 +482,6 @@ export async function verifyInstallerLifecycle({
     await withSmokeCleanup(
       async () => {
         let initial
-        if (interruptionOnly && major === "17") {
-          assert(
-            wrongCa,
-            "Publication verification requires a wrong-CA fixture"
-          )
-          const rejected = await begin("wrong-tls-ca", {
-            certificate: wrongCa,
-            mode: "reject",
-          })
-          await rejected.observe(
-            "disposable preview declined DB_TLS_VERIFICATION_FAILED"
-          )
-          await rejected.exited
-          assert(!(await exists(marker)) && !(await exists(launcher)))
-          assert.equal(await databaseExists(), 0)
-        }
-        if (!freshOnly && !interruptionOnly) {
-          const wrong = await begin("wrong-password", {
-            password: randomUUID(),
-            mode: "reject",
-          })
-          await wrong.observe(
-            "disposable preview declined DB_AUTHENTICATION_FAILED"
-          )
-          await wrong.exited
-          assert(!(await exists(marker)))
-          const cancel = await begin("cancel", { mode: "cancel" })
-          await cancel.observe("disposable authorization cancelled")
-          await cancel.exited
-          assert.equal(await databaseExists(), 0)
-        }
         if (!freshOnly) {
           initial = await begin("interrupt", { pause: "desktop" })
           await initial.observe("verified runtime readiness")
@@ -539,7 +500,10 @@ export async function verifyInstallerLifecycle({
         const acceptance = await state()
         const binding = JSON.parse(await readFile(marker, "utf8"))
         assert.equal(binding.runtimeRoot, install)
-        assert.equal(binding.database.selection.database, database)
+        assert.equal(binding.database, undefined)
+        const receiptFile = await fileForFixture()
+        const cleanDatabase = new Database(receiptFile, { readonly: true, fileMustExist: true })
+        try { assert.equal(cleanDatabase.pragma("user_version", { simple: true }), 1) } finally { cleanDatabase.close() }
         assert.equal(binding.manifestSha256, payload.stagedManifestSha256)
         assert.equal(acceptance.displayName, scope)
         assert.equal(acceptance.location, install)
@@ -638,7 +602,7 @@ export async function verifyInstallerLifecycle({
           )
           const keyBackupDigest = await sha256(key.backupFile)
           let repairMilliseconds
-          if (!retentionOnly && !rollbackOnly && !consentOnly && !schemaOnly) {
+          if (!retentionOnly && !rollbackOnly && !consentOnly) {
             const damagedFile = join(install, "build-info.json")
             const hashBeforeDamage = await sha256(damagedFile)
             await writeFile(damagedFile, "corrupt", { flag: "w" })
@@ -656,7 +620,7 @@ export async function verifyInstallerLifecycle({
           let recoveryMilliseconds
           let rollbackMilliseconds
           let selectedBinding = binding
-          if (upgrade && !schemaUpgrade && !compatibleOnly) {
+          if (upgrade && !compatibleOnly) {
             const failed = await begin("readiness-failed", {
               maintain: true,
               selected: upgrade.setup,
@@ -670,35 +634,17 @@ export async function verifyInstallerLifecycle({
             )
             assert(!(await exists(marker)))
             assert(await exists(launcher))
-            const drift = new pg.Client({ ...primary, database, ssl: false })
-            await drift.connect()
+            const drift = new Database(await fileForFixture(), { fileMustExist: true })
             try {
-              const { rows } = await drift.query(
-                "SELECT oid::text AS oid FROM pg_database WHERE datname=current_database()"
-              )
-              assert.equal(rows[0].oid, binding.database.oid)
-              await drift.query(
-                "CREATE TABLE public.stage_e_rollback_blocker (id integer)"
-              )
-              try {
-                const blocked = await begin("rollback-incompatible", {
-                  maintain: true,
-                  selected: upgrade.setup,
-                  mode: "rollback",
-                })
-                await blocked.observe(
-                  "Stage E: disposable rollback rejected DB_MAINTENANCE_SCHEMA_INCOMPATIBLE"
-                )
-                assert(
-                  await waitFor(() => active.process.exitCode !== null, 30_000)
-                )
-                assert(!(await exists(marker)))
-                assert.equal(await sha256(configPath), initialConfiguration)
-              } finally {
-                await drift.query("DROP TABLE public.stage_e_rollback_blocker")
-              }
+              drift.exec("CREATE TABLE rollback_blocker (id integer)")
+              const blocked = await begin("rollback-incompatible", { maintain: true, selected: upgrade.setup, mode: "rollback" })
+              await blocked.observe("Stage E: disposable rollback rejected SQLITE_RECOVERY_REQUIRED")
+              assert(await waitFor(() => active.process.exitCode !== null, 30_000))
+              assert(!(await exists(marker)))
+              assert.equal(await sha256(configPath), initialConfiguration)
             } finally {
-              await drift.end()
+              drift.exec("DROP TABLE rollback_blocker")
+              drift.close()
             }
             const rollback = await begin("rollback", {
               maintain: true,
@@ -741,18 +687,10 @@ export async function verifyInstallerLifecycle({
             }
           }
           if (upgrade) {
-            const evidence = schemaUpgrade
-              ? await schemaUpgrade.backup({
-                  binding,
-                  nextManifest: upgrade.payload.stagedManifestSha256,
-                  keyBackupId: key.backupId,
-                })
-              : undefined
             const interrupted = await begin("interrupted-upgrade", {
               maintain: true,
               selected: upgrade.setup,
               pause: "evacuated",
-              schema: evidence && { ...evidence, passphrase },
             })
             const journal = join(
               original.root,
@@ -796,14 +734,13 @@ export async function verifyInstallerLifecycle({
               JSON.parse(await readFile(marker, "utf8")),
               selectedBinding
             )
-            await schemaUpgrade?.verify(selectedBinding)
             const oldInstaller = await begin("downgrade", { maintain: true })
             await oldInstaller.observe(
               "Stage E: disposable downgrade rejected",
               60_000
             )
             await oldInstaller.exited
-            if (schemaOnly || compatibleOnly) {
+            if (compatibleOnly) {
               assert.equal(await sha256(configPath), initialConfiguration)
               assert.equal(await sha256(privateSecrets), initialSecrets)
               assert.equal(await sha256(key.backupFile), keyBackupDigest)
@@ -1208,19 +1145,12 @@ export async function verifyInstallerLifecycle({
             assert(!published.machine && unrelated.exitCode === null)
             assert.equal(await readFile(controlFile, "utf8"), fixture)
             assert.equal(await databaseExists(), 1)
-            const stored = new pg.Client({ ...primary, database, ssl: false })
-            await stored.connect()
+            const stored = new Database(await fileForFixture(), { readonly: true, fileMustExist: true })
             try {
-              const { rows } = await stored.query(
-                `SELECT p.name AS project, s.name AS service FROM public."Project" p
-              JOIN public."Service" s ON s."projectId"=p.id WHERE p.id=$1 AND s.id=$2`,
-                [job.id, service.id]
-              )
-              assert.deepEqual(rows, [
-                { project: job.name, service: service.name },
-              ])
+              const rows = stored.prepare('SELECT p.name AS project, s.name AS service FROM "Project" p JOIN "Service" s ON s."projectId"=p.id WHERE p.id=? AND s.id=?').all(job.id, service.id)
+              assert.deepEqual(rows, [{ project: job.name, service: service.name }])
             } finally {
-              await stored.end()
+              stored.close()
             }
             assert(
               !(await exists(
@@ -1272,7 +1202,7 @@ export async function verifyInstallerLifecycle({
         const conflict = await begin("existing")
         await conflict.observe("prerequisites declined EXISTING_INSTALLATION")
         await conflict.exited
-        if (sqliteCutover) {
+        if (verifySqliteRestore) {
           const helper = join(install, "Maintenance", "DevStation.Setup.exe")
           assert.equal(
             await sha256(helper),
@@ -1409,31 +1339,6 @@ export async function verifyInstallerLifecycle({
               },
             ],
           })
-          const external = new pg.Client({ ...primary, database })
-          await external.connect()
-          try {
-            const busy = await pause("maint-sqlite-migrate", {
-              username: primary.user,
-              password: primary.password,
-            })
-            assert.equal(busy.code, "SQLITE_EXTERNAL_WRITERS")
-            await external.query("SELECT 1")
-          } finally {
-            await external.end()
-          }
-          const cutover = await pause("maint-sqlite-migrate", {
-            username: primary.user,
-            password: primary.password,
-          })
-          assert.equal(cutover.state, "active", JSON.stringify(cutover))
-          const {
-            rows: [legacy],
-          } = await admin.query(
-            "SELECT datallowconn FROM pg_database WHERE datname=$1",
-            [database]
-          )
-          assert.equal(legacy.datallowconn, false)
-          origin = await startRuntime()
           assert.equal((await call("GET", path)).name, project.name)
           const migrated = await call("GET", item)
           assert.deepEqual(migrated.arguments, service.arguments)
@@ -1457,12 +1362,11 @@ export async function verifyInstallerLifecycle({
             backupId: backup.backupId,
           })
           assert.equal(restored.state, "restored", JSON.stringify(restored))
-          assert.equal(restored.generation, cutover.generation)
           origin = await startRuntime()
           assert.deepEqual((await call("GET", item)).preCommands, reversed)
           assert.equal((await call("POST", reveal)).value, "fixture secret")
           console.log(
-            "Verified installed SQLite cutover, external writer refusal, API CRUD, restart, and restore"
+            "Verified installed SQLite-only setup, API CRUD, restart, and restore"
           )
         }
         const readiness = Number(

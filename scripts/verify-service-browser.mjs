@@ -11,7 +11,7 @@ const root = process.cwd(); const appUrl = "http://127.0.0.1:7700"; const daemon
 const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"; const token = randomBytes(32).toString("base64url")
 const fixture = mkdtempSync(join(tmpdir(), "devstation-pr05-")); const projectRoot = join(fixture, "Project with spaces 日本語"); const child = join(projectRoot, "web app"); const outside = join(fixture, "outside")
 mkdirSync(projectRoot); mkdirSync(child); mkdirSync(outside); writeFileSync(join(projectRoot, "preserved.txt"), "unchanged")
-const environment = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: "7701", DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token }
+const environment = { ...process.env, DEVSTATION_SQLITE_FILE: join(fixture, "application.sqlite"), DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"), DAEMON_HOST: "127.0.0.1", DAEMON_PORT: "7701", DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token }
 let daemon; let next; let projectId
 const serviceIds = []
 
@@ -23,7 +23,7 @@ function dump(path, width) { const profile = mkdtempSync(join(tmpdir(), "devstat
 const createInput = (name, category, configuredPort = null, portStrategy = "MONITOR_ONLY", extras = {}) => ({ name, category, workingDirectory: child, executable: "definitely-not-installed", arguments: ["run", "value with spaces", 'quote"value'], configuredPort, portStrategy, portEnvironmentVariable: null, portArguments: [], ...extras })
 
 try {
-  assert.ok(existsSync(edge)); assert.ok(process.env.TEST_DATABASE_URL)
+  assert.ok(existsSync(edge))
   daemon = start("node.exe", ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" }); next = start("node.exe", ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "7700"])
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected")
   const project = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: `Services ${randomUUID()}`, rootPath: projectRoot }) }); assert.equal(project.response.status, 201); projectId = project.body.data.id

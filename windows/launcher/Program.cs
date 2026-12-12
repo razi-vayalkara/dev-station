@@ -39,7 +39,7 @@ internal static class Program
                 WriteStatus("CONFIGURATION_VALID");
                 return 0;
             }
-            if (config.Installation.Database is not null)
+            if (config.Installation.Generation != Guid.Empty)
             {
                 try { InstallationActivation.Authorize(new ConfigurationStore(config.DataRoot, new SecurityIdentifier(identity.UserSid)), config.Installation, root, probe); }
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or

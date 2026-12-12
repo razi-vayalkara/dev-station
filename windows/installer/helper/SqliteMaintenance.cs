@@ -30,8 +30,8 @@ internal static partial class SetupHost
         var identity = LogonIdentity.Current();
         var configuration = new LauncherConfiguration(store.Root,
             new(registration.InstallationId, root, registration.WebPort, registration.DaemonPort,
-                registration.Database, registration.Generation),
-            new(registration.Database.Url(current.Secrets.RuntimePassword), current.Secrets.DaemonAuthToken,
+                registration.LegacyDatabase, registration.Generation, registration.NativeSqlite),
+            new(registration.LegacyDatabase?.Url(current.Secrets.RuntimePassword!) ?? "", current.Secrets.DaemonAuthToken,
                 current.Secrets.EnvironmentEncryptionKey), current.CaFile);
         var instances = new InstanceStore(configuration, identity);
         string confirmation = StrictJson.Text(request, "confirmation", 36);
@@ -46,38 +46,19 @@ internal static partial class SetupHost
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
 
         using var fence = await MaintenanceWriterFence.AcquireAsync(store, configuration, identity, setupLease, stop);
-        var state = new SqliteInstallationState(store);
-        var boundary = new SqliteRollbackBoundary(store);
+        var state = new SqliteInstallationState(store, registration.NativeSqlite);
         var provisioner = new ProvisioningClient(root, digest);
         string key = current.Secrets.EnvironmentEncryptionKey;
 
         if (migrate)
         {
-            string username = StrictJson.Text(request, "username", 63);
-            string password = SecretText(request, "password", 4096);
-            string fingerprint = SqliteGenerationBinding.Fingerprint(registration.InstallationId, registration.Database);
-            var generation = Guid.NewGuid();
-            var initial = state.Begin(fence, new(new(registration.InstallationId, generation, fingerprint), generation));
-            if (state.HasSealedSelection)
-            {
-                var selected = state.Read(registration.InstallationId)!;
-                string selectedRoot = state.DirectoryFor(selected.Slot);
-                using var selectedPins = new DirectoryPins(selectedRoot);
-                _ = await Call("sqlite-verify", new { root = selectedRoot, identity = selected.Binding, key }, selected.Binding);
-                return new { ok = true, state = "active", generation = selected.Binding.Generation };
-            }
-            string directory = state.PrepareDirectory(fence, initial.Slot);
-            using var pins = new DirectoryPins(directory);
-            var environment = configuration.RuntimeEnvironment("daemon");
-            environment.Remove("DAEMON_AUTH_TOKEN");
-            environment.Remove("DEVSTATION_ENV_ENCRYPTION_KEY");
-            _ = await Call("sqlite-migrate", new { root = directory, identity = initial.Binding, key, environment, username, password }, initial.Binding);
-            state.Publish(fence, initial);
-            return new { ok = true, state = "active", generation = initial.Binding.Generation };
+            var selected = await MigrateLegacySqliteAsync(store, current, configuration, fence, root, digest,
+                StrictJson.Text(request, "username", 63), SecretText(request, "password", 4096), stop);
+            return new { ok = true, state = "active", generation = selected.Binding.Generation };
         }
 
         var active = state.Read(registration.InstallationId, verifyDirectory: backup) ?? throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
-        active.Binding.CheckSource(registration.InstallationId, registration.Database);
+        if (registration.LegacyDatabase is { } source) active.Binding.CheckSource(registration.InstallationId, source);
         Guid backupId = backup ? Guid.NewGuid() : request.GetProperty("backupId").GetGuid();
         if (backupId == Guid.Empty) throw new SetupFailure("INVALID_CONFIGURATION");
         string backups = Path.Combine(store.Root, "State", "SQLiteBackups");
@@ -113,22 +94,55 @@ internal static partial class SetupHost
 
         async Task<JsonElement> Call(string action, object input, SqliteGenerationBinding binding)
         {
-            var result = await provisioner.CallAsync(action, input, null, null, checkpoint =>
+            var result = await provisioner.CallAsync(action, input, checkpoint =>
             {
                 fence.RequireHeld(store);
                 StrictJson.Fields(checkpoint, "action");
                 switch (StrictJson.Text(checkpoint, "action", 24))
                 {
                     case "fence": break;
-                    case "close-rollback" when action == "sqlite-migrate": boundary.Close(fence, binding); break;
-                    case "verify-rollback": boundary.RequireClosed(registration.InstallationId, binding); break;
+                    case "verify-rollback": state.RequireStoragePolicy(registration.InstallationId, binding); break;
                     default: throw new SetupFailure("PROVISIONER_PROTOCOL");
                 }
-            }, stop, sqlite: true);
+            }, stop);
             fence.RequireHeld(store);
             if (!result.GetProperty("ok").GetBoolean())
                 throw new SetupFailure(StrictJson.Text(result, "code", 64));
             return result;
         }
+    }
+
+    private static async Task<SqliteSelection> MigrateLegacySqliteAsync(ConfigurationStore store, ConfigurationGeneration current,
+        LauncherConfiguration configuration, MaintenanceWriterFence fence, string package, string digest,
+        string username, string password, CancellationToken stop)
+    {
+        var registration = current.Registration;
+        if (registration.LegacyDatabase is not { } database) throw new SetupFailure("INVALID_OPERATION");
+        var state = new SqliteInstallationState(store);
+        var boundary = new SqliteRollbackBoundary(store);
+        var generation = Guid.NewGuid();
+        var initial = state.Begin(fence, new(new(registration.InstallationId, generation,
+            SqliteGenerationBinding.Fingerprint(registration.InstallationId, database)), generation));
+        if (state.HasSealedSelection) return state.Read(registration.InstallationId)!;
+        string directory = state.PrepareDirectory(fence, initial.Slot);
+        using var pins = new DirectoryPins(directory);
+        var result = await new ProvisioningClient(package, digest).CallAsync("sqlite-migrate", new {
+            root = directory, identity = initial.Binding, key = current.Secrets.EnvironmentEncryptionKey,
+            environment = configuration.LegacyMigrationEnvironment(), username, password
+        }, checkpoint =>
+        {
+            fence.RequireHeld(store);
+            StrictJson.Fields(checkpoint, "action");
+            switch (StrictJson.Text(checkpoint, "action", 24))
+            {
+                case "fence": break;
+                case "close-rollback": boundary.Close(fence, initial.Binding); break;
+                case "verify-rollback": boundary.RequireClosed(registration.InstallationId, initial.Binding); break;
+                default: throw new SetupFailure("PROVISIONER_PROTOCOL");
+            }
+        }, stop);
+        if (!result.GetProperty("ok").GetBoolean()) throw new SetupFailure(StrictJson.Text(result, "code", 64));
+        state.Publish(fence, initial);
+        return initial;
     }
 }

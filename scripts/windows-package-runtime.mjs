@@ -47,7 +47,11 @@ const legacyEntryPoints = {
     config: "prisma7.config.ts",
   },
 }
-export const entryPoints = { ...legacyEntryPoints, launcher: "DevStation.exe" }
+const previousEntryPoints = { ...legacyEntryPoints, launcher: "DevStation.exe" }
+export const entryPoints = {
+  node: legacyEntryPoints.node, web: legacyEntryPoints.web, daemon: legacyEntryPoints.daemon,
+  launcher: "DevStation.exe",
+}
 
 export const helpers = [
   "JobSupervisor",
@@ -62,8 +66,8 @@ const legacyRequiredFiles = [
   entryPoints.node,
   entryPoints.web.path,
   entryPoints.daemon.path,
-  entryPoints.migrate.path,
-  entryPoints.migrate.config,
+  legacyEntryPoints.migrate.path,
+  legacyEntryPoints.migrate.config,
   nodeRelease.license,
   ...helpers,
   "package.json",
@@ -102,14 +106,19 @@ export const sqliteRequiredFiles = [
   "scripts/windows-sqlite-maintenance.mjs",
   "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
 ]
-export const requiredFiles = [
-  ...legacyRequiredFiles,
+const launcherRequiredFiles = [
   entryPoints.launcher,
   launcherRelease.license,
   launcherRelease.notices,
   "lib/launcher/runtime-control.ts",
   "lib/launcher/web-control-http.ts",
   "dist/lib/launcher/runtime-control.js",
+]
+const retiredRuntimeFile = /^(?:generated\/prisma\/|dist\/generated\/prisma\/|prisma\/migrations\/|prisma\/schema\.prisma$|prisma7\.|node_modules\/(?:prisma|@prisma\/(?:adapter-pg|engines|dev))\/)/
+export const requiredFiles = [
+  ...legacyRequiredFiles.filter((file) => !retiredRuntimeFile.test(file)),
+  ...launcherRequiredFiles,
+  ...sqliteRequiredFiles,
 ]
 
 export function runtimePath(root, relative) {
@@ -240,7 +249,8 @@ export async function createManifest(root, build, node, dependencies) {
   for (const relative of await fileList(root))
     files.push(await describeFile(root, relative))
   return {
-    formatVersion: 2,
+    formatVersion: 3,
+    sqliteSchema: 1,
     build,
     node,
     launcher: launcherRelease,
@@ -269,13 +279,15 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   assert(actual.includes(manifestName), "Missing runtime manifest")
   const manifest = await readJson(join(root, manifestName))
   const legacy = allowLegacy && manifest.formatVersion === 1
+  const previous = allowLegacy && manifest.formatVersion === 2
+  const sqlite = manifest.formatVersion === 3
   assert(
-    legacy || manifest.formatVersion === 2,
+    legacy || previous || sqlite,
     "Unsupported runtime manifest version"
   )
   assert.deepEqual(
     manifest.entryPoints,
-    legacy ? legacyEntryPoints : entryPoints,
+    legacy ? legacyEntryPoints : previous ? previousEntryPoints : entryPoints,
     "Invalid runtime entry points"
   )
   assert.equal(manifest.inventory, "third-party.json")
@@ -288,7 +300,13 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
     )
     expected.set(file.path, file)
   }
-  for (const file of legacy ? legacyRequiredFiles : requiredFiles)
+  if (sqlite) {
+    assert.equal(manifest.sqliteSchema, 1, "Invalid SQLite schema compatibility")
+    const retired = actual.find((path) => retiredRuntimeFile.test(path))
+    assert(!retired, "Retired PostgreSQL tooling in SQLite runtime: " + retired)
+  }
+  const required = sqlite ? requiredFiles : legacy ? legacyRequiredFiles : [...legacyRequiredFiles, ...launcherRequiredFiles]
+  for (const file of required)
     assert(expected.has(file), `Missing required file: ${file}`)
   if (!allowLegacy || sqliteRequiredFiles.some((path) => expected.has(path))) {
     for (const file of sqliteRequiredFiles)
@@ -355,9 +373,7 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   assert.deepEqual(build.helpers, helpers)
   assert.deepEqual(
     build.migrations,
-    actual.filter((path) =>
-      /^prisma\/migrations\/[^/]+\/migration\.sql$/.test(path)
-    )
+    actual.filter((path) => (sqlite ? /^prisma\/sqlite\/migrations\/[^/]+\/migration\.sql$/ : /^prisma\/migrations\/[^/]+\/migration\.sql$/).test(path))
   )
   assert(build.migrations.length > 0, "Missing migrations")
   for (const path of build.migrations)
@@ -371,11 +387,7 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   assert.equal(verifiedSha256, nodeRelease.expectedSha256)
   assert.equal(authenticodePublisher, "OpenJS Foundation")
   assert.equal(inventory.dependencies.length, manifest.dependencyCount)
-  for (const packageName of [
-    "prisma",
-    "@prisma/client",
-    "@prisma/adapter-pg",
-  ]) {
+  for (const packageName of sqlite ? ["@prisma/client", "@prisma/adapter-better-sqlite3"] : ["prisma", "@prisma/client", "@prisma/adapter-pg"]) {
     const metadata = await readJson(
       join(root, "node_modules", packageName, "package.json")
     )
@@ -388,7 +400,7 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   for (const path of [
     entryPoints.node,
     ...helpers,
-    "node_modules/@prisma/engines/schema-engine-windows.exe",
+    ...(sqlite ? [] : ["node_modules/@prisma/engines/schema-engine-windows.exe"]),
   ]) {
     await verifyX64Executable(runtimePath(root, path))
   }

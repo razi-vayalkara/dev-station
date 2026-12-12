@@ -14,7 +14,7 @@ const chromePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedg
 const token = randomBytes(32).toString("base64url")
 const fixtureRoot = mkdtempSync(join(tmpdir(), "devstation-pr04-")); const firstDirectory = join(fixtureRoot, "First Project 日本語"); const secondDirectory = join(fixtureRoot, "Moved Project")
 mkdirSync(firstDirectory); mkdirSync(secondDirectory); writeFileSync(join(firstDirectory, "preserved.txt"), "source files remain")
-const environment = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: String(daemonPort), DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: String(appPort) }
+const environment = { ...process.env, DEVSTATION_SQLITE_FILE: join(fixtureRoot, "application.sqlite"), DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"), DAEMON_HOST: "127.0.0.1", DAEMON_PORT: String(daemonPort), DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token, DEVSTATION_WEB_PORT: String(appPort) }
 let daemon; let next; let projectId
 
 function start(command, arguments_, env = environment) { const child = spawn(command, arguments_, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }); child.captured = ""; child.stdout.on("data", (chunk) => { child.captured += chunk }); child.stderr.on("data", (chunk) => { child.captured += chunk }); return child }
@@ -53,7 +53,7 @@ function dumpDom(path) {
 }
 
 try {
-  assert.ok(existsSync(chromePath)); assert.ok(process.env.TEST_DATABASE_URL, "TEST_DATABASE_URL is required")
+  assert.ok(existsSync(chromePath))
   daemon = startDaemon(); next = start("node.exe", ["--experimental-transform-types", "scripts/web-server.mjs", "start", "--hostname", "127.0.0.1", "--port", String(appPort)])
   let lastStatus
   await waitFor(async () => { lastStatus = await api("/api/daemon/status"); return lastStatus.body.data?.state === "connected" }).catch((error) => { throw new Error(`Runtimes failed to become ready. status=${JSON.stringify(lastStatus?.body)} daemon=${daemon?.exitCode} next=${next?.exitCode}\n${daemon?.captured ?? ""}\n${next?.captured ?? ""}`, { cause: error }) })
