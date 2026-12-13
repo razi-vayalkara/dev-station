@@ -1,0 +1,76 @@
+DevStation Windows x64 third-party notices
+
+DevStation's first-party terms are in LICENSE in the installation directory.
+This file and THIRD-PARTY-LICENSES.txt supplement the vendor notices shipped
+with the installed application. They apply to the audited payload, which
+uses Next.js 16.4.6, Node.js 22.23.5 and .NET 10.0.15.
+third-party.json lists locked npm packages and their adjacent notices.
+
+Node.js and .NET
+
+Node.js terms are in node/LICENSE. Microsoft .NET terms and component
+notices are in dotnet/LICENSE.TXT and dotnet/THIRD-PARTY-NOTICES.TXT.
+
+Inno Setup
+
+The installer and uninstaller use Inno Setup 7.1.1 by Jordan Russell and
+Martijn Laan. https://jrsoftware.org/isinfo.php
+See Inno-Setup-7.1.1.txt. DevStation supplies its own installer script and
+Setup bridge. The Inno Setup compiler is a build dependency.
+https://github.com/jrsoftware/issrc/tree/is-7_1_1
+
+Next.js, browser assets and npm dependencies
+
+The Next.js 16.4.6 source and vendoring recipe are available at
+https://github.com/vercel/next.js/tree/54b876b6b161b0ecda19562eb264bec637e60d6d
+The Next.js MIT notice also covers @next/env, the Next.js SWC binding and
+@next/font. The SWC compiler sources use Apache-2.0. Next.js 16.4.6 locks
+SWC 77.0.0 and SWC core 79.0.0. See SWC-THIRD-PARTY-LICENSES.txt for the
+Windows binary inventory, notices, and versioned source archives, including
+the MPL-2.0 source references.
+Next.js bundles additional code with adjacent notices in
+node_modules/next/dist/compiled. Its taskfile and lockfile identify the
+vendor inputs. The published Next.js package provides the adjacent notices
+and source maps for the retained generated files.
+https://registry.npmjs.org/next/-/next-16.4.6.tgz
+https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/taskfile.js
+
+THIRD-PARTY-LICENSES.txt provides supplemental notices for
+Babel, css.escape, constants-browserify, data-uri-to-buffer, the Edge Runtime
+packages, the proxy agents, punycode, setimmediate, string-hash, tar, Unistore
+and the client-only and server-only React markers.
+The Blue Oak Model License applies to the compiled tar package.
+The supplemental npm notices also cover pg-types, pgpass and
+react-remove-scroll-bar. Vendor notices and source maps that are already
+installed remain with their respective packages.
+
+The retained source-map08 mappings.wasm matches source-map 0.8.0-beta.0.
+Its JavaScript carries the adjacent BSD-3-Clause notice. The WASM uses
+source-map-mappings 0.5.0, with MIT and Apache-2.0 texts in the supplement.
+https://github.com/mozilla/source-map/tree/11cecea2b64ead3f93cde37a5789dc7683685a7c
+https://github.com/fitzgen/source-map-mappings/tree/197660faf3dd1167c643797a5ed62cb687482c54
+
+The retained llhttp.wasm matches @mswjs/interceptors 0.42.5. Its interceptor
+notice is adjacent and the upstream llhttp MIT text is in the supplement.
+https://github.com/mswjs/interceptors/tree/6a4a811aab57933bb5384d60f01373a33cc62fbf
+https://github.com/nodejs/llhttp
+
+The application uses caniuse-lite 1.0.30001828, by Ben Briggs and contributors,
+a compact representation of Can I Use data by Alexis Deveria and contributors.
+DevStation redistributes the package as received. CC BY 4.0 applies.
+https://github.com/browserslist/caniuse-lite
+https://github.com/Fyrd/caniuse
+See node_modules/caniuse-lite/LICENSE and https://creativecommons.org/licenses/by/4.0/.
+
+better-sqlite3 12.10.0 is MIT-licensed. The SQLite code in that native addon
+is dedicated to the public domain by its authors.
+https://github.com/WiseLibs/better-sqlite3/tree/v12.10.0/deps
+https://sqlite.org/copyright.html
+
+The browser build ships Inter and Geist Mono WOFF2 subsets supplied by
+Google Fonts. Next.js ships Geist and Geist Mono WOFF2 subsets. See the
+three SIL Open Font License notices in THIRD-PARTY-LICENSES.txt. DevStation
+uses the supplied subsets as build inputs and does not rename the fonts.
+https://github.com/google/fonts/tree/b0928647ba26c8d55548aa19feb2f7aeba622d4a/ofl/inter
+https://github.com/google/fonts/tree/1d9058a0342c5900d6088cdf81a518291edb45e3/ofl/geist
+https://github.com/google/fonts/tree/c5ab61088c14548190abde878e8062f293ba67ac/ofl/geistmono

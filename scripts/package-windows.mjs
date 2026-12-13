@@ -36,6 +36,9 @@ import {
   verifyArchive,
   verifyManifest,
   verifyNodeExecutable,
+  windowsExcludedPackages,
+  windowsRedistributionFiles,
+  windowsSharpPackages,
   writeJson,
 } from "./windows-package-runtime.mjs"
 import {
@@ -218,6 +221,7 @@ async function installRuntime(stage, npm, metadata, lock, env) {
     version: metadata.version,
     type: metadata.type,
     private: true,
+    license: metadata.license,
     dependencies,
   }
   await writeJson(join(stage, "package.json"), runtime)
@@ -258,6 +262,14 @@ async function installRuntime(stage, npm, metadata, lock, env) {
     )
   }
   await npm(["ci", "--ignore-scripts", ...options], stage, env)
+  // Keep the lock and build tree intact. Only the staged x64 image is pruned.
+  for (const path of windowsExcludedPackages) {
+    const directory = runtimePath(stage, path)
+    if (!(await exists(directory))) continue
+    assert((await lstat(directory)).isDirectory(), `Invalid staged directory: ${path}`)
+    assert.equal(await realpath(directory), directory, `Redirected staged directory: ${path}`)
+    await rm(directory, { recursive: true })
+  }
   // The native binding comes from the locked workspace installation.
   // The staged SQLite addon is checked against its pinned digest before promotion.
   await copy(root, stage, sqliteBinding)
@@ -327,6 +339,8 @@ async function stageSource(stage) {
 
 async function stageNext(stage) {
   const build = join(root, ".next")
+  const images = await readJson(join(build, "images-manifest.json"))
+  assert.equal(images.images.unoptimized, true, "Windows packaging requires unoptimized images")
   const entries = await readdir(build, { withFileTypes: true })
   const runtimeFile = (path) => !/\.(?:map|nft\.json)$/.test(path)
   for (const entry of entries) {
@@ -358,6 +372,9 @@ async function stageNext(stage) {
       const traced = relative(root, resolve(root, dirname(trace), path))
         .split(sep)
         .join("/")
+      // The generic server traces the optimizer, even with unoptimized images.
+      if (trace === ".next/next-server.js.nft.json" &&
+          windowsSharpPackages.some((prefix) => traced.startsWith(`${prefix}/`))) continue
       if (runtimeFile(traced))
         await access(runtimePath(stage, traced)).catch(() => {
           throw new Error(
@@ -541,6 +558,10 @@ try {
     }
   }
   await stageNext(stage)
+  await copy(root, stage, "LICENSE")
+  for (const path of windowsRedistributionFiles.slice(1)) {
+    await copy(join(root, "windows", "redistribution"), stage, path)
+  }
   await copyFile(
     fileURLToPath(new URL("./windows-runtime.env.example", import.meta.url)),
     join(stage, "runtime.env.example")
@@ -607,6 +628,10 @@ try {
     },
     dependencies,
     excludedEmbeddedPostgres,
+    redistribution: {
+      notices: windowsRedistributionFiles,
+      excludedPackages: windowsExcludedPackages,
+    },
   })
   const manifest = await createManifest(stage, build, node, dependencies)
   await writeJson(join(stage, manifestName), manifest)

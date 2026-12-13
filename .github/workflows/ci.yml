@@ -606,8 +606,40 @@ jobs:
           if ($env:HAS_UPGRADE -eq 'true') {
             $command += @('--upgrade-runtime', "dist/package/windows-x64-fixture-$env:UPGRADE_VERSION", '--upgrade-manifest-sha256', $env:UPGRADE_MANIFEST_SHA)
           }
-          & ./scripts/invoke-installer-standard-user.ps1 @command
-          exit $LASTEXITCODE
+          if ($env:PROFILE -ne 'fresh') {
+            & ./scripts/invoke-installer-standard-user.ps1 @command
+            exit $LASTEXITCODE
+          }
+          $fixture = [Guid]::NewGuid().ToString('N')
+          $group = "DevStation CI offline $fixture"
+          $env:DEVSTATION_OFFLINE_INSTALLER_FIXTURE = $fixture
+          $app = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "DevStation.StageD.$fixture\Programs\DevStation"
+          $programs = @((Join-Path $app 'DevStation.exe'), (Join-Path $app 'node\node.exe'))
+          foreach ($folder in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+            $chrome = Join-Path $folder 'Google\Chrome\Application\chrome.exe'
+            if (Test-Path -LiteralPath $chrome) { $programs += $chrome }
+          }
+          if ($programs.Count -lt 3) { throw 'Hosted Chrome executable unavailable for offline verification' }
+          $networks = @(Get-NetConnectionProfile)
+          $interfaces = @($networks.InterfaceAlias | Select-Object -Unique)
+          if (-not $interfaces.Count) { throw 'Hosted runner network interface unavailable for offline verification' }
+          $profiles = @($networks | ForEach-Object { ("$($_.NetworkCategory)").Replace('DomainAuthenticated', 'Domain') } | Select-Object -Unique)
+          if ($profiles | Where-Object { (Get-NetFirewallProfile -PolicyStore ActiveStore -Name $_).Enabled -ne 'True' }) {
+            throw 'An active hosted runner network has its firewall disabled'
+          }
+          try {
+            foreach ($program in $programs | Select-Object -Unique) {
+              New-NetFirewallRule -DisplayName "$group $program" -Group $group -Direction Outbound -Program $program -Action Block -InterfaceAlias $interfaces | Out-Null
+            }
+            $rules = @(Get-NetFirewallRule -Group $group -PolicyStore ActiveStore)
+            if ($rules.Count -ne @($programs | Select-Object -Unique).Count) { throw 'Offline verification rules are not active' }
+            & ./scripts/invoke-installer-standard-user.ps1 @command
+            $result = $LASTEXITCODE
+          } finally {
+            Remove-NetFirewallRule -Group $group -ErrorAction SilentlyContinue
+            Remove-Item Env:DEVSTATION_OFFLINE_INSTALLER_FIXTURE
+          }
+          exit $result
 
   installer_gate:
     name: Windows installer CI gate

@@ -204,6 +204,7 @@ export async function verifyInstallerLifecycle({
   major,
   freshOnly = false,
   verifySqliteRestore = false,
+  offlineFixture,
   maintenance = false,
   upgradeRuntime,
   retentionOnly = false,
@@ -214,7 +215,8 @@ export async function verifyInstallerLifecycle({
   consentOnly = false,
 }) {
   const started = performance.now()
-  const fixture = randomUUID().replaceAll("-", "")
+  const fixture = offlineFixture ?? randomUUID().replaceAll("-", "")
+  assert.match(fixture, /^[a-f0-9]{32}$/)
   const scope = "DevStation.StageD." + fixture
   const state = (action = "read") => installerFixtureState(fixture, action)
   const original = await state()
@@ -1265,6 +1267,42 @@ export async function verifyInstallerLifecycle({
               )
             })
           let origin = await startRuntime()
+          if (offlineFixture) {
+            await run(join(install, "node", "node.exe"), ["-e", `
+              const assert = require("node:assert/strict")
+              const { connect } = require("node:net")
+              const socket = connect({ host: "192.0.2.1", port: 443 })
+              socket.once("error", (error) => assert.equal(error.code, "EACCES"))
+              socket.once("connect", () => { socket.destroy(); assert.fail("Unexpected external access") })
+            `], { cwd: install, timeout: 5_000 })
+          }
+          const request = (path) => fetch(origin + path, { signal: AbortSignal.timeout(15_000) })
+          let logo
+          for (const path of ["/", "/ports", "/projects", "/projects/new", "/settings"]) {
+            const response = await request(path)
+            assert.equal(response.status, 200, `Installed route failed: ${path}`)
+            const html = await response.text()
+            const source = html.match(/<img\b[^>]*\balt="DevStation"[^>]*\bsrc="([^"]+)"/)?.[1]
+            assert.match(source ?? "", /^\/_next\/static\/media\/[^/?]+\.png$/)
+            assert(!html.includes("/_next/image?"), `Optimizer used by installed route: ${path}`)
+            logo ??= source
+            assert.equal(source, logo)
+          }
+          for (const [path, signature] of [
+            [logo, "89504e470d0a1a0a"],
+            ["/icon.png", "89504e470d0a1a0a"],
+            ["/apple-icon.png", "89504e470d0a1a0a"],
+            ["/favicon.ico", "00000100"],
+          ]) {
+            const response = await request(path)
+            assert.equal(response.status, 200, `Installed branding failed: ${path}`)
+            const bytes = Buffer.from(await response.arrayBuffer())
+            assert.equal(bytes.toString("hex", 0, signature.length / 2), signature)
+          }
+          const optimizer = await request("/_next/image?url=%2Ficon.png&w=128&q=75")
+          assert.equal(optimizer.status, 404, "Installed optimizer must stay disabled")
+          await optimizer.body?.cancel()
+          console.log(`Verified installed branding and routes without Sharp${offlineFixture ? " with external network blocked" : ""}`)
           const call = async (method, path, data, expected = 200) => {
             const response = await fetch(origin + path, {
               method,
