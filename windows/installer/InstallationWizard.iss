@@ -275,6 +275,19 @@ begin
 #endif
 end;
 
+#ifndef InstallFixtureId
+procedure CurPageChanged(PageID: Integer);
+begin
+  case PageID of
+    wpWelcome: Log('DevStation wizard: welcome');
+    wpInfoBefore: Log('DevStation wizard: notices');
+    wpSelectDir: Log('DevStation wizard: location');
+    wpSelectTasks: Log('DevStation wizard: shortcuts');
+    wpReady: Log('DevStation wizard: ready');
+  end;
+end;
+#endif
+
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
 #ifdef InstallFixtureId
