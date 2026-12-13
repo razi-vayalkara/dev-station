@@ -44,6 +44,17 @@ The supplemental npm notices also cover pg-types, pgpass and
 react-remove-scroll-bar. Vendor notices and source maps that are already
 installed remain with their respective packages.
 
+The retained source-map08 mappings.wasm matches source-map 0.8.0-beta.0.
+Its JavaScript carries the adjacent BSD-3-Clause notice. The WASM uses
+source-map-mappings 0.5.0, with MIT and Apache-2.0 texts in the supplement.
+https://github.com/mozilla/source-map/tree/11cecea2b64ead3f93cde37a5789dc7683685a7c
+https://github.com/fitzgen/source-map-mappings/tree/197660faf3dd1167c643797a5ed62cb687482c54
+
+The retained llhttp.wasm matches @mswjs/interceptors 0.42.5. Its interceptor
+notice is adjacent and the upstream llhttp MIT text is in the supplement.
+https://github.com/mswjs/interceptors/tree/6a4a811aab57933bb5384d60f01373a33cc62fbf
+https://github.com/nodejs/llhttp
+
 The application uses caniuse-lite 1.0.30001828, by Ben Briggs and contributors,
 a compact representation of Can I Use data by Alexis Deveria and contributors.
 DevStation redistributes the package as received. CC BY 4.0 applies.
