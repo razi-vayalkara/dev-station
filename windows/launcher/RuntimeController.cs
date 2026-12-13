@@ -224,7 +224,11 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                         consent = null;
                         var acceptedRevision = await daemon!.Rpc!.RequestAsync("confirm", new { revision = expected.Revision }, budget.Token);
                         shutdown = Text(acceptedRevision, "status") == "accepted";
-                        if (shutdown) phase = "stopping";
+                        if (shutdown)
+                        {
+                            phase = "stopping";
+                            LogStartup("MAINTENANCE_SHUTDOWN_ACCEPTED");
+                        }
                         reply = new(shutdown ? "accepted" : "changed");
                     }
                     else reply = new("changed");

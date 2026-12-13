@@ -985,17 +985,22 @@ export async function verifyInstallerLifecycle({
               type: "input",
               attachmentId: attachment,
               data: Buffer.from(
-                "Write-Output ('STAGE_E_' + 'POWERSHELL_' + 'READY')\r"
+                "Write-Output ('STAGE_E_' + 'POWERSHELL_' + ('READY:{0}' -f $PID))\r"
               ).toString("base64"),
             })
           )
           assert(
             await waitFor(
-              () => terminalOutput.includes("STAGE_E_POWERSHELL_READY"),
+              () => /STAGE_E_POWERSHELL_READY:(\d+)\s/.test(terminalOutput),
               15_000
             ),
             "Installed PowerShell did not execute the command"
           )
+          const terminalPid = Number(
+            terminalOutput.match(/STAGE_E_POWERSHELL_READY:(\d+)\s/)[1]
+          )
+          assert(Number.isSafeInteger(terminalPid) && terminalPid > 0)
+          process.kill(terminalPid, 0)
           const changed = await fixtureHelper("maint-uninstall", {
             destination: install,
             confirmation: beforeTerminal.confirmation,
@@ -1039,6 +1044,7 @@ export async function verifyInstallerLifecycle({
           await cancellation.exited
           assert.equal(launch.exitCode, null)
           process.kill(servicePid, 0)
+          process.kill(terminalPid, 0)
           assert.equal(
             JSON.parse(await readFile(instance, "utf8")).generation,
             activeIdentity.generation
@@ -1063,22 +1069,33 @@ export async function verifyInstallerLifecycle({
           )
           const uninstallMilliseconds = Math.round(performance.now() - clock)
           assert.equal((await liveLauncher.exit)[0], 0)
-          assert(
-            await waitFor(() => {
-              try {
-                process.kill(servicePid, 0)
-                return false
-              } catch (error) {
-                if (error.code !== "ESRCH") throw error
-                return true
-              }
-            }, 8_000),
-            "Owned service survived confirmed maintenance shutdown"
-          )
+          for (const [name, pid] of [
+            ["service", servicePid],
+            ["PowerShell terminal", terminalPid],
+          ]) {
+            assert(
+              await waitFor(() => {
+                try {
+                  process.kill(pid, 0)
+                  return false
+                } catch (error) {
+                  if (error.code !== "ESRCH") throw error
+                  return true
+                }
+              }, 8_000),
+              `Owned ${name} survived confirmed maintenance shutdown`
+            )
+          }
           assert(!(await exists(instance)))
+          const launcherLog = await readFile(
+            join(original.root, "Logs", "launcher.log"),
+            "utf8"
+          )
           assert.match(
-            await readFile(join(original.root, "Logs", "launcher.log"), "utf8"),
-            /GRACEFUL_CLEANUP_VERIFIED/
+            launcherLog,
+            new RegExp(
+              ` GRACEFUL_CLEANUP_VERIFIED [^\\r\\n]* generation=${activeIdentity.generation} `
+            )
           )
           await closeOwnedBrowser()
           assert(!(await exists(marker)) && !(await exists(launcher)))
@@ -1091,9 +1108,9 @@ export async function verifyInstallerLifecycle({
           assert.equal(await sha256(configPath), initialConfiguration)
           assert.equal(await sha256(privateSecrets), initialSecrets)
           assert.equal(await readFile(profileFile, "utf8"), fixture)
+          assert.equal(unrelated.exitCode, null)
+          assert.equal(await readFile(controlFile, "utf8"), fixture)
           if (consentOnly) {
-            assert(unrelated.exitCode === null)
-            assert.equal(await readFile(controlFile, "utf8"), fixture)
             console.log(
               JSON.stringify({
                 major,

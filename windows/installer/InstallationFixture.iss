@@ -89,7 +89,6 @@ begin
   if not FixtureAuto or (PageID = FixtureLastPage) then Exit;
   if (PageID = wpWelcome) or (PageID = wpInfoBefore) or (PageID = MaintenancePage.ID) or (PageID = wpSelectDir) or
     (PageID = UpgradeDatabasePage.ID) or
-    (PageID = ReviewPage.ID) or
     (PageID = wpSelectTasks) or (PageID = wpReady) then begin
     FixtureLastPage := PageID;
     if not FixturePost(WizardForm.NextButton.Handle, $00F5, 0, 0) then

@@ -27,15 +27,20 @@ internal sealed class MaintenanceWriterFence : IDisposable
         while ((owner = instances.TryLock()) is null)
         {
             try { await Task.Delay(100, budget.Token); }
-            catch (OperationCanceledException) { throw Uncertain(); }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw Uncertain(); }
         }
         try
         {
-            await instances.RecoverAsync();
+            await instances.RecoverAsync(budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             var fence = new MaintenanceWriterFence(config.Installation, setupLease, owner);
             fence.RequireHeld(store);
             return fence;
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+        {
+            owner.Dispose();
+            throw Uncertain();
         }
         catch
         {
