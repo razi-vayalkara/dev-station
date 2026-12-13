@@ -60,15 +60,21 @@ export const helpers = [
   "FolderPicker",
 ].map((name) => `dist/daemon/windows/DevStation.${name}.exe`)
 export const manifestName = "runtime-manifest.json"
-export const windowsSharpWasm = "node_modules/@img/sharp-wasm32"
+export const windowsSharpPackages = [
+  "node_modules/sharp",
+  "node_modules/@img/colour",
+  "node_modules/@img/sharp-wasm32",
+  "node_modules/@img/sharp-win32-x64",
+]
 export const windowsExcludedPackages = [
-  windowsSharpWasm,
+  ...windowsSharpPackages,
   "node_modules/next/dist/compiled/@vercel/og",
 ]
 export const windowsRedistributionFiles = [
   "LICENSE",
   "THIRD-PARTY-NOTICES.txt",
   "THIRD-PARTY-LICENSES.txt",
+  "SWC-THIRD-PARTY-LICENSES.txt",
   "Inno-Setup-7.1.1.txt",
 ]
 export const embeddedPostgresPayload =
@@ -407,6 +413,10 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
     for (const path of windowsRedistributionFiles) {
       assert(expected.get(path)?.size > 0, `Missing redistribution notice: ${path}`)
     }
+    const swcNotices = await readFile(join(root, "SWC-THIRD-PARTY-LICENSES.txt"), "utf8")
+    const swcDigest = swcNotices.match(/^Binary SHA-256: ([a-f0-9]{64})$/m)?.[1]
+    const swc = expected.get("node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node")
+    assert(swcDigest && swc?.sha256 === swcDigest, "SWC notices must match the shipped binary")
     for (const prefix of inventory.redistribution.excludedPackages) {
       assert(
         !actual.some((path) => path.startsWith(`${prefix}/`)),

@@ -38,7 +38,7 @@ import {
   verifyNodeExecutable,
   windowsExcludedPackages,
   windowsRedistributionFiles,
-  windowsSharpWasm,
+  windowsSharpPackages,
   writeJson,
 } from "./windows-package-runtime.mjs"
 import {
@@ -339,6 +339,8 @@ async function stageSource(stage) {
 
 async function stageNext(stage) {
   const build = join(root, ".next")
+  const images = await readJson(join(build, "images-manifest.json"))
+  assert.equal(images.images.unoptimized, true, "Windows packaging requires unoptimized images")
   const entries = await readdir(build, { withFileTypes: true })
   const runtimeFile = (path) => !/\.(?:map|nft\.json)$/.test(path)
   for (const entry of entries) {
@@ -370,9 +372,9 @@ async function stageNext(stage) {
       const traced = relative(root, resolve(root, dirname(trace), path))
         .split(sep)
         .join("/")
-      // Next traces Sharp's generic cross-platform fallback. For this x64
-      // projection, verify that the installed native module can process images.
-      if (traced.startsWith(`${windowsSharpWasm}/`)) continue
+      // The generic server traces the optimizer, even with unoptimized images.
+      if (trace === ".next/next-server.js.nft.json" &&
+          windowsSharpPackages.some((prefix) => traced.startsWith(`${prefix}/`))) continue
       if (runtimeFile(traced))
         await access(runtimePath(stage, traced)).catch(() => {
           throw new Error(
@@ -560,21 +562,6 @@ try {
   for (const path of windowsRedistributionFiles.slice(1)) {
     await copy(join(root, "windows", "redistribution"), stage, path)
   }
-  await run(runtimePath(stage, entryPoints.node), ["-e", `
-    const assert = require("node:assert/strict")
-    const path = require("node:path")
-    const sharp = require("sharp")
-    const native = path.join(process.cwd(), "node_modules", "@img", "sharp-win32-x64", "lib")
-    const cache = Object.keys(require.cache)
-    assert(cache.some((file) => path.dirname(file) === native && file.endsWith(".node")))
-    async function verifyImage() {
-      const input = { create: { width: 4, height: 4, channels: 3, background: "red" } }
-      const { data, info } = await sharp(input).resize(2).webp().toBuffer({ resolveWithObject: true })
-      assert.deepEqual([info.width, info.height, info.format], [2, 2, "webp"])
-      assert.equal(data.toString("ascii", 8, 12), "WEBP")
-    }
-    verifyImage().catch((error) => { console.error(error); process.exitCode = 1 })
-  `], { cwd: stage, env, signal })
   await copyFile(
     fileURLToPath(new URL("./windows-runtime.env.example", import.meta.url)),
     join(stage, "runtime.env.example")

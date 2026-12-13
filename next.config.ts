@@ -7,6 +7,7 @@ const distDir =
     : undefined
 
 const nextConfig: NextConfig = {
+  images: { unoptimized: true },
   outputFileTracingRoot: process.cwd(),
   turbopack: { root: process.cwd() },
   // Installed binaries can be read-only. Keep regenerated route entries in memory.

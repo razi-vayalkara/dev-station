@@ -79,7 +79,6 @@ export function PrimaryNavigationRail() {
         width={36}
         height={36}
         className="mb-2 size-9 object-contain"
-        unoptimized
       />
       <nav aria-label="Primary navigation" className="grid gap-1">
         {destinations.map(({ href, label, module, icon: Icon }) => (
