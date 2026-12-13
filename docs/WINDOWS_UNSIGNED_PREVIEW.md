@@ -1,6 +1,6 @@
 # First unsigned Windows preview
 
-This procedure is for an explicitly authorized public prerelease in the same Windows x64 installer form planned for signed production. The proposed preview is `v0.1.0-rc.1`. The stable production release remains subject to the [code signing policy](CODE_SIGNING_POLICY.md) and the [release operations runbook](WINDOWS_RELEASE_OPERATIONS.md). The existing release workflow targets the private sandbox only.
+This procedure is for an explicitly authorized public prerelease in the same Windows x64 installer form planned for signed production. The first preview is `v0.1.0-rc.1`. The stable production release remains subject to the [code signing policy](CODE_SIGNING_POLICY.md) and the [release operations runbook](WINDOWS_RELEASE_OPERATIONS.md). The existing release workflow targets the private sandbox only. [Preview release notes and qualification](WINDOWS_PREVIEW_RC1.md)
 
 ## Before staging
 
