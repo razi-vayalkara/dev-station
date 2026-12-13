@@ -749,7 +749,7 @@ qfilter 0.3.0-alpha.4 | MIT
 qstring 0.7.2 | MIT
   Source: https://static.crates.io/crates/qstring/qstring-0.7.2.crate
   SHA-256: d464fae65fff2680baf48019211ce37aaec0c78e9264c84a3e484717f965104e
-  MIT terms [1847e0e06981]. Upstream authors declared by the crate: Martin Algesten <martin@algesten.se>
+  README.md (MIT notice) [f79fb4b1d067]
 
 quick_cache 0.6.14 | MIT
   Source: https://static.crates.io/crates/quick_cache/quick_cache-0.6.14.crate
@@ -21376,6 +21376,15 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+[f79fb4b1d067]
+Copyright 2017 Martin Algesten
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 [ff82c90f8494]
 MIT License
