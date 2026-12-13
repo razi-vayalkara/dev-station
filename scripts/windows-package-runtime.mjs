@@ -75,6 +75,8 @@ export const windowsRedistributionFiles = [
   "THIRD-PARTY-NOTICES.txt",
   "THIRD-PARTY-LICENSES.txt",
   "SWC-THIRD-PARTY-LICENSES.txt",
+  "NEXT-VENDOR-NOTICES.txt",
+  "MPL-SOURCE.json",
   "Inno-Setup-7.1.1.txt",
 ]
 export const embeddedPostgresPayload =
@@ -405,18 +407,35 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
   assert.equal(authenticodePublisher, "OpenJS Foundation")
   assert.equal(inventory.dependencies.length, manifest.dependencyCount)
   if (inventory.redistribution) {
+    const hasSourceInventory = expected.has("MPL-SOURCE.json")
+    const notices = allowLegacy && !hasSourceInventory
+      ? windowsRedistributionFiles.filter((path) => path !== "MPL-SOURCE.json" && path !== "NEXT-VENDOR-NOTICES.txt")
+      : windowsRedistributionFiles
     assert.deepEqual(inventory.redistribution, {
-      notices: windowsRedistributionFiles,
+      notices,
       excludedPackages: windowsExcludedPackages,
     })
     assert.equal(application.license, "MIT")
-    for (const path of windowsRedistributionFiles) {
+    for (const path of notices) {
       assert(expected.get(path)?.size > 0, `Missing redistribution notice: ${path}`)
     }
     const swcNotices = await readFile(join(root, "SWC-THIRD-PARTY-LICENSES.txt"), "utf8")
     const swcDigest = swcNotices.match(/^Binary SHA-256: ([a-f0-9]{64})$/m)?.[1]
-    const swc = expected.get("node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node")
+    const swcPath = "node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node"
+    const swc = expected.get(swcPath)
     assert(swcDigest && swc?.sha256 === swcDigest, "SWC notices must match the shipped binary")
+    if (hasSourceInventory) {
+      const mplSource = await readJson(join(root, "MPL-SOURCE.json"))
+      assert.equal(mplSource.schemaVersion, 1)
+      assert.equal(mplSource.binary, swcPath)
+      assert.equal(mplSource.binarySha256, swcDigest, "MPL source inventory must match the shipped binary")
+      assert.equal(mplSource.nextRelease, build.toolchain.next)
+      assert.equal(mplSource.archiveName, "DevStation-Windows-MPL-Source.zip")
+      assert.match(mplSource.archiveSha256, /^[a-f0-9]{64}$/)
+      const nextNotices = await readFile(join(root, "NEXT-VENDOR-NOTICES.txt"), "utf8")
+      const nextRelease = nextNotices.match(/^Next\.js npm package version: (\S+)$/m)?.[1]
+      assert.equal(nextRelease, build.toolchain.next, "Next.js notices must match the shipped version")
+    }
     for (const prefix of inventory.redistribution.excludedPackages) {
       assert(
         !actual.some((path) => path.startsWith(`${prefix}/`)),

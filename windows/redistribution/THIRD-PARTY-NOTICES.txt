@@ -1,9 +1,8 @@
 DevStation Windows x64 third-party notices
 
 DevStation's first-party terms are in LICENSE in the installation directory.
-This file and THIRD-PARTY-LICENSES.txt supplement the vendor notices shipped
-with the installed application. They apply to the audited payload, which
-uses Next.js 16.4.6, Node.js 22.23.5 and .NET 10.0.15.
+This file, THIRD-PARTY-LICENSES.txt and NEXT-VENDOR-NOTICES.txt supplement
+the vendor notices shipped with Next.js 16.4.6, Node.js 22.23.5 and .NET 10.0.15.
 third-party.json lists locked npm packages and their adjacent notices.
 
 Node.js and .NET
@@ -34,6 +33,12 @@ vendor inputs. The published Next.js package provides the adjacent notices
 and source maps for the retained generated files.
 https://registry.npmjs.org/next/-/next-16.4.6.tgz
 https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/taskfile.js
+
+For a distributed installer, obtain the MPL 2.0 source without charge as
+DevStation-Windows-MPL-Source.zip alongside the installer on the same
+DevStation release page. MPL-SOURCE.json identifies the covered binary,
+exact upstream sources and SHA-256 of the companion archive.
+https://github.com/razi-vayalkara/dev-station/releases
 
 THIRD-PARTY-LICENSES.txt provides supplemental notices for
 Babel, css.escape, constants-browserify, data-uri-to-buffer, the Edge Runtime
