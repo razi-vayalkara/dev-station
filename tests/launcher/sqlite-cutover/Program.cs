@@ -24,9 +24,40 @@ string directory = state.DirectoryFor(selection.Slot);
 
 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(45));
 using var setup = new MaintenanceChannel.Lease(store);
+if (operation == "intent")
+{
+    var instances = new InstanceStore(config, identity);
+    using var peer = new WindowsPeer(Environment.ProcessId);
+    var staleOwner = ProcessStamp.From(peer) with { Created = 1 };
+    string generation = Guid.NewGuid().ToString("N");
+    var failed = new InstanceRecord(input.Installation, generation, "stopping", "fixture", identity.Session,
+        input.WebPort, input.DaemonPort, "DevStation.activate." + generation, staleOwner);
+    instances.Write(failed);
+    try
+    {
+        using var rejected = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setup, budget.Token,
+            requireCleanShutdown: true);
+        throw new InvalidOperationException("A shutdown without a clean exit was accepted.");
+    }
+    catch (LauncherException error) when (error.Code == "SHUTDOWN_NOT_CLEAN") { }
+    Expect(instances.Read() == failed, "failed shutdown must preserve its instance record");
+
+    using (var held = instances.TryLock() ?? throw new InvalidOperationException("Expected an available owner lock."))
+    using (var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(150)))
+    {
+        try
+        {
+            using var rejected = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setup, cancel.Token);
+            throw new InvalidOperationException("A held owner lock was bypassed.");
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Expect(instances.Read() == failed, "a cancelled ownership check must preserve its instance record");
+    }
+}
 using var fence = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setup, budget.Token);
 if (operation == "intent")
 {
+    Expect(new InstanceStore(config, identity).Read() is null, "recovery must clear the stale instance after checking ownership");
     Expect(!state.Started && !boundary.BlocksLegacyRuntime, "fresh fixture");
     Expect(state.Begin(fence, selection) == selection, "intent publication");
     Blocked();

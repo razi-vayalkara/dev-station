@@ -233,7 +233,8 @@ internal static partial class SetupHost
             if (result.Status != "accepted") throw new SetupFailure("WORKLOAD_CHANGED");
         }
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
-        using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
+        using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop,
+            requireCleanShutdown: running is not null);
         schemaFence = launcherLease;
         long shutdownMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 

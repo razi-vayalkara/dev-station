@@ -45,7 +45,8 @@ internal static partial class SetupHost
         }
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
 
-        using var fence = await MaintenanceWriterFence.AcquireAsync(store, configuration, identity, setupLease, stop);
+        using var fence = await MaintenanceWriterFence.AcquireAsync(store, configuration, identity, setupLease, stop,
+            requireCleanShutdown: running is not null);
         var state = new SqliteInstallationState(store, registration.NativeSqlite);
         var provisioner = new ProvisioningClient(root, digest);
         string key = current.Secrets.EnvironmentEncryptionKey;

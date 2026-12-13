@@ -25,7 +25,7 @@ import {
   measureInstallerJob,
   withPostgresTools,
 } from "./windows-installer-fixtures.mjs"
-import { run, system32 } from "./windows-package-process.mjs"
+import { powershell, run, system32 } from "./windows-package-process.mjs"
 import { verifyAuthenticode } from "./windows-authenticode.mjs"
 import {
   manifestName,
@@ -260,6 +260,15 @@ const profiles = {
 }
 
 if (mode === "export-runtime" || mode === "import-runtime") await transfer()
+else if (mode === "wizard") {
+  await checkInstallerToken()
+  await run(powershell, [
+    "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+    join(root, "tests/packaging/fixtures/capture-installer-wizard.ps1"),
+    artifactDirectory,
+    join(root, "dist/installer-ci/wizard"),
+  ], { cwd: root, timeout: 180_000 })
+}
 else
   await measureInstallerJob(async () => {
     if (mode === "audit" || mode === "foundation") {

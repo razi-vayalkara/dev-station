@@ -107,6 +107,8 @@ begin
     Result := 'DevStation workloads changed after the preview. Review the current services and terminals again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
     Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
+  else if Code = 'SHUTDOWN_NOT_CLEAN' then
+    Result := 'DevStation did not close cleanly. Setup left your installation in place. Check the DevStation log before trying again.'
   else if Code = 'DOWNGRADE_UNSUPPORTED' then
     Result := 'This installer is older than the installed version. Use the installed version or a newer compatible installer.'
   else if (Code = 'SQLITE_INCOMPATIBLE_RUNTIME') or (Code = 'VERIFIED_BACKUP_REQUIRED') then
@@ -570,6 +572,7 @@ begin
   if IsAdmin or not AllowedLocation(ExpandConstant('{app}')) then Exit;
 #ifdef InstallFixtureId
   FixtureAuto := ExpandConstant('{param:FIXTUREMAINT}') = '1';
+  FixtureCancel := FixtureAuto and (ExpandConstant('{param:FIXTURECANCEL}') = '1');
   if UninstallSilent and not FixtureAuto then Exit;
 #else
   if UninstallSilent then Exit;
