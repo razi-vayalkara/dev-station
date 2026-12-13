@@ -10,7 +10,7 @@ This unsigned prerelease targets Windows 11 x64 build 26100 or later and require
 
 ## Copyright notice gaps
 
-The packaged attribution records declared MIT terms and upstream authors where original copyright texts could not be recovered. The open items are the two Timer cssnano adapters and the locked Rust crates `qstring`, `parcel_sourcemap`, `seahash`, and `st-map`. Release-matched SWC link maps and complete Next.js ncc module maps were also unavailable. The audit identifies the locked build inputs covered by the current notices. [Redistribution evidence](WINDOWS_REDISTRIBUTION_CANDIDATE.md)
+The SWC notices include the recovered MIT notice for `qstring 0.7.2`. The open items are the two Timer cssnano adapters and the locked Rust crates `parcel_sourcemap`, `seahash`, and `st-map`. The attribution records their declared MIT terms and upstream authors. Release-matched SWC link maps and complete Next.js ncc module maps remain unavailable. The audit identifies the locked build inputs covered by the current notices. [Redistribution evidence](WINDOWS_REDISTRIBUTION_CANDIDATE.md)
 
 1. Check each locked source revision, release archive and upstream history for the original notice. Record the version, source URL, digest, and evidence for each item. Check for notice files and headers retained in earlier source history that also apply to the shipped revision.
 2. If a gap remains, send one consolidated request per relevant upstream project for the version-matched copyright text and any authoritative build inventory it has. Follow up once after seven calendar days if needed. Review the evidence at the end of 14 calendar days. Record which items were resolved and which still block distribution. Silence leaves an item open.
