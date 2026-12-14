@@ -468,7 +468,9 @@ jobs:
     name: Windows installer artifact and foundation
     needs: [windows, installer_preflight]
     runs-on: windows-2025
-    timeout-minutes: 34
+    timeout-minutes: 30
+    outputs:
+      installer-artifact-id: ${{ steps.installer_artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -515,6 +517,7 @@ jobs:
           & ./scripts/invoke-installer-standard-user.ps1 @command
           exit $LASTEXITCODE
       - name: Retain the unsigned development artifact
+        id: installer_artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 4
         with:
@@ -526,15 +529,35 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  installer_wizard:
+    name: Installer wizard screenshot evidence
+    needs: installer_build
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Download the audited installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installer_build.outputs.installer-artifact-id }}
+          path: dist/installer
+          digest-mismatch: error
       - name: Capture the fresh installation wizard
-        if: github.event_name == 'pull_request'
         shell: powershell
         timeout-minutes: 4
         run: |
           & ./scripts/invoke-installer-standard-user.ps1 scripts/verify-windows-installer.mjs wizard
           exit $LASTEXITCODE
       - name: Retain fresh installation screenshots
-        if: github.event_name == 'pull_request' && !cancelled()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-wizard-${{ github.run_attempt }}

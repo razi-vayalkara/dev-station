@@ -116,9 +116,9 @@ try {
         Save-WizardPage $window ('{0:00}-{1}' -f ($index + 1), $name)
         if ($name -eq 'ready') { break }
         $labels = [WizardWindow]::Labels($window)
-        $next = @($labels.GetEnumerator() | Where-Object { $_.Value -eq 'Next >' -and [WizardWindow]::IsWindowEnabled($_.Key) })
+        $next = @($labels.GetEnumerator() | Where-Object { $_.Value.Trim() -in @('Next', 'Next >') -and [WizardWindow]::IsWindowEnabled($_.Key) })
         if ($next.Count -ne 1 -or -not [WizardWindow]::PostMessage($next[0].Key, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
-            throw 'Could not advance the installer wizard.'
+            throw "Could not advance the '$name' wizard page. Found $($next.Count) enabled Next buttons."
         }
     }
 } finally {
