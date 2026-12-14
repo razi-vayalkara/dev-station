@@ -1,20 +1,16 @@
 # DevStation 0.1.0-rc.1
 
-Draft release notes for the first public Windows preview. Public distribution is blocked pending the copyright notice findings and versioned installer qualification below.
+Draft notes for the unsigned GitHub prerelease. Reuse the [accepted uninstall safety evidence](prs/PR-54-installer-reliability-timeout-handling.md#retained-reinstall-and-preview-decision).
 
 ## Preview release notes
 
 DevStation brings local development projects, services, logs, PowerShell terminals and port inspection into one Windows app. It stores application data in per-user SQLite state. The installer bundles Node.js, .NET and SQLite. Uninstall through Windows Apps & Features retains application state for reinstall.
 
-This unsigned prerelease targets Windows 11 x64 build 26100 or later and requires a supported Google Chrome Stable installation. Windows may display an unsigned publisher warning. Verify the installer SHA-256 before running it and keep Windows protections enabled. The first-party code uses MIT. Third-party notices and the matching MPL source ZIP accompany the installer. [Windows requirements](../README.md) · [Privacy policy](PRIVACY.md) · [MPL source](WINDOWS_MPL_SOURCE.md)
+This unsigned prerelease targets Windows 11 x64 build 26100 or later and requires a supported Google Chrome Stable installation. Windows may display an unsigned publisher warning. Verify the installer SHA-256 before running it and keep Windows protections enabled. The first-party code uses MIT. Third-party notices are included in the installation. Download DevStation-Windows-MPL-Source.zip from this release for the corresponding MPL-covered source. [Windows requirements](../README.md) · [Privacy policy](PRIVACY.md) · [MPL source](WINDOWS_MPL_SOURCE.md)
 
-## Copyright notice gaps
+## Redistribution
 
-The SWC notices include the recovered MIT notice for `qstring 0.7.2`. The open items are the two Timer cssnano adapters and the locked Rust crates `parcel_sourcemap`, `seahash`, and `st-map`. The attribution records their declared MIT terms and upstream authors. Release-matched SWC link maps and complete Next.js ncc module maps remain unavailable. The audit identifies the locked build inputs covered by the current notices. [Redistribution evidence](WINDOWS_REDISTRIBUTION_CANDIDATE.md)
-
-1. Check each locked source revision, release archive and upstream history for the original notice. Record the version, source URL, digest, and evidence for each item. Check for notice files and headers retained in earlier source history that also apply to the shipped revision.
-2. If a gap remains, send one consolidated request per relevant upstream project for the version-matched copyright text and any authoritative build inventory it has. Follow up once after seven calendar days if needed. Review the evidence at the end of 14 calendar days. Record which items were resolved and which still block distribution. Silence leaves an item open.
-3. Add verified text and coverage to the notice files. Rebuild and requalify if installer bytes change. If gaps remain at the review, keep public distribution blocked and bring the specific unresolved items back for a decision.
+Verify the shipped notices and matching source companion against the [candidate audit](WINDOWS_REDISTRIBUTION_CANDIDATE.md#redistribution-requirements). Optional upstream research does not delay this preview.
 
 ## Exact-artifact Windows qualification
 

@@ -20,8 +20,13 @@ The [MPL source companion](WINDOWS_MPL_SOURCE.md) covers seven MPL registry link
 
 The pinned `qstring 0.7.2` crate's README contains the full MIT notice and the attribution `Copyright 2017 Martin Algesten`. The SWC notices now reproduce that text from the archive verified against `Cargo.lock` (SHA-256 `d464fae65fff2680baf48019211ce37aaec0c78e9264c84a3e484717f965104e`). [Versioned README](https://docs.rs/crate/qstring/0.7.2/source/README.md)
 
-## Remaining release checks
+## Redistribution requirements
 
-- Confirm the original Timer cssnano copyright notice. Both public npm archives declare MIT and credit Joe Haddad, which the supplement records. Neither archive contains a separate copyright notice, and both GitHub license endpoints returned 404. [Pinned adapter](https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next/src/bundles/cssnano-simple/index.js) · [cssnano-simple](https://www.npmjs.com/package/cssnano-simple) · [cssnano-preset-simple](https://www.npmjs.com/package/cssnano-preset-simple)
-- Release-matched SWC link maps and complete ncc module maps were unavailable. The corresponding input inventories use locked dependency supersets. The locked `parcel_sourcemap`, `seahash`, and `st-map` crates declare MIT and list authors. Their declared terms and authors are recorded, and version-matched copyright texts remain outstanding. [Next.js upstream discussion](https://github.com/vercel/next.js/discussions/99462)
-- Verify the matching companion is available from the eventual public installer listing. Qualify the exact versioned unsigned preview offline on Windows 11 after it is built. [Preview procedure](WINDOWS_UNSIGNED_PREVIEW.md) · [Qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md)
+- Preserve applicable copyright, permission and other license notices in the distributed installer and runtime, including Inno Setup attribution and website references. Check the final payload against the audited inventory. Investigate any missing applicable notice or changed component before distribution.
+- Under [MPL 2.0 §§3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities), make the covered source available and tell recipients how to obtain it. Attach the [matching source ZIP](WINDOWS_MPL_SOURCE.md) to the GitHub prerelease, identify it in the release notes and verify its digest against the installed inventory.
+
+## Optional upstream research
+
+The [MIT license](https://opensource.org/license/mit) requires preserving copyright and permission notices. The two Timer adapters (cssnano-simple 3.0.2 and cssnano-preset-simple 4.0.0) credit Joe Haddad and reference the MIT terms in [the vendor notices](../windows/redistribution/NEXT-VENDOR-NOTICES.txt). The [SWC notices](../windows/redistribution/SWC-THIRD-PARTY-LICENSES.txt) record the declared authors and MIT terms for parcel_sourcemap 2.1.1, seahash 4.1.0 and st-map 0.2.0. The current audit identifies no specific omitted copyright text for these five inputs. Author metadata does not establish copyright ownership.
+
+Upstream confirmation and exact SWC link or ncc module maps could refine the conservative inventories. Neither a reply nor a waiting period is a condition of these licenses. Retain the existing coverage and incorporate any applicable original notice identified later. [Next.js discussion](https://github.com/vercel/next.js/discussions/99462)
