@@ -137,11 +137,12 @@ internal static partial class SetupHost
             }
             MaintenanceChannel.Reply response;
             try { response = await MaintenanceChannel.CallAsync(store, config.Installation, record, identity, "preview", null, stop); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception)
+            catch (Exception error) when (!stop.IsCancellationRequested &&
+                error is (IOException or UnauthorizedAccessException or OperationCanceledException or System.ComponentModel.Win32Exception))
             {
                 // Existing Stage D launchers can be shut down through their own authenticated UI.
                 using var owner = instances.TryLock() ?? throw new SetupFailure("SHUTDOWN_IN_DEVSTATION");
-                await instances.RecoverAsync();
+                await instances.RecoverAsync(stop);
                 CheckPorts();
                 return new { ok = true, state = "idle", confirmation = "idle", services = 0, preparing = 0, terminals = 0 };
             }
@@ -232,7 +233,8 @@ internal static partial class SetupHost
             if (result.Status != "accepted") throw new SetupFailure("WORKLOAD_CHANGED");
         }
         else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
-        using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
+        using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop,
+            requireCleanShutdown: running is not null);
         schemaFence = launcherLease;
         long shutdownMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 

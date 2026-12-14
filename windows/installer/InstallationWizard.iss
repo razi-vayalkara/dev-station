@@ -1,9 +1,8 @@
 var
-  ReviewPage: TOutputMsgWizardPage;
   WorkPage: TOutputProgressWizardPage;
   PreviewInput: String;
   PreviewDestination: String;
-  PreviewAccepted, ResumeInstall, ToolsReady: Boolean;
+  PreviewAccepted, ToolsReady: Boolean;
   MaintenanceMode, MaintenanceAction, MaintenanceCommand, MaintenanceConfirmation: String;
   MaintenanceCanRollback, NeedsLegacyMigration: Boolean;
   MaintenancePage: TInputOptionWizardPage;
@@ -82,7 +81,10 @@ begin
 #endif
   SetLength(Buffer, 32768);
   Status := ExchangeSetup(ExpandConstant('{tmp}\DevStation.Setup.exe'), Request, Buffer, 32768);
-  if Status <> 0 then Result := '{"ok":false,"code":"SETUP_BRIDGE_FAILED"}'
+  if Status <> 0 then begin
+    Log('Setup helper communication failed with Windows error ' + IntToStr(Status) + '.');
+    Result := '{"ok":false,"code":"SETUP_BRIDGE_FAILED"}';
+  end
   else Result := Copy(Buffer, 1, Pos(#0, Buffer) - 1);
   Request := '';
 end;
@@ -105,6 +107,8 @@ begin
     Result := 'DevStation workloads changed after the preview. Review the current services and terminals again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
     Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
+  else if Code = 'SHUTDOWN_NOT_CLEAN' then
+    Result := 'DevStation did not close cleanly. Setup left your installation in place. Check the DevStation log before trying again.'
   else if Code = 'DOWNGRADE_UNSUPPORTED' then
     Result := 'This installer is older than the installed version. Use the installed version or a newer compatible installer.'
   else if (Code = 'SQLITE_INCOMPATIBLE_RUNTIME') or (Code = 'VERIFIED_BACKUP_REQUIRED') then
@@ -124,9 +128,9 @@ begin
   else if (Code = 'SHORTCUT_PUBLICATION_FAILED') or (Code = 'REGISTRATION_FAILED') then
     Result := 'Windows could not publish the installation entry or shortcut. Use this build and installation folder to resume, or ask your DevStation administrator to review the recovery journal.'
   else if (Code = 'PACKAGE_INTEGRITY') or (Code = 'PACKAGE_EXTRACTION') then
-    Result := 'Setup could not verify and extract the packaged runtime. Check available disk space and obtain a verified installer.'
+    Result := 'Setup could not verify or unpack the installation files. Check available disk space and obtain a verified installer.'
   else
-    Result := 'Check the installation folder and Windows account permissions. Keep the recovery journal if maintenance was interrupted.';
+    Result := 'Check that your Windows account can write to the installation folder. If Setup was interrupted, run the same installer again.';
   if Code <> '' then Result := Result + #13#10 + 'Setup status ' + Code + '.';
 end;
 
@@ -180,7 +184,7 @@ begin
     'Active services ' + JsonValue(Reply, 'services') + #13#10 +
     'Preparing services ' + JsonValue(Reply, 'preparing') + #13#10 +
     'Terminals ' + JsonValue(Reply, 'terminals') + #13#10#13#10 +
-    'Setup will request a graceful shutdown. Your database, keys, browser profile, and project files will be preserved.';
+    'Continuing will stop these services and close these terminals. Your settings, saved data, and project files will be kept.';
 #ifdef InstallFixtureId
   if FixtureAuto and (ExpandConstant('{param:FIXTUREMAINT}') = '1') then
     Result := not FixtureCancel
@@ -200,7 +204,6 @@ procedure InvalidatePreview;
 begin
   PreviewInput := '';
   PreviewAccepted := False;
-  ResumeInstall := False;
 end;
 
 function RunPreview: Boolean;
@@ -212,7 +215,7 @@ begin
   Input := ArchiveInput;
   WorkPage.Show;
   try
-    WorkPage.SetText('Checking the packaged runtime', 'Setup will prepare private SQLite storage after confirmation.');
+    WorkPage.SetText('Checking installation files', 'This may take a moment.');
     WorkPage.SetProgress(0, 0);
     if not FileExists(ExpandConstant('{tmp}\DevStation-runtime.tar')) then
       ExtractTemporaryFile('DevStation-runtime.tar');
@@ -232,14 +235,8 @@ begin
     MsgBox(ErrorMessage(Reply), mbError, MB_OK);
     Exit;
   end;
-  ResumeInstall := JsonValue(Reply, 'state') = 'resume';
   Result := True;
   PreviewInput := Input;
-  if ResumeInstall then
-    ReviewPage.MsgLabel.Caption := 'Setup found the protected configuration for this interrupted installation. ' +
-      'Continue to verify the runtime and complete registration and shortcuts.'
-  else
-    ReviewPage.MsgLabel.Caption := 'DevStation stores its data in a private SQLite database for this Windows account.';
 end;
 
 function InitializeSetup: Boolean;
@@ -259,25 +256,37 @@ end;
 procedure InitializeWizard;
 begin
   WizardForm.WelcomeLabel2.Caption :=
-    'This unsigned development preview installs DevStation for the current Windows account. ' +
-    'Setup requires Google Chrome. DevStation uses local SQLite storage.';
+    'Setup will install the unsigned DevStation development preview for your Windows account. ' +
+    'DevStation requires Google Chrome.';
   MaintenancePage := CreateInputOptionPage(wpInfoBefore, 'Maintain DevStation', 'Choose a maintenance operation',
-    'Setup uses the registered runtime path and preserves protected settings and user data.', True, False);
+    'Your settings and saved data will be kept.', True, False);
   BackupPage := CreateInputQueryPage(MaintenancePage.ID, 'Back up the environment key', 'Choose a recovery passphrase',
     'The backup contains the encrypted key. Store the backup and passphrase separately.');
   BackupPage.Add('Recovery passphrase', True);
   BackupPage.Add('Confirm recovery passphrase', True);
-  UpgradeDatabasePage := CreateInputQueryPage(BackupPage.ID, 'Migrate a legacy installation',
-    'Authorize retirement of the registered DevStation PostgreSQL source',
-    'Stop external writers first. Setup verifies the registered source, migrates its data and closes PostgreSQL rollback.');
-  UpgradeDatabasePage.Add('Authorized PostgreSQL username', False);
-  UpgradeDatabasePage.Add('Authorized PostgreSQL password', True);
-  ReviewPage := CreateOutputMsgPage(wpSelectDir, 'Local storage', 'Review the installation', '');
+  UpgradeDatabasePage := CreateInputQueryPage(BackupPage.ID, 'Move data from an older version',
+    'Sign in to the existing DevStation database',
+    'Ask your database administrator to stop other connections before continuing. After the move, the previous version can no longer use this database.');
+  UpgradeDatabasePage.Add('PostgreSQL username', False);
+  UpgradeDatabasePage.Add('PostgreSQL password', True);
   WorkPage := CreateOutputProgressPage('DevStation setup', 'Please wait');
 #ifdef InstallFixtureId
   FixtureReadInput;
 #endif
 end;
+
+#ifndef InstallFixtureId
+procedure CurPageChanged(PageID: Integer);
+begin
+  case PageID of
+    wpWelcome: Log('DevStation wizard: welcome');
+    wpInfoBefore: Log('DevStation wizard: notices');
+    wpSelectDir: Log('DevStation wizard: location');
+    wpSelectTasks: Log('DevStation wizard: shortcuts');
+    wpReady: Log('DevStation wizard: ready');
+  end;
+end;
+#endif
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
@@ -292,7 +301,7 @@ begin
   else if PageID = UpgradeDatabasePage.ID then Result := not NeedsLegacyMigration or
     ((MaintenanceAction <> 'upgrade') and (MaintenanceAction <> 'recover') and
      (MaintenanceAction <> 'reinstall') and (MaintenanceAction <> 'repair'))
-  else Result := (MaintenanceMode <> '') and ((PageID = wpSelectDir) or (PageID = wpSelectTasks) or (PageID = ReviewPage.ID));
+  else Result := (MaintenanceMode <> '') and ((PageID = wpSelectDir) or (PageID = wpSelectTasks));
 end;
 
 function NextButtonClick(PageID: Integer): Boolean;
@@ -346,7 +355,7 @@ begin
       if Detected = 'recover-uninstall' then MaintenancePage.Add('Resume uninstallation')
       else if Detected = 'recover' then begin
         MaintenancePage.Add('Resume interrupted maintenance');
-        if MaintenanceCanRollback then MaintenancePage.Add('Restore the previous compatible runtime');
+        if MaintenanceCanRollback then MaintenancePage.Add('Restore the previous version');
       end
       else if Detected = 'upgrade' then MaintenancePage.Add('Upgrade DevStation')
       else if Detected = 'retained' then MaintenancePage.Add('Reinstall using retained settings')
@@ -395,7 +404,7 @@ begin
     else MaintenanceAction := 'repair';
     if MaintenanceAction = 'rollback' then begin
       Result := False;
-      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous runtime') then Exit;
+      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous version') then Exit;
       Reply := Exchange(BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":"rollback",' +
         '"archiveSha256":"{#PayloadSha256}","archive":' + JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) +
         ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
@@ -409,7 +418,7 @@ begin
       end;
 #endif
       if JsonValue(Reply, 'state') = 'rolled-back' then begin
-        MsgBox('The previous runtime passed readiness and is available again.', mbInformation, MB_OK);
+        MsgBox('The previous version is ready to use.', mbInformation, MB_OK);
         WizardForm.Close;
       end else MsgBox(ErrorMessage(Reply), mbError, MB_OK);
     end else if MaintenanceAction = 'uninstall' then begin
@@ -469,9 +478,6 @@ begin
       Exit;
     end;
 #endif
-    if PreviewAccepted then
-      PreviewAccepted := MsgBox('Install DevStation and initialize private SQLite storage for this Windows account?',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     Result := PreviewAccepted;
   end;
 end;
@@ -485,7 +491,7 @@ begin
     if (MaintenanceConfirmation = '') or not AllowedLocation(WizardDirValue) then Exit;
     WorkPage.Show;
     try
-      WorkPage.SetText('Maintaining DevStation', 'Verifying the replacement package, preserving settings and testing readiness.');
+      WorkPage.SetText('Preparing DevStation', 'Please wait while Setup checks that DevStation is ready to use.');
       WorkPage.SetProgress(0, 0);
       if not FileExists(ExpandConstant('{tmp}\DevStation-runtime.tar')) then ExtractTemporaryFile('DevStation-runtime.tar');
       Request := BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":' + JsonQuote(MaintenanceAction) +
@@ -519,13 +525,12 @@ begin
 #endif
     Exit;
   end;
-  Result := 'Review and authorize installation.';
+  Result := 'Go back and check the installation folder before continuing.';
   if not PreviewAccepted or not AllowedLocation(WizardDirValue) or (PreviewInput <> ArchiveInput) or (PreviewDestination <> WizardDirValue) then Exit;
   PreviewAccepted := False;
   WorkPage.Show;
   try
-    WorkPage.SetText('Preparing DevStation and testing the installed runtime',
-      'Setup verifies the package, initializes private SQLite storage and checks both local services.');
+    WorkPage.SetText('Installing DevStation', 'Please wait while Setup checks that DevStation is ready to use.');
     WorkPage.SetProgress(0, 0);
     Reply := Exchange(BaseRequest('install-configure') + PreviewInput +
       ',"desktop":' + BoolJson(WizardIsTaskSelected('desktop')) + ',"startMenu":' +
@@ -580,6 +585,7 @@ begin
   if IsAdmin or not AllowedLocation(ExpandConstant('{app}')) then Exit;
 #ifdef InstallFixtureId
   FixtureAuto := ExpandConstant('{param:FIXTUREMAINT}') = '1';
+  FixtureCancel := FixtureAuto and (ExpandConstant('{param:FIXTURECANCEL}') = '1');
   if UninstallSilent and not FixtureAuto then Exit;
 #else
   if UninstallSilent then Exit;
@@ -602,11 +608,19 @@ var
 begin
   if Step <> usUninstall then Exit;
   Destination := ExpandConstant('{app}');
-  if not AuthorizeMaintenance(Destination, 'uninstall') then Abort;
+  Log('DevStation uninstall: checking running services and terminals.');
+  if not AuthorizeMaintenance(Destination, 'uninstall') then begin
+    Log('DevStation uninstall: removal did not proceed.');
+    Abort;
+  end;
+  Log('DevStation uninstall: removal authorized.');
   Reply := Exchange('{"operation":"maint-uninstall","destination":' + JsonQuote(Destination) +
     ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
   MaintenanceConfirmation := '';
-  if JsonValue(Reply, 'ok') <> 'true' then RaiseException(ErrorMessage(Reply));
+  if JsonValue(Reply, 'ok') <> 'true' then begin
+    Log('DevStation uninstall: helper failed with status ' + JsonValue(Reply, 'code') + '.');
+    RaiseException(ErrorMessage(Reply));
+  end;
   Log('Stage E: runtime removed and protected state retained');
   Log('Stage E: uninstall helper milliseconds ' + JsonValue(Reply, 'operationMilliseconds') +
     ', shutdown and ownership verification milliseconds ' + JsonValue(Reply, 'shutdownMilliseconds'));

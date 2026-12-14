@@ -20,6 +20,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
     private Child? daemon, web;
     private string? daemonInstance, accepted;
     private volatile string phase = "starting";
+    private volatile bool maintenanceShutdownAccepted;
     private readonly System.Diagnostics.Stopwatch startupClock = new();
     private string startupStage = "STARTING";
     private long stageStarted;
@@ -224,7 +225,12 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                         consent = null;
                         var acceptedRevision = await daemon!.Rpc!.RequestAsync("confirm", new { revision = expected.Revision }, budget.Token);
                         shutdown = Text(acceptedRevision, "status") == "accepted";
-                        if (shutdown) phase = "stopping";
+                        if (shutdown)
+                        {
+                            maintenanceShutdownAccepted = true;
+                            phase = "stopping";
+                            LogStartup("MAINTENANCE_SHUTDOWN_ACCEPTED");
+                        }
                         reply = new(shutdown ? "accepted" : "changed");
                     }
                     else reply = new("changed");
@@ -531,6 +537,8 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                 store.Log("LISTENER_REPLACEMENT");
         }
         catch (System.ComponentModel.Win32Exception) { store.Log("LISTENER_CHECK_FAILED"); }
+        if (maintenanceShutdownAccepted && result != "GRACEFUL_CLEANUP_VERIFIED")
+            throw new LauncherException("SHUTDOWN_NOT_CLEAN", "DevStation could not shut down cleanly for Setup.");
         store.Clear();
         if (probe && (forced || !webGraceful || !daemonGraceful ||
             TcpOwnership.PortOccupied(record.WebPort) || TcpOwnership.PortOccupied(record.DaemonPort)))

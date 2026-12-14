@@ -469,6 +469,8 @@ jobs:
     needs: [windows, installer_preflight]
     runs-on: windows-2025
     timeout-minutes: 30
+    outputs:
+      installer-artifact-id: ${{ steps.installer_artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -515,6 +517,7 @@ jobs:
           & ./scripts/invoke-installer-standard-user.ps1 @command
           exit $LASTEXITCODE
       - name: Retain the unsigned development artifact
+        id: installer_artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 4
         with:
@@ -526,6 +529,43 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  installer_wizard:
+    name: Installer wizard screenshot evidence
+    needs: installer_build
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+          architecture: x64
+      - name: Download the audited installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.installer_build.outputs.installer-artifact-id }}
+          path: dist/installer
+          digest-mismatch: error
+      - name: Capture the fresh installation wizard
+        shell: powershell
+        timeout-minutes: 4
+        run: |
+          & ./scripts/invoke-installer-standard-user.ps1 scripts/verify-windows-installer.mjs wizard
+          exit $LASTEXITCODE
+      - name: Retain fresh installation screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-wizard-${{ github.run_attempt }}
+          path: |
+            dist/installer-ci/wizard/*.png
+            dist/installer-ci/wizard/wizard.log
+          if-no-files-found: error
+          retention-days: 7
 
   installer_verification:
     name: Installer ${{ matrix.label }}
@@ -600,6 +640,7 @@ jobs:
           UPGRADE_VERSION: ${{ needs.installer_upgrade_runtime.outputs.version }}
           MANIFEST_SHA: ${{ needs.windows.outputs.runtime-manifest-sha256 }}
           UPGRADE_MANIFEST_SHA: ${{ needs.installer_upgrade_runtime.outputs.manifest-sha256 }}
+          DEVSTATION_INSTALLER_EVIDENCE: ${{ github.workspace }}\dist\installer-ci\uninstall-evidence
         run: |
           $command = @('scripts/verify-windows-installer.mjs', 'run', '--profile', $env:PROFILE, '--manifest-sha256', $env:MANIFEST_SHA, '--download-compiler')
           if ($env:POSTGRES_MAJOR) { $command += @('--major', $env:POSTGRES_MAJOR) }
@@ -640,6 +681,14 @@ jobs:
             Remove-Item Env:DEVSTATION_OFFLINE_INSTALLER_FIXTURE
           }
           exit $result
+      - name: Retain uninstall diagnostics
+        if: matrix.profile == 'consent' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-uninstall-evidence-${{ github.run_attempt }}
+          path: dist/installer-ci/uninstall-evidence/*.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   installer_gate:
     name: Windows installer CI gate

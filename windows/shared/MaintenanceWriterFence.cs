@@ -16,7 +16,7 @@ internal sealed class MaintenanceWriterFence : IDisposable
     internal Guid InstallationId => installation.Id;
 
     internal static async Task<MaintenanceWriterFence> AcquireAsync(ConfigurationStore store, LauncherConfiguration config,
-        LogonIdentity identity, MaintenanceChannel.Lease setupLease, CancellationToken stop)
+        LogonIdentity identity, MaintenanceChannel.Lease setupLease, CancellationToken stop, bool requireCleanShutdown = false)
     {
         if (!setupLease.IsHeld(store)) throw Uncertain();
         if (!store.Root.Equals(config.DataRoot, StringComparison.OrdinalIgnoreCase)) throw Uncertain();
@@ -27,15 +27,23 @@ internal sealed class MaintenanceWriterFence : IDisposable
         while ((owner = instances.TryLock()) is null)
         {
             try { await Task.Delay(100, budget.Token); }
-            catch (OperationCanceledException) { throw Uncertain(); }
+            catch (OperationCanceledException) when (!stop.IsCancellationRequested) { throw Uncertain(); }
         }
         try
         {
-            await instances.RecoverAsync();
+            // An accepted maintenance shutdown clears its record only after a clean drain.
+            if (requireCleanShutdown && instances.Read() is not null)
+                throw new LauncherException("SHUTDOWN_NOT_CLEAN", "Setup could not verify a clean DevStation shutdown.");
+            await instances.RecoverAsync(budget.Token);
             budget.Token.ThrowIfCancellationRequested();
             var fence = new MaintenanceWriterFence(config.Installation, setupLease, owner);
             fence.RequireHeld(store);
             return fence;
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested)
+        {
+            owner.Dispose();
+            throw Uncertain();
         }
         catch
         {

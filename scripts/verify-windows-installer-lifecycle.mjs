@@ -3,6 +3,7 @@ import { spawn } from "node:child_process"
 import { randomBytes, randomUUID } from "node:crypto"
 import { once } from "node:events"
 import {
+  copyFile,
   lstat,
   mkdir,
   readFile,
@@ -54,6 +55,14 @@ try {
     }
   }
 } catch { if (-not $proc.HasExited) { throw } }
+`
+
+const explorerSnapshot = String.raw`
+$session = (Get-Process -Id $PID).SessionId
+$explorer = @(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+foreach ($process in $explorer) {
+  if ($process.Responding) { '{0}:{1}' -f $process.Id, $process.StartTime.ToFileTimeUtc() }
+}
 `
 
 const windowsInspection = String.raw`
@@ -315,10 +324,11 @@ export async function verifyInstallerLifecycle({
     let finishConnection
     let liveLauncher
     let browserStamp
+    let unrelatedBrowser
+    let unrelatedBrowserStamp
     let terminalSocket
     const profile = join(original.root, "Browser")
-    async function closeOwnedBrowser() {
-      if (!browserStamp) return
+    async function closeFixtureBrowser(stamp, userData) {
       await run(
         powershell,
         [
@@ -330,12 +340,41 @@ export async function verifyInstallerLifecycle({
         {
           env: {
             ...process.env,
-            DEVSTATION_STAGE_E_BROWSER: JSON.stringify(browserStamp),
-            DEVSTATION_STAGE_E_PROFILE: profile,
+            DEVSTATION_STAGE_E_BROWSER: JSON.stringify(stamp),
+            DEVSTATION_STAGE_E_PROFILE: userData,
           },
         }
       )
+    }
+    async function closeOwnedBrowser() {
+      if (!browserStamp) return
+      await closeFixtureBrowser(browserStamp, profile)
       browserStamp = undefined
+    }
+    const unrelatedChromeProfile = join(workspace, "UnrelatedChrome")
+    async function checkUnrelatedChrome() {
+      if (unrelatedBrowser?.exitCode !== null) return false
+      try {
+        const endpoints = await readFile(
+          join(unrelatedChromeProfile, "DevToolsActivePort"), "utf8"
+        )
+        const port = endpoints.split(/\r?\n/)[0]
+        assert.match(port, /^\d{1,5}$/)
+        const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+          signal: AbortSignal.timeout(2000),
+        })
+        const targets = await response.json()
+        return targets.some(({ type, url }) => type === "page" && url === "about:blank")
+      } catch (error) {
+        if (error.code === "ENOENT" || error instanceof TypeError || error.name === "TimeoutError") return false
+        throw error
+      }
+    }
+    async function readExplorer() {
+      const output = await run(powershell, [
+        "-NoProfile", "-NonInteractive", "-Command", explorerSnapshot,
+      ], { capture: true })
+      return output.split(/\r?\n/).filter(Boolean)
     }
     const unrelated = spawn(
       process.execPath,
@@ -985,17 +1024,22 @@ export async function verifyInstallerLifecycle({
               type: "input",
               attachmentId: attachment,
               data: Buffer.from(
-                "Write-Output ('STAGE_E_' + 'POWERSHELL_' + 'READY')\r"
+                "Write-Output ('STAGE_E_' + 'POWERSHELL_' + ('READY:{0}' -f $PID))\r"
               ).toString("base64"),
             })
           )
           assert(
             await waitFor(
-              () => terminalOutput.includes("STAGE_E_POWERSHELL_READY"),
+              () => /STAGE_E_POWERSHELL_READY:(\d+)\s/.test(terminalOutput),
               15_000
             ),
             "Installed PowerShell did not execute the command"
           )
+          const terminalPid = Number(
+            terminalOutput.match(/STAGE_E_POWERSHELL_READY:(\d+)\s/)[1]
+          )
+          assert(Number.isSafeInteger(terminalPid) && terminalPid > 0)
+          process.kill(terminalPid, 0)
           const changed = await fixtureHelper("maint-uninstall", {
             destination: install,
             confirmation: beforeTerminal.confirmation,
@@ -1039,6 +1083,7 @@ export async function verifyInstallerLifecycle({
           await cancellation.exited
           assert.equal(launch.exitCode, null)
           process.kill(servicePid, 0)
+          process.kill(terminalPid, 0)
           assert.equal(
             JSON.parse(await readFile(instance, "utf8")).generation,
             activeIdentity.generation
@@ -1047,13 +1092,37 @@ export async function verifyInstallerLifecycle({
           const uninstaller =
             afterRepair.uninstaller?.match(/^"([^"\r\n]+)"$/)?.[1]
           assert(uninstaller?.startsWith(join(install, "Maintenance") + "\\"))
+          const uninstallArgs = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/FIXTUREMAINT=1"]
+          const cancelledLog = join(workspace, "uninstall-cancelled.log")
+          let explorerBefore = []
+          if (consentOnly) {
+            unrelatedBrowser = spawn(activeIdentity.browser.image, [
+              `--user-data-dir=${unrelatedChromeProfile}`, "--remote-debugging-port=0",
+              "--no-first-run", "--no-default-browser-check", "about:blank",
+            ], { stdio: "ignore", windowsHide: false })
+            assert(await waitFor(checkUnrelatedChrome, 20_000), "Unrelated Chrome session did not start")
+            const created = await run(powershell, [
+              "-NoProfile", "-NonInteractive", "-Command",
+              `(Get-Process -Id ${unrelatedBrowser.pid}).StartTime.ToFileTimeUtc()`,
+            ], { capture: true })
+            assert.match(created, /^\d+$/)
+            unrelatedBrowserStamp = { pid: unrelatedBrowser.pid, image: activeIdentity.browser.image, created }
+            explorerBefore = await readExplorer()
+            await run(uninstaller,
+              [...uninstallArgs, "/FIXTURECANCEL=1", `/LOG=${cancelledLog}`],
+              { cwd: install, timeout: 60_000, allowedExitCodes: [0, 1] })
+            assert.match(await readFile(cancelledLog, "utf8"), /DevStation uninstall: removal did not proceed/)
+            assert.equal((await state()).uninstaller, afterRepair.uninstaller)
+            assert(await exists(marker))
+            assert.equal(launch.exitCode, null)
+            process.kill(servicePid, 0)
+            process.kill(terminalPid, 0)
+          }
           const clock = performance.now()
           await run(
             uninstaller,
             [
-              "/VERYSILENT",
-              "/SUPPRESSMSGBOXES",
-              "/FIXTUREMAINT=1",
+              ...uninstallArgs,
               "/LOG=" + join(workspace, "uninstall.log"),
             ],
             {
@@ -1063,22 +1132,33 @@ export async function verifyInstallerLifecycle({
           )
           const uninstallMilliseconds = Math.round(performance.now() - clock)
           assert.equal((await liveLauncher.exit)[0], 0)
-          assert(
-            await waitFor(() => {
-              try {
-                process.kill(servicePid, 0)
-                return false
-              } catch (error) {
-                if (error.code !== "ESRCH") throw error
-                return true
-              }
-            }, 8_000),
-            "Owned service survived confirmed maintenance shutdown"
-          )
+          for (const [name, pid] of [
+            ["service", servicePid],
+            ["PowerShell terminal", terminalPid],
+          ]) {
+            assert(
+              await waitFor(() => {
+                try {
+                  process.kill(pid, 0)
+                  return false
+                } catch (error) {
+                  if (error.code !== "ESRCH") throw error
+                  return true
+                }
+              }, 8_000),
+              `Owned ${name} survived confirmed maintenance shutdown`
+            )
+          }
           assert(!(await exists(instance)))
+          const launcherLog = await readFile(
+            join(original.root, "Logs", "launcher.log"),
+            "utf8"
+          )
           assert.match(
-            await readFile(join(original.root, "Logs", "launcher.log"), "utf8"),
-            /GRACEFUL_CLEANUP_VERIFIED/
+            launcherLog,
+            new RegExp(
+              ` GRACEFUL_CLEANUP_VERIFIED [^\\r\\n]* generation=${activeIdentity.generation} `
+            )
           )
           await closeOwnedBrowser()
           assert(!(await exists(marker)) && !(await exists(launcher)))
@@ -1091,13 +1171,19 @@ export async function verifyInstallerLifecycle({
           assert.equal(await sha256(configPath), initialConfiguration)
           assert.equal(await sha256(privateSecrets), initialSecrets)
           assert.equal(await readFile(profileFile, "utf8"), fixture)
+          assert.equal(unrelated.exitCode, null)
+          assert.equal(await readFile(controlFile, "utf8"), fixture)
           if (consentOnly) {
-            assert(unrelated.exitCode === null)
-            assert.equal(await readFile(controlFile, "utf8"), fixture)
+            assert(await checkUnrelatedChrome(), "Unrelated Chrome session did not survive uninstall")
+            const explorerAfter = await readExplorer()
+            assert(explorerBefore.every((stamp) => explorerAfter.includes(stamp)), "A responsive Explorer process did not survive uninstall")
             console.log(
               JSON.stringify({
                 major,
                 uninstallMilliseconds,
+                unrelatedChromeSurvived: true,
+                unrelatedWorkloadSurvived: true,
+                responsiveExplorerProcessesPreserved: explorerBefore.length,
                 consentFixtureMilliseconds: Math.round(
                   performance.now() - started
                 ),
@@ -1426,6 +1512,13 @@ export async function verifyInstallerLifecycle({
         )
       },
       async () => {
+        const evidenceRoot = process.env.DEVSTATION_INSTALLER_EVIDENCE
+        if (consentOnly && evidenceRoot) {
+          await mkdir(evidenceRoot, { recursive: true })
+          for (const file of [join(original.root, "Logs", "launcher.log"), join(workspace, "uninstall-cancelled.log"), join(workspace, "uninstall.log")]) {
+            if (await exists(file)) await copyFile(file, join(evidenceRoot, basename(file)))
+          }
+        }
         terminalSocket?.terminate()
         if (pipe?.listening) pipe.close()
         if (finishServer?.listening) finishServer.close()
@@ -1436,6 +1529,13 @@ export async function verifyInstallerLifecycle({
           await liveLauncher.exit
         }
         await closeOwnedBrowser()
+        if (unrelatedBrowserStamp) {
+          await closeFixtureBrowser(unrelatedBrowserStamp, unrelatedChromeProfile)
+        } else if (unrelatedBrowser?.exitCode === null) {
+          const exit = once(unrelatedBrowser, "exit")
+          unrelatedBrowser.kill()
+          await exit
+        }
         if (unrelated.exitCode === null) {
           const exit = once(unrelated, "exit")
           unrelated.kill()

@@ -121,8 +121,9 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
 
     internal void Clear() => File.Delete(RecordPath);
 
-    internal async Task RecoverAsync()
+    internal async Task RecoverAsync(CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
         var previous = Read();
         if (previous is null) return;
         if (previous.Phase == "uncertain" || Live(previous.Owner))
@@ -130,13 +131,14 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
         // Kernel job handle rundown can lag behind release of the controller's file lock.
         for (int attempt = 0; attempt < 40; attempt++)
         {
+            stop.ThrowIfCancellationRequested();
             if (!Live(previous.Daemon) && !Live(previous.Web) && !TcpOwnership.PortOccupied(previous.WebPort) &&
                 !TcpOwnership.PortOccupied(previous.DaemonPort))
             {
                 Clear();
                 return;
             }
-            await Task.Delay(100);
+            await Task.Delay(100, stop);
         }
         throw new LauncherException("STALE_OWNERSHIP", "A previous DevStation process or listener has not cleared.");
     }
