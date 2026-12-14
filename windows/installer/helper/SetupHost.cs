@@ -47,13 +47,13 @@ internal static partial class SetupHost
                 request = JsonSerializer.SerializeToElement(request.EnumerateObject().Where(p => p.Name != "fixture")
                     .ToDictionary(p => p.Name, p => p.Value));
             }
+            bool packageOperation = !launcherFixture && StrictJson.Text(request, "operation", 24) is
+                "install-preview" or "install-legacy-preview" or "install-configure" or "install-legacy-configure" or
+                "install-publish" or "install-abandon" or "maint-replace" or "maint-publish" or "maint-detect";
+            if (packageOperation) deadline.CancelAfter(TimeSpan.FromSeconds(PackageTimeoutSeconds));
             if (wizardPackage)
             {
-                if (StrictJson.Text(request, "operation", 24) is not
-                    ("install-preview" or "install-legacy-preview" or "install-configure" or
-                     "install-legacy-configure" or "install-publish" or "install-abandon"))
-                    throw new SetupFailure("INVALID_OPERATION");
-                deadline.CancelAfter(TimeSpan.FromSeconds(PackageTimeoutSeconds));
+                if (!packageOperation) throw new SetupFailure("INVALID_OPERATION");
                 packageProgress = output;
             }
             var store = new ConfigurationStore(root, sid);

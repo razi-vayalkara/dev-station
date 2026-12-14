@@ -219,21 +219,34 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                         consent = new(Guid.NewGuid().ToString("N"), revision, Environment.TickCount64 + 120_000);
                         reply = new("preview", consent.Value, snapshot.GetProperty("workload"));
                     }
-                    else if (request.Operation == "confirm" && consent is { } expected &&
-                        expected.Value == request.Confirmation && expected.Expires >= Environment.TickCount64)
+                    else if (request.Operation == "confirm")
                     {
-                        consent = null;
-                        var acceptedRevision = await daemon!.Rpc!.RequestAsync("confirm", new { revision = expected.Revision }, budget.Token);
-                        shutdown = Text(acceptedRevision, "status") == "accepted";
-                        if (shutdown)
+                        if (consent is not { } expected || expected.Value != request.Confirmation)
+                            reply = new("superseded");
+                        else
                         {
-                            maintenanceShutdownAccepted = true;
-                            phase = "stopping";
-                            LogStartup("MAINTENANCE_SHUTDOWN_ACCEPTED");
+                            consent = null;
+                            if (expected.Expires < Environment.TickCount64) reply = new("expired");
+                            else
+                            {
+                                var result = await daemon!.Rpc!.RequestAsync("confirm", new { revision = expected.Revision }, budget.Token);
+                                reply = Text(result, "status") switch
+                                {
+                                    "accepted" => new("accepted"),
+                                    "changed" => new("changed"),
+                                    _ => new("unavailable"),
+                                };
+                                shutdown = reply.Status == "accepted";
+                                if (shutdown)
+                                {
+                                    maintenanceShutdownAccepted = true;
+                                    phase = "stopping";
+                                    LogStartup("MAINTENANCE_SHUTDOWN_ACCEPTED");
+                                }
+                            }
                         }
-                        reply = new(shutdown ? "accepted" : "changed");
                     }
-                    else reply = new("changed");
+                    else reply = new("unavailable");
                 }
                 finally { activation.Release(); }
 

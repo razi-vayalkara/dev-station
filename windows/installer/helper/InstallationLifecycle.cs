@@ -316,7 +316,7 @@ internal static partial class SetupHost
         if (id == Guid.Empty || PrivateFiles.Exists(store.Root)) throw new InvalidDataException();
         string package = Canonical(request, "runtimeRoot");
         string digest = InstallationActivation.ManifestDigest(package);
-        VerifyInventory(package, digest);
+        VerifyInventory(package, digest, stop: stop);
         var registration = new Registration(3, id, package, request.GetProperty("webPort").GetInt32(),
             request.GetProperty("daemonPort").GetInt32(), Guid.NewGuid());
         store.EnsureLayout();

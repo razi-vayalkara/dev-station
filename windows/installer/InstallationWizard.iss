@@ -1,3 +1,6 @@
+const
+  MaxUninstallAttempts = 2;
+
 var
   WorkPage: TOutputProgressWizardPage;
   PreviewInput: String;
@@ -118,7 +121,8 @@ begin
   Cancellable := 0;
   if (Operation = 'install-preview') or (Operation = 'install-legacy-preview') or
     (Operation = 'install-configure') or (Operation = 'install-legacy-configure') or
-    (Operation = 'install-publish') or (Operation = 'install-abandon') then begin
+    (Operation = 'install-publish') or (Operation = 'install-abandon') or
+    (Operation = 'maint-replace') or (Operation = 'maint-publish') or (Operation = 'maint-detect') then begin
     if PackageCallback = 0 then PackageCallback := CreateCallback(@PackageProgress);
     Progress := PackageCallback;
   end;
@@ -150,7 +154,9 @@ begin
   else if (Code = 'OWNERSHIP_UNCERTAIN') or (Code = 'STALE_OWNERSHIP') or (Code = 'PROBE_CLEANUP') then
     Result := 'Setup cannot verify that the DevStation processes stopped. Contact your DevStation administrator before making further changes.'
   else if Code = 'WORKLOAD_CHANGED' then
-    Result := 'DevStation workloads changed after the preview. Review the current services and terminals again.'
+    Result := 'The previous shutdown confirmation is no longer valid. Reopen maintenance to review current services and terminals.'
+  else if Code = 'MAINTENANCE_UNAVAILABLE' then
+    Result := 'DevStation is starting or shutting down. Wait for it to finish, then try maintenance again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
     Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
   else if Code = 'SHUTDOWN_NOT_CLEAN' then
@@ -219,7 +225,7 @@ begin
   RaiseException('Invalid setup response.');
 end;
 
-function AuthorizeMaintenance(Destination, Action: String): Boolean;
+function AuthorizeMaintenance(Destination, Action, Notice: String): Boolean;
 var
   Reply, Summary: String;
 begin
@@ -235,6 +241,7 @@ begin
     'Preparing services ' + JsonValue(Reply, 'preparing') + #13#10 +
     'Terminals ' + JsonValue(Reply, 'terminals') + #13#10#13#10 +
     'Continuing will stop these services and close these terminals. Your settings, saved data, and project files will be kept.';
+  if Notice <> '' then Summary := Notice + #13#10#13#10 + Summary;
 #ifdef InstallFixtureId
   if FixtureAuto and (ExpandConstant('{param:FIXTUREMAINT}') = '1') then
     Result := not FixtureCancel
@@ -515,7 +522,7 @@ begin
     else MaintenanceAction := 'repair';
     if MaintenanceAction = 'rollback' then begin
       Result := False;
-      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous version') then Exit;
+      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous version', '') then Exit;
       Reply := Exchange(BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":"rollback",' +
         '"archiveSha256":"{#PayloadSha256}","archive":' + JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) +
         ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
@@ -567,7 +574,7 @@ begin
   end
   else if PageID = wpReady then begin
     if MaintenanceMode <> '' then begin
-      Result := AuthorizeMaintenance(WizardDirValue, MaintenanceAction);
+      Result := AuthorizeMaintenance(WizardDirValue, MaintenanceAction, '');
 #ifdef InstallFixtureId
       if not Result and FixtureAuto and FixtureCancel then begin
         Log('Stage E: disposable maintenance cancelled');
@@ -715,24 +722,44 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
-  Destination, Reply: String;
+  Destination, Reply, Code, Notice: String;
+  Attempt: Integer;
 begin
   if Step <> usUninstall then Exit;
   Destination := ExpandConstant('{app}');
-  Log('DevStation uninstall: checking running services and terminals.');
-  if not AuthorizeMaintenance(Destination, 'uninstall') then begin
-    Log('DevStation uninstall: removal did not proceed.');
-    Abort;
+  Notice := '';
+  for Attempt := 1 to MaxUninstallAttempts do begin
+    Log('DevStation uninstall: checking running services and terminals.');
+#ifdef InstallFixtureId
+    if FixtureAuto and (Attempt > 1) and (ExpandConstant('{param:FIXTURECANCELREFRESH}') = '1') then
+      FixtureCancel := True;
+#endif
+    if not AuthorizeMaintenance(Destination, 'uninstall', Notice) then begin
+      Log('DevStation uninstall: removal did not proceed.');
+      Abort;
+    end;
+    Log('DevStation uninstall: removal authorized.');
+#ifdef InstallFixtureId
+    if FixtureAuto and (Attempt <= StrToIntDef(ExpandConstant('{param:FIXTURESTALE}'), 0)) then
+      MaintenanceConfirmation := 'stale';
+#endif
+    Reply := Exchange('{"operation":"maint-uninstall","destination":' + JsonQuote(Destination) +
+      ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
+    MaintenanceConfirmation := '';
+    if JsonValue(Reply, 'ok') = 'true' then begin
+      Log('Stage E: runtime removed and protected state retained');
+      Log('Stage E: uninstall helper milliseconds ' + JsonValue(Reply, 'operationMilliseconds') +
+        ', shutdown and ownership verification milliseconds ' + JsonValue(Reply, 'shutdownMilliseconds'));
+      Exit;
+    end;
+    Code := JsonValue(Reply, 'code');
+    Log('DevStation uninstall: helper failed with status ' + Code + '.');
+    if Code = 'WORKLOAD_CHANGED' then
+      Log('DevStation uninstall: confirmation rejected (' + JsonValue(Reply, 'reason') + ').');
+    if (Code <> 'WORKLOAD_CHANGED') or (Attempt = MaxUninstallAttempts) then begin
+      SuppressibleMsgBox(ErrorMessage(Reply), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    Notice := 'The previous shutdown confirmation is no longer valid. Review the refreshed workload before continuing.';
   end;
-  Log('DevStation uninstall: removal authorized.');
-  Reply := Exchange('{"operation":"maint-uninstall","destination":' + JsonQuote(Destination) +
-    ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
-  MaintenanceConfirmation := '';
-  if JsonValue(Reply, 'ok') <> 'true' then begin
-    Log('DevStation uninstall: helper failed with status ' + JsonValue(Reply, 'code') + '.');
-    RaiseException(ErrorMessage(Reply));
-  end;
-  Log('Stage E: runtime removed and protected state retained');
-  Log('Stage E: uninstall helper milliseconds ' + JsonValue(Reply, 'operationMilliseconds') +
-    ', shutdown and ownership verification milliseconds ' + JsonValue(Reply, 'shutdownMilliseconds'));
 end;

@@ -10,4 +10,12 @@ Fresh package operations report archive authentication, extraction, file verific
 
 Cancelling the preview ends the setup helper job before deleting verified staged contents. The cancelled journal records the outcome and permits a fresh retry. The hosted fresh fixture exercises in-progress cancellation, confirms that no payload, activation or SQLite state remains, and then completes a fresh install.
 
-Manual Windows qualification, the laptop black-screen investigation and redistribution licensing remain release blockers. [Uninstall investigation](PR-53-installer-ux-uninstall-safety.md) · [Redistribution audit](../WINDOWS_REDISTRIBUTION_AUDIT.md)
+## Uninstall confirmation
+
+The Windows 11 VM's uninstall log for head `2360ade` recorded the workload prompt at 13:57:54.608 and the user's Yes at 14:42:27.305 on December 14. The launcher issued a two-minute confirmation. By the time Setup submitted it, the confirmation had expired before the daemon could compare the workload revision. The launcher log shows that the same generation stayed running through the rejection and accepted a subsequent shutdown at 14:57:52. The helper collapsed the expired confirmation into `WORKLOAD_CHANGED`, and Inno displayed it as a runtime exception.
+
+Uninstall requests a new preview and consent once after a stale confirmation. Declining the refreshed prompt aborts removal. A second rejection or an unavailable launcher gives a normal error dialog and stops Inno before it removes files. The launcher distinguishes expired and superseded consent from a daemon revision mismatch. The daemon still checks the service and terminal revision before closing admission, and Setup still verifies process ownership and clean shutdown before removing the runtime.
+
+The patched local installer passed the embedded archive audit and the standard-user Windows 11 VM uninstall checks. In separate attempts, the VM let the original consent expire, then declined or accepted the refreshed prompt. Declining preserved the installation and running workloads. Accepting removed the installation after verified graceful shutdown. Independent Chrome, Explorer, and a development server stayed responsive, and the SQLite database remained on disk. The retained reinstall hit `SETUP_TIMEOUT` in `maint-replace` before publication. Reopening the original project after reinstall remains unqualified in the VM.
+
+The laptop black-screen investigation and redistribution licensing remain release blockers. [Uninstall investigation](PR-53-installer-ux-uninstall-safety.md) · [Redistribution audit](../WINDOWS_REDISTRIBUTION_AUDIT.md)

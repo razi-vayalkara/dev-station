@@ -116,7 +116,7 @@ internal static partial class SetupHost
             else if (comparison > 0) mode = "upgrade";
             else
             {
-                try { VerifyInventory(root, oldDigest, installed: true); mode = "same-version"; }
+                try { VerifyInventory(root, oldDigest, installed: true, stop: stop); mode = "same-version"; }
                 catch (Exception error) when (error is IOException or SetupFailure or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 { mode = "damaged"; }
             }
@@ -146,6 +146,7 @@ internal static partial class SetupHost
                 CheckPorts();
                 return new { ok = true, state = "idle", confirmation = "idle", services = 0, preparing = 0, terminals = 0 };
             }
+            if (response.Status == "unavailable") throw new SetupFailure("MAINTENANCE_UNAVAILABLE");
             if (response.Status != "preview" || response.Confirmation is null || response.Workload is not { } workload)
                 throw new SetupFailure("OWNERSHIP_UNCERTAIN");
             if (WorkloadCount(workload, "unknown") != 0) throw new SetupFailure("OWNERSHIP_UNCERTAIN");
@@ -164,7 +165,7 @@ internal static partial class SetupHost
                 throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
             using var owner = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop);
             schemaFence = owner;
-            VerifyInventory(root, journal.NewManifest, installed: true);
+            VerifyInventory(root, journal.NewManifest, installed: true, stop: stop);
             await VerifySchema(root, journal.NewManifest);
             var binding = InstallationActivation.For(registration, journal.NewManifest);
             if (InstallationActivation.Read(store, "candidate.json") != binding) throw new SetupFailure("INSTALLATION_NOT_READY");
@@ -228,15 +229,23 @@ internal static partial class SetupHost
         var running = instances.Read();
         if (running is not null)
         {
-            if (confirmation == "idle") throw new SetupFailure("WORKLOAD_CHANGED");
+            if (confirmation == "idle") return RejectConfirmation("launcher-started");
             var result = await MaintenanceChannel.CallAsync(store, config.Installation, running, identity, "confirm", confirmation, stop);
-            if (result.Status != "accepted") throw new SetupFailure("WORKLOAD_CHANGED");
+            if (result.Status is "changed" or "expired" or "superseded") return RejectConfirmation(result.Status);
+            if (result.Status != "accepted")
+                throw new SetupFailure(remove ? "MAINTENANCE_UNAVAILABLE" : "WORKLOAD_CHANGED");
         }
-        else if (confirmation != "idle") throw new SetupFailure("WORKLOAD_CHANGED");
+        else if (confirmation != "idle") return RejectConfirmation("launcher-stopped");
         using var launcherLease = await MaintenanceWriterFence.AcquireAsync(store, config, identity, setupLock, stop,
             requireCleanShutdown: running is not null);
         schemaFence = launcherLease;
         long shutdownMilliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+
+        object RejectConfirmation(string reason)
+        {
+            if (!remove) throw new SetupFailure("WORKLOAD_CHANGED");
+            return new { ok = false, code = "WORKLOAD_CHANGED", reason };
+        }
 
         if (journal is null)
         {
@@ -276,8 +285,8 @@ internal static partial class SetupHost
             if (journal.Phase is "placing" or "ready")
             {
                 // A damaged or incomplete previous package is never a valid rollback target.
-                VerifyInventory(previous, journal.OldManifest);
-                VerifyInventory(root, journal.NewManifest, installed: true);
+                VerifyInventory(previous, journal.OldManifest, stop: stop);
+                VerifyInventory(root, journal.NewManifest, installed: true, stop: stop);
                 if (!oldInventory.SchemaFiles.SequenceEqual(ReadInventory(root, journal.NewManifest).SchemaFiles))
                     throw new SetupFailure("VERIFIED_BACKUP_REQUIRED");
                 await VerifySchema(previous, journal.OldManifest);
@@ -289,7 +298,7 @@ internal static partial class SetupHost
             {
                 store.Files.EnsureDirectory(rejected);
                 if (PrivateFiles.Exists(activationPath)) File.Delete(activationPath);
-                VerifyInventory(root, journal.NewManifest, installed: true, rejected);
+                VerifyInventory(root, journal.NewManifest, installed: true, rejected, stop: stop);
                 string manifestRoot = File.Exists(Path.Combine(rejected, "runtime-manifest.json")) ? rejected : root;
                 MoveKnownEntries(root, rejected, ReadInventory(manifestRoot, journal.NewManifest));
                 Save(journal = journal with { Phase = "rollback-placing" });
@@ -297,9 +306,9 @@ internal static partial class SetupHost
             var restored = InstallationActivation.For(registration, journal.OldManifest);
             if (journal.Phase == "rollback-placing")
             {
-                VerifyInventory(root, journal.OldManifest, installed: true, previous);
+                VerifyInventory(root, journal.OldManifest, installed: true, previous, stop: stop);
                 MoveKnownEntries(previous, root, oldInventory);
-                VerifyInventory(root, journal.OldManifest, installed: true);
+                VerifyInventory(root, journal.OldManifest, installed: true, stop: stop);
                 await VerifySchema(root, journal.OldManifest);
                 store.Files.Publish(Path.Combine(store.JournalRoot, "candidate.json"), StrictJson.Write(restored), replace: true);
                 launcherLease.Dispose();
@@ -308,7 +317,7 @@ internal static partial class SetupHost
             }
             else
             {
-                VerifyInventory(root, journal.OldManifest, installed: true);
+                VerifyInventory(root, journal.OldManifest, installed: true, stop: stop);
                 await VerifySchema(root, journal.OldManifest);
                 if (InstallationActivation.Read(store, "candidate.json") != restored)
                     throw new SetupFailure("INSTALLATION_NOT_READY");
@@ -330,7 +339,7 @@ internal static partial class SetupHost
         }
         if (journal.Phase == "staging" && replace)
         {
-            using var archive = OpenArchive(request);
+            using var archive = OpenArchive(request, stop);
             if (PrivateFiles.Exists(staged))
             {
                 store.Files.RequireDirectory(staged);
@@ -338,7 +347,7 @@ internal static partial class SetupHost
             }
             store.Files.EnsureDirectory(staged);
             await RunSystemTar(archive.Name, staged, stop);
-            VerifyInventory(staged, journal.NewManifest);
+            VerifyInventory(staged, journal.NewManifest, stop: stop);
             if (ReadVersion(store, staged, journal.NewManifest) != journal.NewVersion)
                 throw new SetupFailure("PACKAGE_INTEGRITY");
             if (!registration.NativeSqlite && !sqliteState.HasSealedSelection)
@@ -364,7 +373,7 @@ internal static partial class SetupHost
             if (PrivateFiles.Exists(root))
             {
                 store.Files.RequireDirectory(root);
-                CheckKnownTree(root, previous, oldInventory, remove);
+                CheckKnownTree(root, previous, oldInventory, remove, stop);
                 MoveKnownEntries(root, previous, oldInventory);
             }
             Save(journal = journal with { Phase = remove ? "removing" : "placing" });
@@ -392,12 +401,12 @@ internal static partial class SetupHost
         if (journal.Phase == "placing" && PrivateFiles.Exists(staged))
         {
             store.Files.EnsureDirectory(root);
-            VerifyInventory(root, newDigest, installed: true, staged);
+            VerifyInventory(root, newDigest, installed: true, staged, stop: stop);
             var replacement = ReadInventory(File.Exists(Path.Combine(staged, "runtime-manifest.json")) ? staged : root, newDigest);
             MoveKnownEntries(staged, root, replacement);
             Directory.Delete(staged);
         }
-        VerifyInventory(root, newDigest, installed: true);
+        VerifyInventory(root, newDigest, installed: true, stop: stop);
         var candidate = InstallationActivation.For(registration, newDigest);
         store.Files.Publish(Path.Combine(store.JournalRoot, "candidate.json"), StrictJson.Write(candidate), replace: true);
         if (fixtureCheckpoint == "readiness-failure") throw new SetupFailure("FIXTURE_READINESS_FAILURE");
@@ -552,8 +561,10 @@ internal static partial class SetupHost
         store.Files.Publish(filename, bytes, replace: false);
     }
 
-    private static void CheckKnownTree(string root, string previous, MaintenanceInventory inventory, bool requireUnmodified)
+    private static void CheckKnownTree(string root, string previous, MaintenanceInventory inventory, bool requireUnmodified, CancellationToken stop)
     {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[256 * 1024];
         var top = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Inspect(root, root, true);
         Inspect(previous, previous, false);
@@ -562,6 +573,7 @@ internal static partial class SetupHost
             using var pins = new DirectoryPins(folder);
             foreach (string item in Directory.EnumerateFileSystemEntries(folder))
             {
+                stop.ThrowIfCancellationRequested();
                 string path = Path.GetRelativePath(start, item).Replace('\\', '/');
                 var attributes = File.GetAttributes(item);
                 bool directory = attributes.HasFlag(FileAttributes.Directory);
@@ -582,7 +594,7 @@ internal static partial class SetupHost
                 }
                 if (!inventory.Files.TryGetValue(path, out var entry)) throw new SetupFailure("UNRELATED_RUNTIME_FILE");
                 using var stream = new FileStream(PrivateFiles.OpenChecked(item, false, 0x80000000, FileShare.Read), FileAccess.Read);
-                if (requireUnmodified && (stream.Length != entry.Size || Convert.ToHexStringLower(SHA256.HashData(stream)) != entry.Hash))
+                if (requireUnmodified && (stream.Length != entry.Size || HashPackageFile(stream, entry.Size, hash, buffer, stop) != entry.Hash))
                     throw new SetupFailure("PACKAGE_INTEGRITY");
             }
         }

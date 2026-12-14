@@ -1064,6 +1064,7 @@ export async function verifyInstallerLifecycle({
             confirmation: beforeTerminal.confirmation,
           })
           assert.equal(changed.code, "WORKLOAD_CHANGED")
+          assert.equal(changed.reason, "changed")
           assert.equal(launch.exitCode, null)
           assert(await exists(launcher))
           assert(await exists(marker))
@@ -1079,6 +1080,7 @@ export async function verifyInstallerLifecycle({
               confirmation: consent.confirmation,
             })
             assert.equal(rejected.code, "WORKLOAD_CHANGED")
+            assert.equal(rejected.reason, "expired")
             assert.equal(launch.exitCode, null)
             assert.equal(
               JSON.parse(await readFile(instance, "utf8")).generation,
@@ -1136,19 +1138,43 @@ export async function verifyInstallerLifecycle({
             assert.equal(launch.exitCode, null)
             process.kill(servicePid, 0)
             process.kill(terminalPid, 0)
+            for (const [name, flags, rejections] of [
+              ["refresh-declined", ["/FIXTURESTALE=1", "/FIXTURECANCELREFRESH=1"], 1],
+              ["refresh-exhausted", ["/FIXTURESTALE=2"], 2],
+            ]) {
+              const log = join(workspace, `uninstall-${name}.log`)
+              await run(uninstaller, [...uninstallArgs, ...flags, `/LOG=${log}`],
+                { cwd: install, timeout: 60_000, allowedExitCodes: [0, 1] })
+              const report = await readFile(log, "utf8")
+              assert.equal(report.match(/checking running services and terminals/g)?.length, 2)
+              assert.equal(report.match(/confirmation rejected \(superseded\)/g)?.length, rejections)
+              assert.doesNotMatch(report, /Runtime error|runtime removed/)
+              if (name === "refresh-declined") assert.match(report, /removal did not proceed/)
+              assert.equal((await state()).uninstaller, afterRepair.uninstaller)
+              assert(await exists(marker))
+              assert.equal(launch.exitCode, null)
+              process.kill(servicePid, 0)
+              process.kill(terminalPid, 0)
+            }
           }
           const clock = performance.now()
+          const uninstallLog = join(workspace, "uninstall.log")
           await run(
             uninstaller,
             [
               ...uninstallArgs,
-              "/LOG=" + join(workspace, "uninstall.log"),
+              ...(consentOnly ? ["/FIXTURESTALE=1"] : []),
+              "/LOG=" + uninstallLog,
             ],
             {
               cwd: install,
               timeout: 300_000,
             }
           )
+          if (consentOnly) {
+            assert.match(await readFile(uninstallLog, "utf8"),
+              /confirmation rejected \(superseded\)[\s\S]*checking running services and terminals[\s\S]*removal authorized[\s\S]*runtime removed/)
+          }
           const uninstallMilliseconds = Math.round(performance.now() - clock)
           assert.equal((await liveLauncher.exit)[0], 0)
           for (const [name, pid] of [
@@ -1534,7 +1560,13 @@ export async function verifyInstallerLifecycle({
         const evidenceRoot = process.env.DEVSTATION_INSTALLER_EVIDENCE
         if (consentOnly && evidenceRoot) {
           await mkdir(evidenceRoot, { recursive: true })
-          for (const file of [join(original.root, "Logs", "launcher.log"), join(workspace, "uninstall-cancelled.log"), join(workspace, "uninstall.log")]) {
+          for (const file of [
+            join(original.root, "Logs", "launcher.log"),
+            join(workspace, "uninstall-cancelled.log"),
+            join(workspace, "uninstall-refresh-declined.log"),
+            join(workspace, "uninstall-refresh-exhausted.log"),
+            join(workspace, "uninstall.log"),
+          ]) {
             if (await exists(file)) await copyFile(file, join(evidenceRoot, basename(file)))
           }
         }

@@ -101,11 +101,8 @@ async function main(): Promise<void> {
               return readWorkload(processManager, terminalManager)
             case "confirm": {
               const revision = (data as { revision?: unknown } | null)?.revision
-              if (
-                admissionClosed ||
-                revision !==
-                  readWorkload(processManager, terminalManager).revision
-              )
+              if (admissionClosed) return { status: "unavailable" }
+              if (revision !== readWorkload(processManager, terminalManager).revision)
                 return { status: "changed" }
               // Snapshot comparison and all admission closures run in one synchronous turn.
               beginShutdown()
