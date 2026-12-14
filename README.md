@@ -7,7 +7,7 @@
 <p align="center">Run your local services, follow live logs and open PowerShell in one workspace.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4" alt="Windows 11 x64">
+  <img src="https://img.shields.io/badge/Windows%20x64-0078D4" alt="Windows 11 x64">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16835D" alt="MIT license"></a>
   <a href="https://github.com/razi-vayalkara/dev-station/releases/tag/v0.1.0-rc.1"><img src="https://img.shields.io/github/v/release/razi-vayalkara/dev-station?include_prereleases&amp;label=release" alt="Latest release including prereleases"></a>
   <a href="https://github.com/razi-vayalkara/dev-station/releases"><img src="https://img.shields.io/github/downloads/razi-vayalkara/dev-station/total?label=downloads" alt="Total release asset downloads"></a>
