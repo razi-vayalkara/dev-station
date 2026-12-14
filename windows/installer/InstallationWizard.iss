@@ -5,6 +5,7 @@ var
   PreviewAccepted, ToolsReady: Boolean;
   PreviewChecking, PreviewCancelled, PackagePageVisible: Boolean;
   PackageCallback: NativeInt;
+  PreviewCancelButton: TNewButton;
   MaintenanceMode, MaintenanceAction, MaintenanceCommand, MaintenanceConfirmation: String;
   MaintenanceCanRollback, NeedsLegacyMigration: Boolean;
   MaintenancePage: TInputOptionWizardPage;
@@ -83,10 +84,10 @@ begin
   end;
   if (Percent = 0) or (Percent = 100) then
     Log('Setup package phase ' + IntToStr(Phase) + ', progress ' + IntToStr(Percent) + '%.');
-  if PreviewChecking and not PreviewCancelled then WizardForm.CancelButton.Enabled := True;
+  if PreviewChecking and not PreviewCancelled then PreviewCancelButton.Enabled := True;
 #ifdef InstallFixtureId
   if FixtureAuto and FixtureCancelPreview and PreviewChecking and (Phase = 3) and (Percent = 0) then
-    FixturePost(WizardForm.CancelButton.Handle, $00F5, 0, 0);
+    FixturePost(PreviewCancelButton.Handle, $00F5, 0, 0);
 #endif
   if not PackagePageVisible then Exit;
   WorkPage.SetText(Status, '');
@@ -263,11 +264,18 @@ begin
   if JsonValue(Result, 'ok') = 'true' then PreviewDestination := '';
 end;
 
+procedure CancelPackageCheck(Sender: TObject);
+begin
+  if PreviewChecking and PreviewCancelButton.Enabled then begin
+    PreviewCancelled := True;
+    PreviewCancelButton.Enabled := False;
+  end;
+end;
+
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
   if PreviewChecking then begin
-    PreviewCancelled := True;
-    WizardForm.CancelButton.Enabled := False;
+    CancelPackageCheck(nil);
     Cancel := False;
     Confirm := False;
     Exit;
@@ -297,12 +305,13 @@ begin
     PreviewDestination := WizardDirValue;
     PreviewChecking := True;
     PreviewCancelled := False;
-    WizardForm.CancelButton.Enabled := False;
+    PreviewCancelButton.Enabled := False;
+    PreviewCancelButton.Visible := True;
     try
       Reply := Exchange(BaseRequest('install-preview') + Input + '}');
     finally
       PreviewChecking := False;
-      WizardForm.CancelButton.Enabled := False;
+      PreviewCancelButton.Visible := False;
     end;
     if JsonValue(Reply, 'code') = 'SETUP_CANCELLED' then begin
       Reply := AbandonPreview;
@@ -364,6 +373,14 @@ begin
   UpgradeDatabasePage.Add('PostgreSQL username', False);
   UpgradeDatabasePage.Add('PostgreSQL password', True);
   WorkPage := CreateOutputProgressPage('DevStation setup', 'Please wait');
+  PreviewCancelButton := TNewButton.Create(WizardForm);
+  PreviewCancelButton.Parent := WorkPage.Surface;
+  PreviewCancelButton.Caption := 'Cancel';
+  PreviewCancelButton.SetBounds(WorkPage.SurfaceWidth - WizardForm.CancelButton.Width,
+    WorkPage.SurfaceHeight - WizardForm.CancelButton.Height,
+    WizardForm.CancelButton.Width, WizardForm.CancelButton.Height);
+  PreviewCancelButton.OnClick := @CancelPackageCheck;
+  PreviewCancelButton.Visible := False;
 #ifdef InstallFixtureId
   FixtureReadInput;
 #endif
