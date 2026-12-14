@@ -11,16 +11,27 @@ namespace DevStation.Launcher;
 internal static partial class SetupHost
 {
     private const int TimeoutSeconds = 360;
+    private const int PackageTimeoutSeconds = 1200;
+    private static Stream? packageProgress;
+
+    // A helper process handles exactly one request. Only the wizard opts into progress frames.
+    private static void ReportPackageProgress(int phase, int percent = 0)
+    {
+        packageProgress?.Write(System.Text.Encoding.ASCII.GetBytes(FormattableString.Invariant($"@{phase}:{percent}\n")));
+    }
+
     private static async Task<int> Main(string[] args)
     {
         bool launcherFixture = args.Length == 2 && args[0] == "--test-launcher-config" && Guid.TryParseExact(args[1], "N", out _);
         bool fixture = args.Length == 2 && args[0] == "--test-config" && Guid.TryParseExact(args[1], "N", out _);
-        if ((args.Length != 0 && !launcherFixture && !fixture) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 1;
+        bool wizardPackage = args is ["--package-progress"];
+        if ((args.Length != 0 && !launcherFixture && !fixture && !wizardPackage) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 1;
         var sid = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException();
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             launcherFixture ? "DevStation.Test." + args[1].ToLowerInvariant() : fixture ? "DevStation.StageC." + args[1].ToLowerInvariant() : "DevStation");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));
-        var pipe = new JsonPipe(new BufferedStream(Console.OpenStandardInput()), Console.OpenStandardOutput(), deadline.Token);
+        using var output = Console.OpenStandardOutput();
+        var pipe = new JsonPipe(new BufferedStream(Console.OpenStandardInput()), output, deadline.Token);
         bool lifecycleFixture = false;
         try
         {
@@ -35,6 +46,15 @@ internal static partial class SetupHost
                 lifecycleFixture = true;
                 request = JsonSerializer.SerializeToElement(request.EnumerateObject().Where(p => p.Name != "fixture")
                     .ToDictionary(p => p.Name, p => p.Value));
+            }
+            bool packageOperation = !launcherFixture && StrictJson.Text(request, "operation", 24) is
+                "install-preview" or "install-legacy-preview" or "install-configure" or "install-legacy-configure" or
+                "install-publish" or "install-abandon" or "maint-replace" or "maint-publish" or "maint-detect";
+            if (packageOperation) deadline.CancelAfter(TimeSpan.FromSeconds(PackageTimeoutSeconds));
+            if (wizardPackage)
+            {
+                if (!packageOperation) throw new SetupFailure("INVALID_OPERATION");
+                packageProgress = output;
             }
             var store = new ConfigurationStore(root, sid);
             var result = launcherFixture

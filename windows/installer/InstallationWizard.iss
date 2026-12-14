@@ -1,8 +1,14 @@
+const
+  MaxUninstallAttempts = 2;
+
 var
   WorkPage: TOutputProgressWizardPage;
   PreviewInput: String;
   PreviewDestination: String;
   PreviewAccepted, ToolsReady: Boolean;
+  PreviewChecking, PreviewCancelled, PackagePageVisible: Boolean;
+  PackageCallback: NativeInt;
+  PreviewCancelButton: TNewButton;
   MaintenanceMode, MaintenanceAction, MaintenanceCommand, MaintenanceConfirmation: String;
   MaintenanceCanRollback, NeedsLegacyMigration: Boolean;
   MaintenancePage: TInputOptionWizardPage;
@@ -14,7 +20,8 @@ var
   #include "InstallationFixture.iss"
 #endif
 
-function ExchangeSetup(Helper, Request, Response: String; Capacity: LongWord): LongWord;
+function ExchangeSetup(Helper, Request, Response: String; Capacity: LongWord;
+  Progress: NativeInt; Cancellable: LongWord): LongWord;
   external 'ExchangeDevStationSetup@{tmp}\DevStation.SetupBridge.dll stdcall delayload';
 
 function JsonQuote(Value: String): String;
@@ -63,10 +70,39 @@ begin
   if Value then Result := 'true' else Result := 'false';
 end;
 
+function PackageProgress(Phase, Percent: LongWord): LongWord;
+var
+  Status: String;
+begin
+  Result := 0;
+  if PreviewChecking and PreviewCancelled then Result := 1;
+  if Phase = 0 then Exit;
+  case Phase of
+    1: Status := 'Checking the installation package';
+    2: Status := 'Unpacking installation files';
+    3: Status := 'Verifying installation files';
+    4: Status := 'Preparing DevStation settings';
+    5: Status := 'Checking that DevStation is ready to start';
+    6: Status := 'Cleaning up installation files';
+  end;
+  if (Percent = 0) or (Percent = 100) then
+    Log('Setup package phase ' + IntToStr(Phase) + ', progress ' + IntToStr(Percent) + '%.');
+  if PreviewChecking and not PreviewCancelled then PreviewCancelButton.Enabled := True;
+#ifdef InstallFixtureId
+  if FixtureAuto and FixtureCancelPreview and PreviewChecking and (Phase = 3) and (Percent = 0) then
+    FixturePost(PreviewCancelButton.Handle, $00F5, 0, 0);
+#endif
+  if not PackagePageVisible then Exit;
+  WorkPage.SetText(Status, '');
+  if (Phase = 1) or (Phase = 3) then WorkPage.SetProgress(Percent, 100)
+  else WorkPage.SetProgress(0, 0);
+end;
+
 function Exchange(Request: String): String;
 var
-  Buffer: String;
-  Status: LongWord;
+  Buffer, Operation: String;
+  Status, Cancellable: LongWord;
+  Progress: NativeInt;
 begin
   if not ToolsReady then begin
     ExtractTemporaryFile('DevStation.Setup.exe');
@@ -80,10 +116,24 @@ begin
   Request := Copy(Request, 1, Length(Request) - 1) + ',"fixture":"{#InstallFixtureId}"}';
 #endif
   SetLength(Buffer, 32768);
-  Status := ExchangeSetup(ExpandConstant('{tmp}\DevStation.Setup.exe'), Request, Buffer, 32768);
+  Operation := JsonValue(Request, 'operation');
+  Progress := 0;
+  Cancellable := 0;
+  if (Operation = 'install-preview') or (Operation = 'install-legacy-preview') or
+    (Operation = 'install-configure') or (Operation = 'install-legacy-configure') or
+    (Operation = 'install-publish') or (Operation = 'install-abandon') or
+    (Operation = 'maint-replace') or (Operation = 'maint-publish') or (Operation = 'maint-detect') then begin
+    if PackageCallback = 0 then PackageCallback := CreateCallback(@PackageProgress);
+    Progress := PackageCallback;
+  end;
+  if PreviewChecking and (Operation = 'install-preview') then Cancellable := 1;
+  Log('Setup helper starting ' + Operation + '.');
+  Status := ExchangeSetup(ExpandConstant('{tmp}\DevStation.Setup.exe'), Request, Buffer, 32768, Progress, Cancellable);
   if Status <> 0 then begin
     Log('Setup helper communication failed with Windows error ' + IntToStr(Status) + '.');
-    Result := '{"ok":false,"code":"SETUP_BRIDGE_FAILED"}';
+    if Status = 1460 then Result := '{"ok":false,"code":"SETUP_TIMEOUT"}'
+    else if Status = 1223 then Result := '{"ok":false,"code":"SETUP_CANCELLED"}'
+    else Result := '{"ok":false,"code":"SETUP_BRIDGE_FAILED"}';
   end
   else Result := Copy(Buffer, 1, Pos(#0, Buffer) - 1);
   Request := '';
@@ -104,7 +154,9 @@ begin
   else if (Code = 'OWNERSHIP_UNCERTAIN') or (Code = 'STALE_OWNERSHIP') or (Code = 'PROBE_CLEANUP') then
     Result := 'Setup cannot verify that the DevStation processes stopped. Contact your DevStation administrator before making further changes.'
   else if Code = 'WORKLOAD_CHANGED' then
-    Result := 'DevStation workloads changed after the preview. Review the current services and terminals again.'
+    Result := 'The previous shutdown confirmation is no longer valid. Reopen maintenance to review current services and terminals.'
+  else if Code = 'MAINTENANCE_UNAVAILABLE' then
+    Result := 'DevStation is starting or shutting down. Wait for it to finish, then try maintenance again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
     Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
   else if Code = 'SHUTDOWN_NOT_CLEAN' then
@@ -129,6 +181,10 @@ begin
     Result := 'Windows could not publish the installation entry or shortcut. Use this build and installation folder to resume, or ask your DevStation administrator to review the recovery journal.'
   else if (Code = 'PACKAGE_INTEGRITY') or (Code = 'PACKAGE_EXTRACTION') then
     Result := 'Setup could not verify or unpack the installation files. Check available disk space and obtain a verified installer.'
+  else if Code = 'SETUP_TIMEOUT' then
+    Result := 'Setup ran out of time. Close other apps that are using the disk, then retry with the same installer and installation folder. If it happens again, keep the Setup log for support.'
+  else if Code = 'SETUP_BRIDGE_FAILED' then
+    Result := 'Setup could not communicate with its helper. Retry with the same installer. If it happens again, keep the Setup log for support.'
   else
     Result := 'Check that your Windows account can write to the installation folder. If Setup was interrupted, run the same installer again.';
   if Code <> '' then Result := Result + #13#10 + 'Setup status ' + Code + '.';
@@ -169,7 +225,7 @@ begin
   RaiseException('Invalid setup response.');
 end;
 
-function AuthorizeMaintenance(Destination, Action: String): Boolean;
+function AuthorizeMaintenance(Destination, Action, Notice: String): Boolean;
 var
   Reply, Summary: String;
 begin
@@ -185,6 +241,7 @@ begin
     'Preparing services ' + JsonValue(Reply, 'preparing') + #13#10 +
     'Terminals ' + JsonValue(Reply, 'terminals') + #13#10#13#10 +
     'Continuing will stop these services and close these terminals. Your settings, saved data, and project files will be kept.';
+  if Notice <> '' then Summary := Notice + #13#10#13#10 + Summary;
 #ifdef InstallFixtureId
   if FixtureAuto and (ExpandConstant('{param:FIXTUREMAINT}') = '1') then
     Result := not FixtureCancel
@@ -206,6 +263,38 @@ begin
   PreviewAccepted := False;
 end;
 
+function AbandonPreview: String;
+begin
+  Result := Exchange('{"operation":"install-abandon","destination":' + JsonQuote(PreviewDestination) +
+    ',"manifestSha256":"{#ManifestSha256}","archiveSha256":"{#PayloadSha256}","archive":' +
+    JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) + '}');
+  if JsonValue(Result, 'ok') = 'true' then PreviewDestination := '';
+end;
+
+procedure CancelPackageCheck(Sender: TObject);
+begin
+  if PreviewChecking and PreviewCancelButton.Enabled then begin
+    PreviewCancelled := True;
+    PreviewCancelButton.Enabled := False;
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if PreviewChecking then begin
+    CancelPackageCheck(nil);
+    Cancel := False;
+    Confirm := False;
+    Exit;
+  end;
+#ifdef InstallFixtureId
+  if FixtureAuto then begin
+    Cancel := True;
+    Confirm := False;
+  end;
+#endif
+end;
+
 function RunPreview: Boolean;
 var
   Input, Reply: String;
@@ -214,14 +303,35 @@ begin
   InvalidatePreview;
   Input := ArchiveInput;
   WorkPage.Show;
+  PackagePageVisible := True;
   try
-    WorkPage.SetText('Checking installation files', 'This may take a moment.');
+    WorkPage.SetText('Preparing the installation package', 'This may take a moment.');
     WorkPage.SetProgress(0, 0);
     if not FileExists(ExpandConstant('{tmp}\DevStation-runtime.tar')) then
       ExtractTemporaryFile('DevStation-runtime.tar');
     PreviewDestination := WizardDirValue;
-    Reply := Exchange(BaseRequest('install-preview') + Input + '}');
+    PreviewChecking := True;
+    PreviewCancelled := False;
+    PreviewCancelButton.Enabled := False;
+    PreviewCancelButton.Visible := True;
+    try
+      Reply := Exchange(BaseRequest('install-preview') + Input + '}');
+    finally
+      PreviewChecking := False;
+      PreviewCancelButton.Visible := False;
+    end;
+    if JsonValue(Reply, 'code') = 'SETUP_CANCELLED' then begin
+      Reply := AbandonPreview;
+      if JsonValue(Reply, 'ok') = 'true' then begin
+        Log('Setup package verification cancelled and staged files removed.');
+#ifdef InstallFixtureId
+        if FixtureAuto and FixtureCancelPreview then FixtureExit;
+#endif
+        Exit;
+      end;
+    end;
   finally
+    PackagePageVisible := False;
     WorkPage.Hide;
   end;
   if JsonValue(Reply, 'ok') <> 'true' then begin
@@ -270,6 +380,14 @@ begin
   UpgradeDatabasePage.Add('PostgreSQL username', False);
   UpgradeDatabasePage.Add('PostgreSQL password', True);
   WorkPage := CreateOutputProgressPage('DevStation setup', 'Please wait');
+  PreviewCancelButton := TNewButton.Create(WizardForm);
+  PreviewCancelButton.Parent := WorkPage.Surface;
+  PreviewCancelButton.Caption := 'Cancel';
+  PreviewCancelButton.SetBounds(WorkPage.SurfaceWidth - WizardForm.CancelButton.Width,
+    WorkPage.SurfaceHeight - WizardForm.CancelButton.Height,
+    WizardForm.CancelButton.Width, WizardForm.CancelButton.Height);
+  PreviewCancelButton.OnClick := @CancelPackageCheck;
+  PreviewCancelButton.Visible := False;
 #ifdef InstallFixtureId
   FixtureReadInput;
 #endif
@@ -404,7 +522,7 @@ begin
     else MaintenanceAction := 'repair';
     if MaintenanceAction = 'rollback' then begin
       Result := False;
-      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous version') then Exit;
+      if not AuthorizeMaintenance(WizardDirValue, 'restore the previous version', '') then Exit;
       Reply := Exchange(BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":"rollback",' +
         '"archiveSha256":"{#PayloadSha256}","archive":' + JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) +
         ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
@@ -456,7 +574,7 @@ begin
   end
   else if PageID = wpReady then begin
     if MaintenanceMode <> '' then begin
-      Result := AuthorizeMaintenance(WizardDirValue, MaintenanceAction);
+      Result := AuthorizeMaintenance(WizardDirValue, MaintenanceAction, '');
 #ifdef InstallFixtureId
       if not Result and FixtureAuto and FixtureCancel then begin
         Log('Stage E: disposable maintenance cancelled');
@@ -529,6 +647,7 @@ begin
   if not PreviewAccepted or not AllowedLocation(WizardDirValue) or (PreviewInput <> ArchiveInput) or (PreviewDestination <> WizardDirValue) then Exit;
   PreviewAccepted := False;
   WorkPage.Show;
+  PackagePageVisible := True;
   try
     WorkPage.SetText('Installing DevStation', 'Please wait while Setup checks that DevStation is ready to use.');
     WorkPage.SetProgress(0, 0);
@@ -536,6 +655,7 @@ begin
       ',"desktop":' + BoolJson(WizardIsTaskSelected('desktop')) + ',"startMenu":' +
       BoolJson(WizardIsTaskSelected('startmenu')) + '}');
   finally
+    PackagePageVisible := False;
     InvalidatePreview;
     WorkPage.Hide;
   end;
@@ -572,9 +692,7 @@ end;
 procedure DeinitializeSetup;
 begin
   if not ToolsReady or ReadyForPublication or (PreviewDestination = '') then Exit;
-  Exchange('{"operation":"install-abandon","destination":' + JsonQuote(PreviewDestination) +
-    ',"manifestSha256":"{#ManifestSha256}","archiveSha256":"{#PayloadSha256}","archive":' +
-    JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) + '}');
+  AbandonPreview;
 end;
 
 function InitializeUninstall: Boolean;
@@ -604,24 +722,44 @@ end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
-  Destination, Reply: String;
+  Destination, Reply, Code, Notice: String;
+  Attempt: Integer;
 begin
   if Step <> usUninstall then Exit;
   Destination := ExpandConstant('{app}');
-  Log('DevStation uninstall: checking running services and terminals.');
-  if not AuthorizeMaintenance(Destination, 'uninstall') then begin
-    Log('DevStation uninstall: removal did not proceed.');
-    Abort;
+  Notice := '';
+  for Attempt := 1 to MaxUninstallAttempts do begin
+    Log('DevStation uninstall: checking running services and terminals.');
+#ifdef InstallFixtureId
+    if FixtureAuto and (Attempt > 1) and (ExpandConstant('{param:FIXTURECANCELREFRESH}') = '1') then
+      FixtureCancel := True;
+#endif
+    if not AuthorizeMaintenance(Destination, 'uninstall', Notice) then begin
+      Log('DevStation uninstall: removal did not proceed.');
+      Abort;
+    end;
+    Log('DevStation uninstall: removal authorized.');
+#ifdef InstallFixtureId
+    if FixtureAuto and (Attempt <= StrToIntDef(ExpandConstant('{param:FIXTURESTALE}'), 0)) then
+      MaintenanceConfirmation := 'stale';
+#endif
+    Reply := Exchange('{"operation":"maint-uninstall","destination":' + JsonQuote(Destination) +
+      ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
+    MaintenanceConfirmation := '';
+    if JsonValue(Reply, 'ok') = 'true' then begin
+      Log('Stage E: runtime removed and protected state retained');
+      Log('Stage E: uninstall helper milliseconds ' + JsonValue(Reply, 'operationMilliseconds') +
+        ', shutdown and ownership verification milliseconds ' + JsonValue(Reply, 'shutdownMilliseconds'));
+      Exit;
+    end;
+    Code := JsonValue(Reply, 'code');
+    Log('DevStation uninstall: helper failed with status ' + Code + '.');
+    if Code = 'WORKLOAD_CHANGED' then
+      Log('DevStation uninstall: confirmation rejected (' + JsonValue(Reply, 'reason') + ').');
+    if (Code <> 'WORKLOAD_CHANGED') or (Attempt = MaxUninstallAttempts) then begin
+      SuppressibleMsgBox(ErrorMessage(Reply), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    Notice := 'The previous shutdown confirmation is no longer valid. Review the refreshed workload before continuing.';
   end;
-  Log('DevStation uninstall: removal authorized.');
-  Reply := Exchange('{"operation":"maint-uninstall","destination":' + JsonQuote(Destination) +
-    ',"confirmation":' + JsonQuote(MaintenanceConfirmation) + '}');
-  MaintenanceConfirmation := '';
-  if JsonValue(Reply, 'ok') <> 'true' then begin
-    Log('DevStation uninstall: helper failed with status ' + JsonValue(Reply, 'code') + '.');
-    RaiseException(ErrorMessage(Reply));
-  end;
-  Log('Stage E: runtime removed and protected state retained');
-  Log('Stage E: uninstall helper milliseconds ' + JsonValue(Reply, 'operationMilliseconds') +
-    ', shutdown and ownership verification milliseconds ' + JsonValue(Reply, 'shutdownMilliseconds'));
 end;

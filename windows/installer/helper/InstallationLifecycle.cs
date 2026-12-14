@@ -86,6 +86,19 @@ internal static partial class SetupHost
         {
             using var frame = JsonDocument.Parse(store.Files.Read(journalPath, 8192));
             journal = ReadInstallJournal(frame.RootElement);
+            if (journal.Phase == "cancelled")
+            {
+                if (journal.Id == Guid.Empty || store.HasCurrent || currentKey is not null ||
+                    PrivateFiles.Exists(StagePath(journal)) ||
+                    PrivateFiles.Exists(Path.Combine(store.JournalRoot, "provisioning.json")) ||
+                    PrivateFiles.Exists(Path.Combine(store.JournalRoot, "pending.bin")))
+                    throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
+                if (abandon) return new SafeResult(true, "cancelled");
+                if (configure || publish || Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
+                    throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
+                journal = new(recoveredId ?? Guid.NewGuid(), destination, digest, "staging", false, false, recover);
+                Save(journal);
+            }
             if (journal.Id == Guid.Empty || journal.Manifest != digest || journal.Phase is not
                 ("staging" or "staged" or "configuring" or "placing" or "ready" or "publishing"))
                 throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
@@ -103,10 +116,10 @@ internal static partial class SetupHost
                 if (PrivateFiles.Exists(previous))
                 {
                     store.Files.RequireDirectory(previous);
-                    using var archive = OpenArchive(request);
+                    using var archive = OpenArchive(request, stop);
                     await DeleteExtraction(archive.Name, previous, stop);
                 }
-                journal = journal with { Destination = destination, Phase = "staging" };
+                journal = journal with { Destination = destination, Phase = abandon ? "cancelled" : "staging" };
                 Save(journal);
                 if (abandon)
                 {
@@ -137,7 +150,7 @@ internal static partial class SetupHost
         if (publish)
         {
             if (journal.Phase is not ("ready" or "publishing")) throw new SetupFailure("INSTALLATION_NOT_READY");
-            VerifyInventory(root, digest, installed: true);
+            VerifyInventory(root, digest, installed: true, stop: stop);
             var registration = RequireRegistration();
             string candidatePath = Path.Combine(store.JournalRoot, "candidate.json");
             var binding = InstallationActivation.For(registration, digest);
@@ -167,7 +180,7 @@ internal static partial class SetupHost
         string package = journal.Phase is "staging" or "staged" or "configuring" ? stage : root;
         if (journal.Phase == "staging")
         {
-            using var archiveFile = OpenArchive(request);
+            using var archiveFile = OpenArchive(request, stop);
             Directory.CreateDirectory(parent);
             using var pins = new DirectoryPins(parent);
             if (PrivateFiles.Exists(stage))
@@ -177,14 +190,14 @@ internal static partial class SetupHost
             }
             store.Files.EnsureDirectory(stage);
             await RunSystemTar(archiveFile.Name, stage, stop);
-            VerifyInventory(stage, digest);
+            VerifyInventory(stage, digest, stop: stop);
             journal = journal with { Phase = "staged" };
             Save(journal);
         }
         else if (journal.Phase is "staged" or "configuring")
         {
             store.Files.RequireDirectory(package);
-            VerifyInventory(package, digest);
+            VerifyInventory(package, digest, stop: stop);
         }
 
         if (!store.HasCurrent && PrivateFiles.Exists(Path.Combine(store.Root, "State", "instance.json")))
@@ -193,6 +206,7 @@ internal static partial class SetupHost
 
         if (journal.Phase is "staged" or "configuring")
         {
+            ReportPackageProgress(4);
             if (request.GetProperty("desktop").GetBoolean()) RequireVacantLink(Environment.SpecialFolder.DesktopDirectory, displayName);
             if (request.GetProperty("startMenu").GetBoolean()) RequireVacantLink(Environment.SpecialFolder.Programs, displayName);
             journal = journal with { Phase = "configuring" };
@@ -236,7 +250,7 @@ internal static partial class SetupHost
             store.Files.EnsureDirectory(root);
             using var pins = new DirectoryPins(root);
             store.Files.RequireDirectory(stage);
-            VerifyInventory(root, digest, installed: true, stage);
+            VerifyInventory(root, digest, installed: true, stage, stop);
             foreach (string entry in Directory.GetFileSystemEntries(stage))
             {
                 string target = Path.Combine(root, Path.GetFileName(entry));
@@ -245,9 +259,10 @@ internal static partial class SetupHost
             Directory.Delete(stage);
         }
         store.Files.RequireDirectory(root);
-        VerifyInventory(root, digest, installed: true);
+        VerifyInventory(root, digest, installed: true, stop: stop);
         var candidate = InstallationActivation.For(prepared, digest);
         store.Files.Publish(Path.Combine(store.JournalRoot, "candidate.json"), StrictJson.Write(candidate), replace: true);
+        ReportPackageProgress(5);
         long ready = await ProbeAsync(store, executable, stop);
         if (journal.Phase != "publishing") Save(journal with { Phase = "ready" });
         return new { ok = true, state = "runtime-ready", readinessMilliseconds = ready };
@@ -301,7 +316,7 @@ internal static partial class SetupHost
         if (id == Guid.Empty || PrivateFiles.Exists(store.Root)) throw new InvalidDataException();
         string package = Canonical(request, "runtimeRoot");
         string digest = InstallationActivation.ManifestDigest(package);
-        VerifyInventory(package, digest);
+        VerifyInventory(package, digest, stop: stop);
         var registration = new Registration(3, id, package, request.GetProperty("webPort").GetInt32(),
             request.GetProperty("daemonPort").GetInt32(), Guid.NewGuid());
         store.EnsureLayout();
@@ -321,7 +336,7 @@ internal static partial class SetupHost
     private static string StagePath(InstallJournal journal) =>
         Path.Combine(Path.GetDirectoryName(journal.Destination)!, ".ds-" + journal.Id.ToString("N")[..12]);
 
-    private static FileStream OpenArchive(JsonElement request)
+    private static FileStream OpenArchive(JsonElement request, CancellationToken stop = default)
     {
         // Inno's temporary directory can use an 8.3 path. Normalize it before verification.
         string archive = SafePaths.Canonical(StrictJson.Text(request, "archive", 1024));
@@ -329,7 +344,17 @@ internal static partial class SetupHost
         var file = File.OpenRead(archive);
         try
         {
-            if (Convert.ToHexStringLower(SHA256.HashData(file)) != Digest(request, "archiveSha256"))
+            ReportPackageProgress(1);
+            int lastPercent = 0;
+            long length = file.Length;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            if (length == 0 || HashPackageFile(file, length, hash, new byte[256 * 1024], stop, read =>
+                {
+                    int percent = (int)Math.Min(100, read * 100 / length);
+                    if (percent == lastPercent) return;
+                    ReportPackageProgress(1, percent);
+                    lastPercent = percent;
+                }) != Digest(request, "archiveSha256"))
                 throw new SetupFailure("PACKAGE_INTEGRITY");
             return file;
         }
@@ -343,8 +368,27 @@ internal static partial class SetupHost
         return new DirectoryPins(directory);
     }
 
-    private static void VerifyInventory(string root, string digest, bool installed = false, string? stage = null)
+    private static string HashPackageFile(FileStream stream, long length, IncrementalHash hash, byte[] buffer,
+        CancellationToken stop, Action<long>? report = null)
     {
+        long processed = 0;
+        while (processed < length)
+        {
+            stop.ThrowIfCancellationRequested();
+            int read = stream.Read(buffer.AsSpan(0, (int)Math.Min(buffer.Length, length - processed)));
+            if (read == 0) throw new SetupFailure("PACKAGE_INTEGRITY");
+            hash.AppendData(buffer, 0, read);
+            processed += read;
+            report?.Invoke(processed);
+        }
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
+
+    private static void VerifyInventory(string root, string digest, bool installed = false, string? stage = null,
+        CancellationToken stop = default)
+    {
+        stop.ThrowIfCancellationRequested();
+        ReportPackageProgress(3);
         using var pins = new DirectoryPins(root);
         using var stagePins = stage is null ? null : new DirectoryPins(stage);
         string manifestRoot = stage is not null && File.Exists(Path.Combine(stage, "runtime-manifest.json")) ? stage : root;
@@ -352,6 +396,10 @@ internal static partial class SetupHost
         using var manifest = JsonDocument.Parse(SafePaths.ReadBounded(Path.Combine(manifestRoot, "runtime-manifest.json"), 16 * 1024 * 1024));
         var entries = manifest.RootElement.GetProperty("files").EnumerateArray()
             .ToDictionary(item => item.GetProperty("path").GetString()!, StringComparer.Ordinal);
+        int total = entries.Count;
+        int lastPercent = 0;
+        byte[] buffer = new byte[256 * 1024];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var topLevel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Check(root, installed);
         if (stage is not null) Check(stage, false);
@@ -363,9 +411,13 @@ internal static partial class SetupHost
         directories.Push(tree);
         while (directories.TryPop(out var directory))
         {
-            foreach (string file in Directory.EnumerateFileSystemEntries(directory))
+            using var directoryPin = directory == tree ? null :
+                PrivateFiles.OpenChecked(directory, true, 0x80, FileShare.ReadWrite);
+            foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos())
             {
-                var attributes = File.GetAttributes(file);
+                stop.ThrowIfCancellationRequested();
+                var attributes = item.Attributes;
+                string file = item.FullName;
                 if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new SetupFailure("PACKAGE_INTEGRITY");
                 if (directory == tree && !topLevel.Add(Path.GetFileName(file))) throw new SetupFailure("PACKAGE_INTEGRITY");
                 if (directory == tree && skipMaintenance && Path.GetFileName(file) == "Maintenance")
@@ -378,9 +430,16 @@ internal static partial class SetupHost
                 if (relative == "runtime-manifest.json") continue;
                 if (!entries.Remove(relative, out var entry)) throw new SetupFailure("PACKAGE_INTEGRITY");
                 using var stream = new FileStream(PrivateFiles.OpenChecked(file, false, 0x80000000, FileShare.Read), FileAccess.Read);
-                if (stream.Length != entry.GetProperty("size").GetInt64() ||
-                    Convert.ToHexStringLower(SHA256.HashData(stream)) != entry.GetProperty("sha256").GetString())
+                long size = entry.GetProperty("size").GetInt64();
+                if (stream.Length != size ||
+                    HashPackageFile(stream, size, hash, buffer, stop) != entry.GetProperty("sha256").GetString())
                     throw new SetupFailure("PACKAGE_INTEGRITY");
+                int percent = (total - entries.Count) * 100 / total;
+                if (percent != lastPercent)
+                {
+                    ReportPackageProgress(3, percent);
+                    lastPercent = percent;
+                }
             }
         }
         }
@@ -388,6 +447,7 @@ internal static partial class SetupHost
 
     private static async Task DeleteExtraction(string archive, string folder, CancellationToken stop)
     {
+        ReportPackageProgress(6);
         var start = ChildStart(Path.Combine(Environment.SystemDirectory, "tar.exe"));
         foreach (string argument in new[] { "-tf", archive }) start.ArgumentList.Add(argument);
         using var child = Process.Start(start) ?? throw new IOException();
@@ -407,6 +467,7 @@ internal static partial class SetupHost
         {
             foreach (string item in Directory.EnumerateFileSystemEntries(directory))
             {
+                stop.ThrowIfCancellationRequested();
                 var attributes = File.GetAttributes(item);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint) || !expected.Contains(Path.GetRelativePath(folder, item)))
                     throw new SetupFailure("INSTALLATION_RECOVERY_REQUIRED");
@@ -418,7 +479,10 @@ internal static partial class SetupHost
         }
         Inspect(folder);
         foreach (var item in verified)
+        {
+            stop.ThrowIfCancellationRequested();
             if (item.Directory) Directory.Delete(item.Path); else File.Delete(item.Path);
+        }
         Directory.Delete(folder);
     }
 
@@ -434,6 +498,7 @@ internal static partial class SetupHost
 
     private static async Task RunSystemTar(string archive, string stage, CancellationToken stop)
     {
+        ReportPackageProgress(2);
         var start = ChildStart(Path.Combine(Environment.SystemDirectory, "tar.exe"));
         foreach (string value in new[] { "-xf", archive, "-C", stage }) start.ArgumentList.Add(value);
         using var child = Process.Start(start) ?? throw new IOException();

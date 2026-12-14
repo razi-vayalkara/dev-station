@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <algorithm>
+#include <charconv>
 #include <cwchar>
 #include <memory>
 #include <string>
@@ -25,12 +27,23 @@ struct DeleteAttributes {
         if (list) DeleteProcThreadAttributeList(list);
     }
 };
+
+using ProgressCallback = BOOL (WINAPI*)(DWORD, DWORD);
+
+bool ParseProgress(const std::string& line, DWORD& phase, DWORD& percent) {
+    const char* begin = line.data();
+    const char* end = begin + line.size() - 1; // Exclude LF.
+    const auto stage = std::from_chars(begin + 1, end, phase);
+    if (stage.ec != std::errc{} || stage.ptr == end || *stage.ptr != ':' || phase < 1 || phase > 6) return false;
+    const auto value = std::from_chars(stage.ptr + 1, end, percent);
+    return value.ec == std::errc{} && value.ptr == end && percent <= 100;
+}
 }
 
 // The caller verifies the staged helper and supplies the child ends of two
 // private pipes. Ownership of the returned process handle passes to the caller.
-extern "C" __declspec(dllexport) DWORD WINAPI StartDevStationSetup(
-    const wchar_t* helper, HANDLE input, HANDLE output, HANDLE* child) noexcept {
+static DWORD StartDevStationSetup(
+    const wchar_t* helper, HANDLE input, HANDLE output, bool package, HANDLE* child) noexcept {
     if (!helper || !child) return ERROR_INVALID_PARAMETER;
     *child = nullptr;
     try {
@@ -69,6 +82,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartDevStationSetup(
         environment += L'\0';
         environment += L'\0';
         std::wstring command = L"\"" + path + L"\"";
+        if (package) command += L" --package-progress";
         const auto directory = path.substr(0, path.find_last_of(L'\\'));
         STARTUPINFOEXW startup{};
         startup.StartupInfo.cb = sizeof(startup);
@@ -93,7 +107,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI StartDevStationSetup(
 // Keep request and response in memory. Only the designated endpoints cross
 // CreateProcess, and closing setup ends any in-flight helper and its children.
 extern "C" __declspec(dllexport) DWORD WINAPI ExchangeDevStationSetup(
-    const wchar_t* helper, const wchar_t* request, wchar_t* result, DWORD capacity) noexcept {
+    const wchar_t* helper, const wchar_t* request, wchar_t* result, DWORD capacity,
+    ProgressCallback progress, BOOL cancellable) noexcept {
     if (!helper || !request || !result || capacity < 2 || capacity > 65536) return ERROR_INVALID_PARAMETER;
     result[0] = L'\0';
     try {
@@ -124,7 +139,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI ExchangeDevStationSetup(
         if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
             return GetLastError();
         HANDLE childRaw{};
-        const DWORD error = StartDevStationSetup(helper, inRead.get(), outWrite.get(), &childRaw);
+        const DWORD error = StartDevStationSetup(helper, inRead.get(), outWrite.get(), progress != nullptr, &childRaw);
         if (error != ERROR_SUCCESS) return error;
         Handle child(childRaw);
         if (!AssignProcessToJobObject(job.get(), child.get())) {
@@ -140,25 +155,70 @@ extern "C" __declspec(dllexport) DWORD WINAPI ExchangeDevStationSetup(
             return ERROR_WRITE_FAULT;
         SecureZeroMemory(utf8.get(), length);
         inWrite.reset();
-        const ULONGLONG deadline = GetTickCount64() + 370000;
+        constexpr ULONGLONG idleLimit = 370000;
+        // The helper gets 20 minutes for package work. Leave a bounded margin to return its status.
+        const ULONGLONG deadline = GetTickCount64() + (progress ? 1210000 : idleLimit);
+        ULONGLONG idleDeadline = GetTickCount64() + idleLimit;
+        const DWORD wakeMask = cancellable ? QS_PAINT | QS_INPUT | QS_POSTMESSAGE : QS_PAINT;
+        std::string line, response;
+        bool pipeClosed = false;
+        auto cancel = [&]() -> DWORD {
+            job.reset();
+            return WaitForSingleObject(child.get(), 5000) == WAIT_OBJECT_0 ? ERROR_CANCELLED : ERROR_TIMEOUT;
+        };
         for (;;) {
+            if (cancellable && progress && progress(0, 0)) return cancel();
             const ULONGLONG now = GetTickCount64();
-            if (now >= deadline) return ERROR_TIMEOUT;
-            const DWORD status = MsgWaitForMultipleObjects(1, &childRaw, FALSE,
-                static_cast<DWORD>(deadline - now), QS_PAINT);
-            if (status == WAIT_OBJECT_0) break;
-            if (status == WAIT_FAILED) return GetLastError();
-            if (status != WAIT_OBJECT_0 + 1) return ERROR_TIMEOUT;
-            MSG message{};
-            while (PeekMessageW(&message, nullptr, WM_PAINT, WM_PAINT, PM_REMOVE)) DispatchMessageW(&message);
-        }
+            const ULONGLONG limit = (std::min)(deadline, idleDeadline);
+            if (now >= limit) return ERROR_TIMEOUT;
 
-        auto response = std::make_unique<char[]>(65536);
-        DWORD total = 0, count = 0;
-        while (total < 65536 && ReadFile(outRead.get(), response.get() + total, 65536 - total, &count, nullptr)
-            && count != 0) total += count;
-        if (total == 0 || total >= 65536 || response[total - 1] != '\n') return ERROR_INVALID_DATA;
-        const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, response.get(), static_cast<int>(total - 1),
+            const DWORD exited = WaitForSingleObject(child.get(), 0);
+            if (exited == WAIT_FAILED) return GetLastError();
+            DWORD available = 0;
+            if (!pipeClosed && !PeekNamedPipe(outRead.get(), nullptr, 0, nullptr, &available, nullptr)) {
+                const DWORD pipeError = GetLastError();
+                if (pipeError != ERROR_BROKEN_PIPE) return pipeError;
+                pipeClosed = true;
+            }
+            if (available) {
+                char buffer[4096];
+                DWORD count = 0;
+                if (!ReadFile(outRead.get(), buffer, (std::min)(available, static_cast<DWORD>(sizeof(buffer))), &count, nullptr))
+                    return GetLastError();
+                for (DWORD index = 0; index < count; ++index) {
+                    if (!response.empty() || line.size() >= 65535) return ERROR_INVALID_DATA;
+                    line += buffer[index];
+                    if (buffer[index] != '\n') continue;
+                    if (progress && line.front() == '@') {
+                        DWORD phase = 0, percent = 0;
+                        if (!ParseProgress(line, phase, percent)) return ERROR_INVALID_DATA;
+                        idleDeadline = GetTickCount64() + idleLimit;
+                        if (progress(phase, percent) && cancellable) return cancel();
+                        line.clear();
+                    } else {
+                        response.swap(line);
+                    }
+                }
+            } else if (exited == WAIT_OBJECT_0) {
+                break;
+            }
+
+            const DWORD status = MsgWaitForMultipleObjects(1, &childRaw, FALSE,
+                static_cast<DWORD>((std::min)(limit - now, ULONGLONG{100})), wakeMask);
+            if (status == WAIT_FAILED) return GetLastError();
+            MSG message{};
+            for (int pumped = 0; pumped < 32 &&
+                PeekMessageW(&message, nullptr, cancellable ? 0 : WM_PAINT, cancellable ? 0 : WM_PAINT, PM_REMOVE); ++pumped) {
+                if (message.message == WM_QUIT) {
+                    PostQuitMessage(static_cast<int>(message.wParam));
+                    return ERROR_CANCELLED;
+                }
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+        if (response.empty() || !line.empty()) return ERROR_INVALID_DATA;
+        const int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, response.data(), static_cast<int>(response.size() - 1),
             result, static_cast<int>(capacity - 1));
         if (!chars) return GetLastError();
         result[chars] = L'\0';
