@@ -1,5 +1,5 @@
 var
-  FixtureAuto, FixtureReject, FixtureCancel, FixtureRollback, FixtureFinishChecked: Boolean;
+  FixtureAuto, FixtureReject, FixtureCancel, FixtureCancelPreview, FixtureRollback, FixtureFinishChecked: Boolean;
   FixturePause: String;
   FixtureLastPage: Integer;
 
@@ -45,6 +45,7 @@ begin
       RaiseException('Invalid disposable setup fields.');
     FixtureReject := Values[7] = 'reject';
     FixtureCancel := Values[7] = 'cancel';
+    FixtureCancelPreview := Values[7] = 'cancel-preview';
     FixtureRollback := Values[7] = 'rollback';
     FixturePause := Values[8];
     if (Values.Count = 13) and (Values[9] <> '') then begin
@@ -93,14 +94,6 @@ begin
     FixtureLastPage := PageID;
     if not FixturePost(WizardForm.NextButton.Handle, $00F5, 0, 0) then
       RaiseException('Could not progress the disposable installer.');
-  end;
-end;
-
-procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
-begin
-  if FixtureAuto then begin
-    Cancel := True;
-    Confirm := False;
   end;
 end;
 

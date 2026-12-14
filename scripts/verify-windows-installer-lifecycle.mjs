@@ -523,6 +523,22 @@ export async function verifyInstallerLifecycle({
     await withSmokeCleanup(
       async () => {
         let initial
+        if (freshOnly) {
+          const cancelled = await begin("cancel-package-verification", { mode: "cancel-preview" })
+          await cancelled.observe("Setup package verification cancelled and staged files removed.")
+          await cancelled.exited
+          const cancellationLog = await cancelled.logs()
+          assert.match(cancellationLog, /Setup package phase 3, progress 0%\./)
+          assert.doesNotMatch(cancellationLog, /activation committed/)
+          const journal = JSON.parse(await readFile(join(original.root, "Config", "Setup", "installation-transaction.json"), "utf8"))
+          assert.equal(journal.phase, "cancelled")
+          assert.deepEqual(await readdir(dirname(install)), [])
+          assert(!(await exists(install)) && !(await exists(marker)))
+          const cancelledState = await state()
+          assert(!cancelledState.displayName && !cancelledState.machine)
+          assert(!(await exists(original.desktopPath)) && !(await exists(original.menuPath)))
+          assert.equal(await databaseExists(), 0)
+        }
         if (!freshOnly) {
           initial = await begin("interrupt", { pause: "desktop" })
           await initial.observe("verified runtime readiness")
@@ -538,6 +554,9 @@ export async function verifyInstallerLifecycle({
         await resume.observe("verified runtime readiness")
         await resume.observe("activation committed", 240_000)
         assert.equal(await resume.exited, 0)
+        if (freshOnly) {
+          assert.match(await resume.logs(), /Setup helper starting install-preview\.[\s\S]*?Setup package phase 3, progress 100%\./)
+        }
         const acceptance = await state()
         const binding = JSON.parse(await readFile(marker, "utf8"))
         assert.equal(binding.runtimeRoot, install)
