@@ -4,6 +4,8 @@
 
 For development, use a separate SQLite file and generate the environment encryption key as described in [application database operations](DATABASE.md#development). Browser and integration fixtures create their own disposable SQLite files.
 
+For **Open in IDE** on Windows, put the absolute path to a local editor `.exe` in `%LOCALAPPDATA%\DevStation\custom-editor.txt` as a single line without quotes. The executable must accept a folder as its single argument. Select **Refresh editors** to load it. A manually started daemon can override the file with `DEVSTATION_CUSTOM_EDITOR_EXE` in its environment.
+
 Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
 
 ## Runtime-hardening verification

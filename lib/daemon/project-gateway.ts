@@ -1,5 +1,6 @@
 import type { z } from "zod"
 import { folderPickerRequestSchema, folderPickerResponseSchema } from "../contracts/folder-picker.ts"
+import { editorListResponseSchema, projectActionResponseSchema, projectActionSchema } from "../contracts/project-actions.ts"
 
 import {
   directoryListingQuerySchema,
@@ -24,6 +25,8 @@ type Operation =
   | { kind: "project-detail"; id: string }
   | { kind: "project-update"; id: string }
   | { kind: "project-remove"; id: string }
+  | { kind: "editor-list" }
+  | { kind: "project-open"; id: string }
   | { kind: "filesystem-roots" }
   | { kind: "filesystem-directories" }
   | { kind: "filesystem-validate" }
@@ -53,12 +56,13 @@ export async function handleProjectGateway(
   fetchImplementation: DaemonFetch = fetch
 ): Promise<Response> {
   const nativePicker = operation.kind === "filesystem-select-folder"
-  const mutation = nativePicker || ["project-create", "project-update", "project-remove", "filesystem-validate"].includes(operation.kind)
-  if (nativePicker) {
+  const nativeLaunch = operation.kind === "project-open"
+  const mutation = nativePicker || nativeLaunch || ["project-create", "project-update", "project-remove", "filesystem-validate"].includes(operation.kind)
+  if (nativePicker || nativeLaunch) {
     const host = `${environment.DEVSTATION_WEB_HOST ?? "127.0.0.1"}:${environment.DEVSTATION_WEB_PORT ?? "7700"}`
     if (request.headers.get("host") !== host) return failure("INVALID_HOST", "The request Host is not allowed.", 400)
     if (request.headers.get("origin") !== `http://${host}`) return failure("ORIGIN_NOT_ALLOWED", "The request origin is not allowed.", 403)
-    if (request.method !== "POST" || new URL(request.url).search) return failure("INVALID_REQUEST", "Folder picker request is invalid.", 400)
+    if (request.method !== "POST" || new URL(request.url).search) return failure("INVALID_REQUEST", "The native action request is invalid.", 400)
   }
   const invalid = validateRequest(request, mutation)
   if (invalid) return invalid
@@ -75,6 +79,16 @@ export async function handleProjectGateway(
       if (!input?.success) return failure("INVALID_REQUEST", "Folder picker input is invalid.", 400)
       result = await client.selectFolder(input.data, request.signal)
       schema = folderPickerResponseSchema
+    } else if (operation.kind === "editor-list") {
+      if (new URL(request.url).search) return failure("INVALID_REQUEST", "Query parameters are not supported.", 400)
+      result = await client.getProjectEditors(request.signal)
+      schema = editorListResponseSchema
+    } else if (operation.kind === "project-open") {
+      const id = projectIdSchema.safeParse(operation.id)
+      const input = await parseBoundedJson(request, projectActionSchema)
+      if (!id.success || !input?.success) return failure("INVALID_REQUEST", "Project quick action input is invalid.", 400)
+      result = await client.openProject(id.data, input.data, request.signal)
+      schema = projectActionResponseSchema
     } else if (operation.kind === "project-list") {
       if (new URL(request.url).search) return failure("INVALID_REQUEST", "Query parameters are not supported.", 400)
       result = await client.getProjects(); schema = projectListResponseSchema
@@ -114,7 +128,7 @@ export async function handleProjectGateway(
       if (error.kind === "unreachable") return failure("DAEMON_UNAVAILABLE", "The daemon is unavailable.", 503)
       if (error.kind === "invalid_response") return failure("INVALID_UPSTREAM_RESPONSE", "The daemon returned an invalid response.", 502)
       const code = error.upstreamCode ?? "DAEMON_REJECTED"
-      const status = code.endsWith("NOT_FOUND") || code === "DIRECTORY_NOT_FOUND" ? 404 : ["PROJECT_ALREADY_EXISTS", "PROJECT_HAS_SERVICES", "PROJECT_HAS_TERMINALS"].includes(code) ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : 400
+      const status = code.endsWith("NOT_FOUND") ? 404 : ["PROJECT_ALREADY_EXISTS", "PROJECT_HAS_SERVICES", "PROJECT_HAS_TERMINALS", "PROJECT_ROOT_CHANGED"].includes(code) ? 409 : code === "DIRECTORY_NOT_ACCESSIBLE" ? 403 : code === "DESKTOP_LAUNCH_FAILED" ? 500 : 400
       const messages: Record<string, string> = {
         PROJECT_NOT_FOUND: "Project not found.",
         PROJECT_ALREADY_EXISTS: "That directory is already registered.",
@@ -124,6 +138,10 @@ export async function handleProjectGateway(
         DIRECTORY_NOT_ACCESSIBLE: "The directory is not accessible.",
         INVALID_PROJECT_DIRECTORY: "The selected path is not a directory.",
         UNSUPPORTED_PATH: "The path format is not supported.",
+        PROJECT_ROOT_CHANGED: "The registered project folder now resolves to a different location.",
+        WINDOWS_REQUIRED: "Project quick actions require Windows.",
+        EDITOR_NOT_FOUND: "The selected editor is no longer available. Refresh the editor list and choose an installed editor.",
+        DESKTOP_LAUNCH_FAILED: "Windows could not open the project. Check that the app can open normally and try again.",
         INVALID_REQUEST: "The request is invalid.",
       }
       return failure(code, messages[code] ?? "The daemon could not complete the request.", status)

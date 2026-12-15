@@ -1,4 +1,5 @@
 import type { Hono } from "hono"
+import { projectActionSchema } from "../../../lib/contracts/project-actions.ts"
 
 import {
   directoryListingQuerySchema,
@@ -24,6 +25,7 @@ import {
   listFilesystemRoots,
 } from "../services/filesystem.ts"
 import { TerminalManagerError, type TerminalManager } from "../terminals/manager.ts"
+import { listEditors, openProjectRoot, ProjectActionError } from "../services/project-actions.ts"
 
 function errorBody(code: string, message: string, details?: Array<{ path: string; message: string }>) {
   return { ok: false as const, error: { code, message, ...(details ? { details } : {}) } }
@@ -93,6 +95,41 @@ export function registerProjectRoutes(app: Hono, terminalManager?: TerminalManag
     return context.json({ ok: true as const, data: { ...summary(project), directoryAvailability } })
   })
 
+  app.get("/project-editors", async (context) => {
+    if (new URL(context.req.url).search) return context.json(errorBody("INVALID_REQUEST", "Query parameters are not supported."), 400)
+    try {
+      return context.json({ ok: true as const, data: await listEditors() })
+    } catch (error) {
+      if (error instanceof ProjectActionError) return context.json(errorBody(error.code, error.message), 400)
+      throw error
+    }
+  })
+
+  app.post("/projects/:id/open", async (context) => {
+    const id = projectIdSchema.safeParse(context.req.param("id"))
+    const input = projectActionSchema.safeParse(
+      context.req.header("content-type")?.split(";", 1)[0] === "application/json"
+        ? await context.req.json().catch(() => null)
+        : null
+    )
+    if (!id.success || !input.success || new URL(context.req.url).search) {
+      return context.json(errorBody("INVALID_REQUEST", "Project quick action input is invalid."), 400)
+    }
+    const project = await getProject(id.data)
+    if (!project) return context.json(errorBody("PROJECT_NOT_FOUND", "Project not found."), 404)
+    try {
+      await openProjectRoot(project.rootPath, input.data)
+      return context.json({ ok: true as const, data: { opened: true as const } })
+    } catch (error) {
+      if (error instanceof FilesystemError) return context.json(errorBody(error.code, error.message), statusFor(error))
+      if (error instanceof ProjectActionError) {
+        const status = error.code === "EDITOR_NOT_FOUND" ? 404 : error.code === "DESKTOP_LAUNCH_FAILED" ? 500 : 400
+        return context.json(errorBody(error.code, error.message), status)
+      }
+      throw error
+    }
+  })
+
   app.patch("/projects/:id", async (context) => {
     try {
       const id = projectIdSchema.safeParse(context.req.param("id"))
@@ -149,7 +186,7 @@ export function registerProjectRoutes(app: Hono, terminalManager?: TerminalManag
     }
   })
 
-  for (const route of ["/projects", "/filesystem/roots", "/filesystem/directories", "/filesystem/validate"]) {
+  for (const route of ["/projects", "/project-editors", "/projects/:id/open", "/filesystem/roots", "/filesystem/directories", "/filesystem/validate"]) {
     app.all(route, (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))
   }
   app.all("/projects/:id", (context) => context.json(errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."), 405))

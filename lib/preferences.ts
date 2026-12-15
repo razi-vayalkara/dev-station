@@ -2,6 +2,7 @@
 
 import { useSyncExternalStore } from "react"
 import { z } from "zod"
+import { editorIdSchema } from "./contracts/project-actions"
 
 const STORAGE_KEY = "devstation.preferences.v1"
 
@@ -57,6 +58,7 @@ const preferencesSchema = z.object({
   logTimestamps: z.boolean(),
   logWordWrap: z.boolean(),
   filePickerMode: z.enum(["custom", "native"]).catch("custom"),
+  preferredEditor: editorIdSchema.nullable().catch(null),
   terminalPanelOpen: z.boolean().catch(false),
   terminalSessionListWidth: z.number().int().min(160).max(420).catch(220),
   terminalSessionListVisible: z.boolean().catch(true),
@@ -76,6 +78,7 @@ export const DEFAULT_PREFERENCES: Preferences = Object.freeze({
   logTimestamps: true,
   logWordWrap: false,
   filePickerMode: "custom",
+  preferredEditor: null,
   terminalPanelOpen: false,
   terminalSessionListWidth: 220,
   terminalSessionListVisible: true,
