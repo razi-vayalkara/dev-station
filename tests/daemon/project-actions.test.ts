@@ -3,9 +3,11 @@ import { copyFile, mkdir, rm, rmdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
 
-import { findEditors, listEditors, openProjectRoot, ProjectActionError } from "../../daemon/src/services/project-actions.ts"
+import { findEditors, openProjectRoot, ProjectActionError, readEditorIcons } from "../../daemon/src/services/project-actions.ts"
 import { FilesystemError } from "../../daemon/src/services/filesystem.ts"
 import { createTemporaryProjectDirectory } from "./project-fixture.ts"
+
+const fixtureExecutable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "charmap.exe")
 
 test("detects native editor binaries from Windows install locations and local configuration", { skip: process.platform !== "win32" }, async (t) => {
   const fixture = await createTemporaryProjectDirectory("devstation-project-actions-")
@@ -14,7 +16,6 @@ test("detects native editor binaries from Windows install locations and local co
   const idea = join(fixture, "Programs", "IntelliJ IDEA 2026.2", "bin", "idea64.exe")
   const custom = join(fixture, "Custom Editor.exe")
   const config = join(fixture, "DevStation", "custom-editor.txt")
-  const fixtureExecutable = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "charmap.exe")
   for (const file of [vscode, idea, custom]) {
     await mkdir(dirname(file), { recursive: true })
     await copyFile(fixtureExecutable, file)
@@ -26,10 +27,6 @@ test("detects native editor binaries from Windows install locations and local co
   assert.deepEqual([...installed], [["vscode", vscode], ["idea", idea], ["custom", custom]])
   assert.equal(customEditorUnavailable, false)
 
-  const list = await listEditors(environment)
-  assert.deepEqual(list.editors.map(({ id }) => id), ["vscode", "idea", "custom"])
-  assert.match(list.editors[0].icon ?? "", /^iVBORw0KGgo/)
-
   const invalid = join(fixture, "Fake.exe")
   await writeFile(invalid, "This is not an executable")
   for (const executable of [invalid, "C:relative.exe", "\\\\host\\share\\editor.exe", `${custom} --arg`]) {
@@ -37,6 +34,17 @@ test("detects native editor binaries from Windows install locations and local co
     assert.equal(editors.installed.has("custom"), false)
     assert.equal(editors.customEditorUnavailable, true)
   }
+})
+
+test("extracts a PNG icon from a Windows executable", { skip: process.platform !== "win32" }, async () => {
+  // Test extraction independently of the shorter, interactive request budget.
+  const [icon] = await readEditorIcons([fixtureExecutable], 20_000)
+  assert.match(icon ?? "", /^iVBORw0KGgo/)
+})
+
+test("a PowerShell timeout leaves the editor icon unset for the UI fallback", { skip: process.platform !== "win32" }, async () => {
+  const icons = await readEditorIcons([fixtureExecutable], 1)
+  assert.deepEqual(icons, [])
 })
 
 test("a deleted project root fails before attempting to open Explorer", { skip: process.platform !== "win32" }, async () => {

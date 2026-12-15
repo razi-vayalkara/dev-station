@@ -145,14 +145,15 @@ foreach ($file in $env:DEVSTATION_ICON_PATHS.Split('|')) {
 }
 `, "utf16le").toString("base64")
 
-async function readIcons(executables: string[]) {
+// Leave time for editor detection within the daemon's five-second request budget.
+export async function readEditorIcons(executables: string[], timeoutMs = 3_000) {
   if (!executables.length) return []
   let output: string
   try {
     const { stdout } = await promisify(execFile)(powershell, [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", extractIcons,
     ], {
-      timeout: 3_000,
+      timeout: timeoutMs,
       maxBuffer: 256 * 1024,
       windowsHide: true,
       env: {
@@ -167,7 +168,9 @@ async function readIcons(executables: string[]) {
     const partial = (error as { stdout?: string }).stdout ?? ""
     output = partial.slice(0, partial.lastIndexOf("\n") + 1)
   }
-  return output.trimEnd().split(/\r?\n/).map((value) =>
+  const lines = output.trimEnd()
+  if (!lines) return []
+  return lines.split(/\r?\n/).map((value) =>
     value.length <= 16_384 && /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value) ? value : undefined)
 }
 
@@ -189,7 +192,7 @@ function requireWindows() {
 export async function listEditors(environment = process.env) {
   requireWindows()
   const { installed, customEditorUnavailable } = await findEditors(environment)
-  const icons = await readIcons([...installed.values()])
+  const icons = await readEditorIcons([...installed.values()])
   return {
     editors: [...installed.keys()].map((id, index) => ({ id, icon: icons[index] })),
     customEditorUnavailable,
