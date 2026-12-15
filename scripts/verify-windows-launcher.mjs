@@ -527,6 +527,8 @@ async function closeFixtureBrowser(stamp, graceful = true) {
 
 async function verifyFixtureProfilesClosed(profiles) {
   const started = performance.now()
+  // Chrome can leave profile workers draining after the stamped browser exits.
+  const profileExitBudgetMs = 20_000
   const command = String.raw`
     $ErrorActionPreference = 'Stop'
     $patterns = foreach ($profile in (ConvertFrom-Json $env:DEVSTATION_SMOKE_PROFILES)) {
@@ -539,7 +541,7 @@ async function verifyFixtureProfilesClosed(profiles) {
         $line = $_.CommandLine
         $line -and ($patterns | Where-Object { $line -match $_ })
       })
-      if ($remaining.Count -eq 0 -or $clock.ElapsedMilliseconds -ge 8000) { break }
+      if ($remaining.Count -eq 0 -or $clock.ElapsedMilliseconds -ge ${profileExitBudgetMs}) { break }
       Start-Sleep -Milliseconds 125
     } while ($true)
     [PSCustomObject]@{ pids = @($remaining | ForEach-Object { $_.ProcessId }) } | ConvertTo-Json -Compress
@@ -549,7 +551,7 @@ async function verifyFixtureProfilesClosed(profiles) {
     ["-NoProfile", "-NonInteractive", "-Command", command],
     {
       capture: true,
-      timeout: 15_000,
+      timeout: profileExitBudgetMs + 8_000,
       env: {
         ...process.env,
         DEVSTATION_SMOKE_PROFILES: JSON.stringify(profiles),
