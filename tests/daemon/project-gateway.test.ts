@@ -47,3 +47,30 @@ test("project gateway rejects invalid inputs and upstream contracts", async () =
   assert.equal(invalidContent.status, 400)
   assert.equal(invalidUpstream.status, 502)
 })
+
+test("quick actions forward editor IDs and Explorer only through the native launch allowlist", async () => {
+  const operation = { kind: "project-open", id: project.id } as const
+  const url = `http://127.0.0.1:7700/api/projects/${project.id}/open`
+  const headers = { Origin: "http://127.0.0.1:7700", "X-DevStation-CSRF": "1", "Content-Type": "application/json" }
+  const seen: unknown[] = []
+  const fetcher: DaemonFetch = async (input, init) => {
+    assert.equal(String(input), `http://127.0.0.1:7701/projects/${project.id}/open`)
+    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${token}`)
+    seen.push(JSON.parse(String(init?.body)))
+    return Response.json({ ok: true, data: { opened: true } })
+  }
+  const send = (body: unknown, changes = {}, query = "") => handleProjectGateway(
+    localRequest(url + query, { method: "POST", headers: { ...headers, ...changes }, body: JSON.stringify(body) }),
+    operation, environment, fetcher
+  )
+
+  assert.equal((await send({ action: "explorer" }, { Origin: "" })).status, 403)
+  assert.equal((await send({ action: "explorer" }, { "X-DevStation-CSRF": "" })).status, 403)
+  assert.equal((await send({ action: "explorer" }, {}, "?path=C:\\other")).status, 400)
+  assert.equal((await send({ action: "editor", editor: "C:\\other.exe" })).status, 400)
+  assert.equal((await send({ action: "editor", editor: "custom", executable: "C:\\other.exe" })).status, 400)
+  assert.equal((await send({ action: "explorer", root: "C:\\other" })).status, 400)
+  assert.equal((await send({ action: "explorer" })).status, 200)
+  assert.equal((await send({ action: "editor", editor: "vscode" })).status, 200)
+  assert.deepEqual(seen, [{ action: "explorer" }, { action: "editor", editor: "vscode" }])
+})

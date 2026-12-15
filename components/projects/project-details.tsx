@@ -30,6 +30,7 @@ import {
 } from "@/lib/projects/browser-client"
 import { useProjectManagementDialogs } from "./project-management-dialogs"
 import { RemoveProjectDialog } from "./remove-project-dialog"
+import { ProjectQuickActions } from "./project-quick-actions"
 import { ServicesSection } from "@/components/services/services-section"
 import { ProjectTerminalDrawer } from "@/components/terminals/project-terminal-drawer"
 
@@ -264,6 +265,7 @@ export function ProjectDetailsView({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1">
+          <ProjectQuickActions key={project.id} projectId={project.id} />
           <ProjectTerminalDrawer
             projectId={project.id}
             projectName={project.name}

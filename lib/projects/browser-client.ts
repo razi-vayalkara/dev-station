@@ -1,4 +1,5 @@
 import { errorEnvelopeSchema } from "../contracts/api"
+import { editorListResponseSchema, projectActionResponseSchema, type ProjectAction } from "../contracts/project-actions"
 import { FOLDER_PICKER_ROUTE, folderPickerResponseSchema, type FolderPickerRequest } from "../contracts/folder-picker"
 import {
   directoryListingResponseSchema,
@@ -52,6 +53,17 @@ export async function removeProject(id: string) { return (await request(`/api/pr
 export async function fetchRoots(signal?: AbortSignal) { return (await request("/api/filesystem/roots", filesystemRootsResponseSchema, { signal })).data.roots }
 export async function fetchDirectories(path: string, signal?: AbortSignal) { const query = new URLSearchParams({ path, limit: "200" }); return (await request(`/api/filesystem/directories?${query}`, directoryListingResponseSchema, { signal })).data }
 export async function validateDirectory(path: string) { return (await request("/api/filesystem/validate", directoryValidationResponseSchema, { method: "POST", body: JSON.stringify({ path }) })).data }
+
+export async function fetchProjectEditors(signal?: AbortSignal) {
+  return (await request("/api/project-editors", editorListResponseSchema, { signal })).data
+}
+
+export async function openProjectRoot(id: string, action: ProjectAction) {
+  return (await request(`/api/projects/${encodeURIComponent(id)}/open`, projectActionResponseSchema, {
+    method: "POST",
+    body: JSON.stringify(action),
+  })).data
+}
 
 export async function selectNativeFolder(input: FolderPickerRequest, signal: AbortSignal) {
   return (await request(`/api${FOLDER_PICKER_ROUTE}`, folderPickerResponseSchema, {
