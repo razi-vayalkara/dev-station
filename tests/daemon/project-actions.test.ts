@@ -38,12 +38,12 @@ test("detects native editor binaries from Windows install locations and local co
 
 test("extracts a PNG icon from a Windows executable", { skip: process.platform !== "win32" }, async () => {
   // Test extraction independently of the shorter, interactive request budget.
-  const [icon] = await readEditorIcons([fixtureExecutable], 20_000)
+  const [icon] = await readEditorIcons([process.execPath], 20_000)
   assert.match(icon ?? "", /^iVBORw0KGgo/)
 })
 
 test("a PowerShell timeout leaves the editor icon unset for the UI fallback", { skip: process.platform !== "win32" }, async () => {
-  const icons = await readEditorIcons([fixtureExecutable], 1)
+  const icons = await readEditorIcons([process.execPath], 1)
   assert.deepEqual(icons, [])
 })
 
