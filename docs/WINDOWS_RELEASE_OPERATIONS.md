@@ -3,9 +3,9 @@
 
 Release automation precedes Integrated Discovered Command Execution. The proposed first stable release is **v0.1.0**. Set that version through a separate reviewed version PR when scheduling the first release. Production activation requires a separate decision. This workflow writes only to a distinct GitHub repository named with the -release-sandbox suffix and uses sandbox-v tags. Windows download distribution uses GitHub Releases.
 
-## Owner-authorized promotion for the first unsigned preview
+## Owner-authorized promotion for unsigned RC1 and RC2
 
-For `v0.1.0-rc.1` only, while `razi-vayalkara` is the sole maintainer, that account may authorize and merge the same-repository `main` → `release` promotion PR without a second reviewer. Before merging, record explicit approval on the PR for the full `main` head SHA. A change to that SHA requires fresh approval. This is owner authorization, not independent review or a GitHub self-approval.
+For `v0.1.0-rc.1` and `v0.1.0-rc.2` only, while `razi-vayalkara` is the sole maintainer, that account may authorize and merge the same-repository `main` → `release` promotion PR without a second reviewer. Before merging, record explicit approval on the PR for the full `main` head SHA. A change to that SHA requires fresh approval. This is owner authorization, not independent review or a GitHub self-approval.
 
 Wait for full release-push CI on the exact promotion merge commit. Then follow the [unsigned preview procedure](WINDOWS_UNSIGNED_PREVIEW.md), including qualification of the exact installer, explicit authorization to stage a draft, and separate approval to publish that exact draft and bundle. Owner authorization to promote does not authorize staging or publication. Do not bypass branch or tag protections. This exception does not apply to the signed sandbox workflow, production signing, or stable releases.
 
