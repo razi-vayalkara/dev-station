@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { createTemporaryProjectDirectory } from "./project-fixture.ts"
+import { mkdir, realpath, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { createDaemonApp } from "../../daemon/src/app.ts"
 import { validateDaemonEnvironment } from "../../daemon/src/config/environment.ts"
@@ -67,7 +67,7 @@ test("shutdown cancels the dialog and rejects subsequent requests", async () => 
 })
 
 test("native service selection validates real containment before accepting the path", { skip: process.platform !== "win32" }, async () => {
-  const fixture = await mkdtemp(join(tmpdir(), "devstation-folder-test-"))
+  const fixture = await createTemporaryProjectDirectory("devstation-folder-test-")
   try {
     const root = join(fixture, "project")
     const inside = join(root, "inside")

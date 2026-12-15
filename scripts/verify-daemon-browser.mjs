@@ -2,7 +2,7 @@ import "dotenv/config"
 
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
 import { randomBytes } from "node:crypto"
@@ -11,6 +11,9 @@ const root = process.cwd()
 const chromePath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
 const daemonUrl = "http://127.0.0.1:7701"
 const appUrl = "http://127.0.0.1:7700"
+const fixture = mkdtempSync(join(realpathSync(tmpdir()), "devstation-daemon-browser-"))
+const databaseFile = join(fixture, "application.sqlite")
+const encryptionKey = randomBytes(32).toString("base64")
 const token = randomBytes(32).toString("base64url")
 const commonEnvironment = {
   ...process.env,
@@ -70,10 +73,12 @@ async function statusState() {
   return body.data?.state
 }
 
-function startDaemon(databaseUrl = process.env.DATABASE_URL) {
+function startDaemon(sqliteFile = databaseFile) {
   return start("node.exe", ["dist/daemon/src/index.js"], {
     ...commonEnvironment,
-    DATABASE_URL: databaseUrl,
+    NODE_ENV: "test",
+    DEVSTATION_SQLITE_FILE: sqliteFile,
+    DEVSTATION_ENV_ENCRYPTION_KEY: encryptionKey,
   })
 }
 
@@ -151,7 +156,6 @@ async function openBrowser() {
 
 try {
   assert.ok(existsSync(chromePath), "Google Chrome is required for browser verification")
-  assert.ok(process.env.DATABASE_URL, "DATABASE_URL is required for browser verification")
 
   daemon = startDaemon()
   next = start("node.exe", [
@@ -207,10 +211,9 @@ try {
   }
 
   await stop(daemon)
-  const unavailableDatabase = new URL(process.env.DATABASE_URL)
-  unavailableDatabase.port = "1"
+  const unavailableDatabase = join(databaseFile, "unreachable.sqlite")
   const degradedAt = performance.now()
-  daemon = startDaemon(unavailableDatabase.toString())
+  daemon = startDaemon(unavailableDatabase)
   await expectStatus("degraded", degradedAt)
 
   const priorRequests = await browser.evaluate("window.verification.requests.length")
@@ -252,6 +255,7 @@ try {
   await stop(chrome)
   await stop(daemon)
   await stop(next)
+  rmSync(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   if (profile && profile.startsWith(`${tmpdir()}${sep}`) && basename(profile).startsWith("devstation-browser-")) {
     rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }

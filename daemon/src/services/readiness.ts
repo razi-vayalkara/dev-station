@@ -1,4 +1,4 @@
-import { getDatabaseClient } from "../../../lib/persistence/client.ts"
+import { getApplicationDatabase } from "../../../lib/persistence/application-database.ts"
 
 export interface ReadinessResult {
   ready: boolean
@@ -9,7 +9,7 @@ export interface ReadinessResult {
 export type DatabaseProbe = () => Promise<unknown>
 
 export async function probeDatabase(): Promise<unknown> {
-  const database = getDatabaseClient()
+  const database = getApplicationDatabase()
   return database.$queryRaw`SELECT 1`
 }
 
@@ -40,10 +40,12 @@ export function createDatabaseReadinessCheck(
             : { ready: false, latencyMs: latency(), reason: "unavailable" }
         )
       }
-      void Promise.resolve().then(probe).then(
-        () => finish(true),
-        () => finish(false)
-      )
+      void Promise.resolve()
+        .then(probe)
+        .then(
+          () => finish(true),
+          () => finish(false)
+        )
     })
     return current
   }

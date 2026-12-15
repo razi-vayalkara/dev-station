@@ -2,19 +2,21 @@
 
 ## Service environment setup
 
-After deploying the reviewed Prisma migration to both databases, run `npx.cmd tsx scripts/provision-environment-key.ts` to add a dedicated encryption key to ignored `.env`. The script refuses key generation if encrypted rows already exist. Back up the key securely. Run `npx.cmd tsx scripts/audit-service-port-config.ts development` and `... test` before `npx.cmd tsx scripts/migrate-service-port-config.ts development` and `... test`; these scripts report counts and blockers without printing values. Never reset databases to apply this change.
+For development, use a separate SQLite file and generate the environment encryption key as described in [application database operations](DATABASE.md#development). Browser and integration fixtures create their own disposable SQLite files.
+
+For **Open in IDE** on Windows, put the absolute path to a local editor `.exe` in `%LOCALAPPDATA%\DevStation\custom-editor.txt` as a single line without quotes. The executable must accept a folder as its single argument. Select **Refresh editors** to load it. A manually started daemon can override the file with `DEVSTATION_CUSTOM_EDITOR_EXE` in its environment.
 
 Run the terminal with the supported custom web entry points, npm.cmd run dev or npm.cmd run start after building. The Windows daemon build includes the terminal supervisor. See the [terminal verification commands](prs/PR-09-powershell-terminals.md#changed-areas-and-verification).
 
 ## Runtime-hardening verification
 
-The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, test database rows, native processes, listeners, and temporary project directory during cleanup.
+The Edge verifier can set a narrowly validated `.next/verification-<port>` build directory so it does not stop or reuse an unrelated development server holding the ordinary `.next/dev/lock`. The fixture removes that directory, the disposable SQLite database, native processes, listeners, and temporary project directory during cleanup.
 
-Before final review run the complete unit/integration suites, Prisma validation/generation and both migration status commands, database connectivity, frontend and daemon TypeScript, ESLint, Next and daemon/native production builds, `npm.cmd audit --json`, and `git diff --check`. Do not stage generated Prisma output, native executables, browser profiles, terminal transcripts, or verification fixtures.
+For changes affecting runtime hardening across the app, daemon, persistence, or native tooling, choose coverage for each affected boundary using the checks below and the relevant phase record. Keep generated Prisma output, native executables, browser profiles, terminal transcripts, and verification fixtures out of commits.
 
 ## Repository baseline
 
-The Git repository root is the directory containing this document, not its parent workspace directory. npm is the package manager; preserve and update `package-lock.json` whenever an approved dependency change occurs. Follow repository-local `AGENTS.md` instructions, including consulting the installed Next.js documentation before implementing framework behavior that may differ in this Next.js version.
+Run repository commands from the Git root reported by `git rev-parse --show-toplevel`. Use npm and update `package-lock.json` with approved dependency changes. Follow the root `AGENTS.md`, including its instructions for consulting installed Next.js documentation.
 
 Use `npm.cmd run dev` for development and `npm.cmd run build` followed by `npm.cmd run start` for production-style verification. Both web modes use the same custom Node HTTP entry point and `DEVSTATION_WEB_PORT`. The daemon remains a separate process. With plain Next.js CLI startup the log stream intentionally returns 503.
 
@@ -90,38 +92,36 @@ Also review the full staged patch with `git diff --cached`. If unrelated or gene
 
 ## Required quality checks
 
-Run checks appropriate to the phase. Frontend changes require at minimum:
+Choose local checks from the changed behavior and direct dependencies. Use existing fixtures and commands before adding new verification infrastructure.
 
-```powershell
-npm run typecheck
-npm run lint
-npm run build
-```
+| Change                              | Local verification                                                                                                                                                                      |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Documentation or agent instructions | Review the diff, links, and runnable examples. Run `git diff --check`.                                                                                                                  |
+| Frontend                            | Run `npm.cmd run typecheck` and `npm.cmd run lint -- <changed files>`. Run `npm.cmd run build` for build or runtime boundaries and exercise changed interactions in the UI.             |
+| Daemon or Windows-native behavior   | Use `npm.cmd run daemon:typecheck` and the relevant existing daemon tests. Use the native build and Windows fixture when behavior crosses a native boundary.                            |
+| Persistence or migrations           | Use the focused persistence tests and Prisma checks for the affected contract. Run integration coverage on a disposable SQLite database when queries or migrations change. |
+| Installer or packaging              | Use `npm.cmd run test:package` or the relevant audit or lifecycle profile below, according to the affected boundary.                                                                    |
 
-Add focused tests as test infrastructure and behavior are introduced. Daemon and persistence phases require their own unit, contract, and integration checks. Windows-specific behavior must be verified on supported Windows environments rather than inferred from portable unit tests.
+Expand verification for shared contracts, dependency updates, security-sensitive behavior, and cross-component changes. Run a broader suite when focused checks leave material coverage gaps. Use supported Windows environments for Windows-specific behavior.
 
-Document any check that cannot run, including the exact blocker. A passing build does not replace interaction, accessibility, security, or failure-state review.
+Reuse a recorded result when the commit, check scope, and environment match. Rerun affected checks when their inputs change and retry an isolated failure with the smallest applicable job or fixture. Required hosted checks still apply. Record the commit, checks, outcomes, and any blocker in the PR.
+
+### Hosted CI routing
+
+PR CI checks both the PR diff and the tree GitHub will test. Recognized Markdown edits and additions use a whitespace check. The [routing policy](../.github/scripts/ci-routing.mjs) defines the presentation and discovery paths eligible for focused checks. Mixed changes combine applicable checks. Unrecognized paths, deletions and renames, workflow and dependency changes, and security-sensitive changes select the full suite. The first run uses full coverage when the base has no routing policy.
+
+The `Windows installer CI gate` runs for each profile and requires every selected job to succeed. Main and release pushes keep full verification. Use the approximately 35-minute docs-only run on [PR #36](https://github.com/razi-vayalkara/dev-station/actions/runs/48752726269) as the baseline for measuring the docs profile after rollout.
+
+For a docs-only PR, confirm `CI profile docs` in **Select CI verification**. Both that job and **Windows installer CI gate** should succeed. The focused implementation and Windows jobs should show as skipped. If a documentation edit selects `full`, check the complete diff for another changed path, a rename or deletion, or a base branch without the routing policy.
 
 ## Pull request preparation
 
-A pull request description should state:
+Build the Windows runtime and point the installer builder at its verified manifest digest. Use a standard-user Windows session with supported Chrome.
 
-- the immediate dependency/base branch;
-- scope and explicit non-goals;
-- key implementation decisions;
-- screenshots or recordings for visible UI changes in relevant themes/viewports;
-- verification commands and results;
-- migrations, security implications, risks, and unresolved follow-ups;
-- impact on descendant branches in the stack.
+Run npm.cmd run package:windows:installer:verify with audit and the manifest digest to verify the embedded archive. Use foundation for the isolated installer foundation checks. Run the lifecycle profiles fresh, compatible, recovery, and consent with disposable installations. Use --upgrade-runtime for compatible and recovery. Use legacy with --major 17 or 18 only for the disposable PostgreSQL migration tests.
 
-When an ancestor changes, rebase or otherwise update descendants deliberately, verify the resulting diff against the new base, and rerun relevant checks. Do not change a stacked pull request to target `main` merely to simplify the graph.
+For interactive acceptance, use the hash-verified unsigned Setup artifact. Start DevStation through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.
 
-## Merge policy
+Use the [Windows distribution qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md) for release-candidate manual checks and the hosted packaging benchmarks.
 
-- No automatic merges.
-- No direct implementation pushes to `main`.
-- Merge in dependency order after explicit review.
-- After an ancestor merges, update the next pull request base/branch carefully so its diff contains only its own phase.
-- Delete branches only after their work is merged and no descendant still depends on them.
-
-For PR-09 terminal verification on Windows, run `node scripts/verify-logs-browser.mjs --terminal-final` against the compiled daemon and production web build; set `DEVSTATION_NEXT_MODE=dev` for the supported development entry point. This fixture uses a visible Microsoft Edge window and the actual Windows clipboard. It restores the original text clipboard value at cleanup when Edge remains available. Run daemon tests with `npx.cmd tsx --test --test-concurrency=2 tests/daemon/*.test.ts` to keep the inherited paused SSE timing fixture isolated from concurrent browser pressure. The terminal fixture creates only isolated test sessions and uses `devstation_test`.
+Use the [Windows release runbook](WINDOWS_RELEASE_OPERATIONS.md) for promotion, sandbox staging, publication approval, and recovery.

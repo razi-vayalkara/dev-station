@@ -2,16 +2,16 @@ import "dotenv/config"
 
 import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join, sep } from "node:path"
 import { spawn, spawnSync } from "node:child_process"
 
 const root = process.cwd(); const appUrl = "http://127.0.0.1:7700"; const daemonUrl = "http://127.0.0.1:7701"
 const edge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"; const token = randomBytes(32).toString("base64url")
-const fixture = mkdtempSync(join(tmpdir(), "devstation-pr05-")); const projectRoot = join(fixture, "Project with spaces 日本語"); const child = join(projectRoot, "web app"); const outside = join(fixture, "outside")
+const fixture = mkdtempSync(join(realpathSync(tmpdir()), "devstation-pr05-")); const projectRoot = join(fixture, "Project with spaces 日本語"); const child = join(projectRoot, "web app"); const outside = join(fixture, "outside")
 mkdirSync(projectRoot); mkdirSync(child); mkdirSync(outside); writeFileSync(join(projectRoot, "preserved.txt"), "unchanged")
-const environment = { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL, DAEMON_HOST: "127.0.0.1", DAEMON_PORT: "7701", DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token }
+const environment = { ...process.env, DEVSTATION_SQLITE_FILE: join(fixture, "application.sqlite"), DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"), DAEMON_HOST: "127.0.0.1", DAEMON_PORT: "7701", DAEMON_URL: daemonUrl, DAEMON_AUTH_TOKEN: token }
 let daemon; let next; let projectId
 const serviceIds = []
 
@@ -23,7 +23,7 @@ function dump(path, width) { const profile = mkdtempSync(join(tmpdir(), "devstat
 const createInput = (name, category, configuredPort = null, portStrategy = "MONITOR_ONLY", extras = {}) => ({ name, category, workingDirectory: child, executable: "definitely-not-installed", arguments: ["run", "value with spaces", 'quote"value'], configuredPort, portStrategy, portEnvironmentVariable: null, portArguments: [], ...extras })
 
 try {
-  assert.ok(existsSync(edge)); assert.ok(process.env.TEST_DATABASE_URL)
+  assert.ok(existsSync(edge))
   daemon = start("node.exe", ["dist/daemon/src/index.js"], { ...environment, NODE_ENV: "test" }); next = start("node.exe", ["node_modules/next/dist/bin/next", "start", "-H", "127.0.0.1", "-p", "7700"])
   await waitFor(async () => (await api("/api/daemon/status")).body.data?.state === "connected")
   const project = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: `Services ${randomUUID()}`, rootPath: projectRoot }) }); assert.equal(project.response.status, 201); projectId = project.body.data.id
@@ -53,5 +53,5 @@ try {
 } finally {
   if (projectId) { for (const id of serviceIds) { try { await api(`/api/projects/${projectId}/services/${id}`, { method: "DELETE", body: "{}" }) } catch {} } try { await api(`/api/projects/${projectId}`, { method: "DELETE", body: "{}" }) } catch {} }
   await stop(daemon); await stop(next)
-  if (fixture.startsWith(`${tmpdir()}${sep}`) && basename(fixture).startsWith("devstation-pr05-")) rmSync(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  if (fixture.startsWith(`${realpathSync(tmpdir())}${sep}`) && basename(fixture).startsWith("devstation-pr05-")) rmSync(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }

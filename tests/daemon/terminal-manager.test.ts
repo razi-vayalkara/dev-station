@@ -3,65 +3,323 @@ import test from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { once } from "node:events"
 import { spawn } from "node:child_process"
-import { homedir } from "node:os"
+import { randomBytes } from "node:crypto"
+import { existsSync } from "node:fs"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { TerminalManager } from "../../daemon/src/terminals/manager.ts"
 import { NativeTerminal } from "../../daemon/src/terminals/native.ts"
 import { ProcessManager } from "../../daemon/src/process/manager.ts"
 import { PortManager } from "../../daemon/src/ports/manager.ts"
+import { nativeTerminalScreen } from "../../scripts/verify-native-terminal-screen.mjs"
+
+function outputMarker(marker: string) {
+  let suffix = ""
+  let seen = false
+  return {
+    get seen() {
+      return seen
+    },
+    observe(data: Buffer) {
+      if (seen) return
+      // Markers are ASCII. Preserve byte boundaries without decoding partial UTF-8.
+      const text = suffix + data.toString("latin1")
+      seen = text.includes(marker)
+      suffix = seen ? "" : text.slice(1 - marker.length)
+    },
+  }
+}
+
+test("terminal marker survives fragmented and subsequent output without matching command echo", () => {
+  const marker = outputMarker("ready_0123")
+  marker.observe(Buffer.from("Write-Output ('ready_'+'0123')\r\n"))
+  assert.equal(marker.seen, false)
+  marker.observe(Buffer.from("\x1b[32mready_01"))
+  assert.equal(marker.seen, false)
+  marker.observe(Buffer.from("23\x1b[0m\r\n" + "x".repeat(4096)))
+  marker.observe(Buffer.from("x".repeat(4096)))
+  assert.equal(marker.seen, true)
+})
 
 test(
-  "slow native input consumer keeps pending input bounded and termination responsive",
-  { skip: process.platform !== "win32", timeout: 20_000 },
-  async () => {
+  "paused native output bounds pending input and recovers on the same terminal",
+  { skip: process.platform !== "win32", timeout: 55_000 },
+  async (t) => {
+    const fixture = await mkdtemp(
+      join(tmpdir(), "devstation-terminal-pressure-")
+    )
+    const program = join(fixture, "producer.cjs")
+    const start = join(fixture, "start")
+    const done = join(fixture, "done")
     const manager = new TerminalManager()
+    let native: NativeTerminal | undefined
+    let closed: Promise<unknown[]> | undefined
+    const timings: Record<string, number> = {}
+
+    async function waitFor(
+      check: () => boolean,
+      phase: string,
+      details: () => object,
+      timeout = 5_000,
+      started = performance.now()
+    ) {
+      const deadline = started + timeout
+      while (!check() && performance.now() < deadline)
+        await delay(10, undefined, { signal: t.signal })
+      const elapsedMs = Math.round(performance.now() - started)
+      assert.ok(
+        check(),
+        `${phase} timed out (${JSON.stringify({ elapsedMs, ...details() })})`
+      )
+      timings[phase] = elapsedMs
+    }
+
     try {
-      const slow = await manager.create({ name: "Slow input fixture" })
+      await writeFile(
+        program,
+        `
+        const fs = require("node:fs")
+        const [start, done] = process.argv.slice(2)
+        process.stdin.setRawMode(true)
+        process.stdin.resume()
+        console.log("PRODUCER_READY")
+        const gate = setInterval(() => {
+          if (!fs.existsSync(start)) return
+          clearInterval(gate)
+          let remaining = 512
+          const chunk = "x".repeat(8190) + "\\r\\n"
+          function write(error) {
+            if (error) throw error
+            if (remaining-- > 0) process.stdout.write(chunk, write)
+            else {
+              fs.writeFileSync(done, "")
+              console.log("PRODUCER_DONE")
+            }
+          }
+          write()
+        }, 10)
+      `
+      )
+      const producerStarted = performance.now()
+      native = new NativeTerminal({
+        executable: process.execPath,
+        arguments: [program, start, done],
+        cwd: fixture,
+        columns: 80,
+        rows: 24,
+        env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH },
+      })
+      closed = once(native, "exit")
+      const output = native.process.stdout!
+      const producerReady = outputMarker("PRODUCER_READY")
+      const producerDone = outputMarker("PRODUCER_DONE")
+      let accepted = 0
+      native.on("data", (data: Buffer) => {
+        producerReady.observe(data)
+        producerDone.observe(data)
+      })
+      native.on("inputAccepted", (bytes: number) => {
+        accepted += bytes
+      })
+      const nativeState = () => ({
+        helperExited:
+          native?.process.exitCode !== null ||
+          native?.process.signalCode !== null,
+        pipePaused: output.isPaused(),
+        bufferedBytes: output.readableLength,
+        acceptedBytes: accepted,
+        producerDone: producerDone.seen,
+      })
+      await waitFor(
+        () => producerReady.seen,
+        "producer startup",
+        () => ({ ...nativeState(), markerSeen: producerReady.seen }),
+        5_000,
+        producerStarted
+      )
+
       const healthy = await manager.create({ name: "Healthy input fixture" })
-      const slowAttachment = manager.attach(slow.id).attachmentId
       const healthyAttachment = manager.attach(healthy.id).attachmentId
-      let slowOutput = "", healthyOutput = ""
-      manager.on("output", (id: string, _sequence: number, data: Buffer) => {
-        if (id === slow.id) slowOutput = (slowOutput + data.toString()).slice(-4096)
-        if (id === healthy.id) healthyOutput = (healthyOutput + data.toString()).slice(-4096)
-      })
-      const executable = process.execPath.replaceAll("'", "''")
-      manager.input(slow.id, slowAttachment, Buffer.from(`& '${executable}' -e "console.log('SLOW_INPUT_READY');setInterval(()=>{},1000)"\r`))
-      for (let index = 0; index < 100 && !slowOutput.includes("SLOW_INPUT_READY"); index++) await delay(50)
-      assert.match(slowOutput, /SLOW_INPUT_READY/)
-      let nativeAccepted = 0, submitted = 0, peakPending = 0, rejected = 0
-      manager.on("inputAccepted", (id: string, bytes: number) => {
-        if (id === slow.id) nativeAccepted += bytes
-      })
-      const until = Date.now() + 2_000
-      let attempts = 0
-      while (Date.now() < until && attempts++ < 250) {
-        try { manager.input(slow.id, slowAttachment, Buffer.alloc(8_192, 0x78)); submitted += 8_192 }
-        catch (error) { assert.equal((error as { code?: string }).code, "INPUT_REJECTED"); rejected++ }
-        peakPending = Math.max(peakPending, submitted - nativeAccepted)
-        assert.ok(submitted - nativeAccepted <= 128 * 1_024)
-        await delay(10)
+      async function checkHealthy(phase: string, timeout: number) {
+        const nonce = randomBytes(6).toString("hex")
+        const marker = outputMarker(`DEVSTATION_${nonce}`)
+        const observe = (id: string, _sequence: number, data: Buffer) => {
+          if (id === healthy.id) marker.observe(data)
+        }
+        let admitted = false
+        let inputAccepted = false
+        const input = Buffer.from(`Write-Output ('DEVSTATION_'+'${nonce}')\r`)
+        const acknowledge = (id: string, bytes: number) => {
+          if (id === healthy.id && bytes === input.length) inputAccepted = true
+        }
+        const details = () => ({
+          state: manager.get(healthy.id).status,
+          admitted,
+          inputAccepted,
+          markerSeen: marker.seen,
+          pipePaused: output.isPaused(),
+        })
+        manager.on("output", observe)
+        manager.on("inputAccepted", acknowledge)
+        const started = performance.now()
+        try {
+          assert.doesNotThrow(
+            () => manager.input(healthy.id, healthyAttachment, input),
+            `${phase} input must be admitted`
+          )
+          admitted = true
+          await waitFor(
+            () => marker.seen && inputAccepted,
+            phase,
+            details,
+            timeout,
+            started
+          )
+        } finally {
+          manager.off("output", observe)
+          manager.off("inputAccepted", acknowledge)
+          if (!admitted)
+            t.diagnostic(
+              JSON.stringify({
+                phase,
+                elapsedMs: Math.round(performance.now() - started),
+                ...details(),
+              })
+            )
+        }
       }
-      assert.ok(attempts >= 100, "sustained interval ended before meaningful input pressure")
-      assert.ok(peakPending > 0)
-      assert.ok(rejected > 0, "slow consumer never exercised native backpressure")
-      const frame = Buffer.alloc(65_536, 0x78)
-      let admitted = 0
-      for (let index = 0; index < 8; index++) {
-        try { manager.input(slow.id, slowAttachment, frame); admitted++ }
-        catch (error) { assert.equal((error as { code?: string }).code, "INPUT_REJECTED"); break }
-      }
-      assert.ok(admitted <= 2, `admitted ${admitted} frames beyond the 128 KiB pending limit`)
-      manager.input(healthy.id, healthyAttachment, Buffer.from("Write-Output ('HEALTHY_'+'INPUT_OK')\r"))
-      for (let index = 0; index < 100 && !healthyOutput.includes("HEALTHY_INPUT_OK"); index++) await delay(50)
-      assert.match(healthyOutput, /HEALTHY_INPUT_OK/)
-      const started = Date.now()
-      const ended = await manager.terminate(slow.id)
-      assert.ok(Date.now() - started < 5_000, "blocked native input delayed termination")
-      assert.equal(ended.exit?.cleanupVerified, true)
-      assert.equal((await manager.terminate(healthy.id)).exit?.cleanupVerified, true)
+      // Native READY confirms process creation. Give the first command its own
+      // startup budget before measuring responsiveness under a blocked pipe.
+      await checkHealthy("PowerShell command readiness", 10_000)
+
+      // Pause the actual helper pipe, shared by output and the acknowledgements
+      // sent after ConPTY writes. Producer completion is signalled out of band.
+      output.pause()
+      await writeFile(start, "")
+      await waitFor(
+        () => output.readableLength >= output.readableHighWaterMark,
+        "paused helper pipe filling",
+        nativeState
+      )
+      // NUL padding exercises the byte budget without queuing printable input
+      // ahead of the interactive recovery probe inside the console itself.
+      const frame = Buffer.alloc(65_536)
+      assert.equal(native.write(frame), true)
+      assert.equal(native.write(frame), true)
+      const submitted = frame.length * 2
+      assert.equal(
+        native.write(frame),
+        false,
+        "native input exceeded its pending byte limit"
+      )
+      await checkHealthy(
+        "independent terminal responsiveness under pressure",
+        5_000
+      )
+      assert.ok(
+        output.isPaused(),
+        "helper pipe resumed during the healthy probe"
+      )
+      assert.equal(
+        existsSync(done),
+        false,
+        "native producer completed while its pipe was blocked"
+      )
+      assert.equal(
+        accepted,
+        0,
+        "paused transport advanced native input acknowledgements"
+      )
+      assert.equal(
+        native.write(Buffer.from("x")),
+        false,
+        "input admission resumed while the pipe was blocked"
+      )
+
+      const resized = once(native, "resized", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(native.resize(100, 30), true)
+      output.resume()
+      await waitFor(
+        () => accepted === submitted && producerDone.seen,
+        "native pressure recovery",
+        nativeState
+      )
+      assert.ok(existsSync(done))
+      assert.deepEqual(await resized, [100, 30])
+
+      const keystroke = Buffer.alloc(1)
+      const beforeBurst = accepted
+      const frameLimit = 64
+      const producer = native
+      for (let index = 0; index < frameLimit; index++)
+        assert.equal(native.write(keystroke), true)
+      assert.equal(native.write(keystroke), false)
+      const burstResize = once(native, "resized", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(native.resize(120, 30), true)
+      const refill = once(native, "inputAccepted", {
+        signal: AbortSignal.timeout(5_000),
+      }).then(() => assert.equal(producer.write(keystroke), true))
+      const [, size] = await Promise.all([refill, burstResize])
+      assert.deepEqual(size, [120, 30])
+      const afterBurst = beforeBurst + frameLimit + 1
+      await waitFor(
+        () => accepted === afterBurst,
+        "full input queue and resize recovery",
+        nativeState
+      )
+      const recoveryInput = Buffer.from("pressure-ping")
+      assert.equal(native.write(recoveryInput), true)
+      await waitFor(
+        () => accepted === afterBurst + recoveryInput.length,
+        "recovered terminal input acknowledgement",
+        nativeState
+      )
+
+      assert.equal(native.write(frame), true)
+      const started = performance.now()
+      assert.equal(native.terminate(), true)
+      const [, cleanupVerified] = await once(native, "exit", {
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(cleanupVerified, true)
+      assert.ok(
+        performance.now() - started < 5_000,
+        "pending native input delayed termination"
+      )
+      timings["native termination"] = Math.round(performance.now() - started)
+      assert.equal(
+        (await manager.terminate(healthy.id)).exit?.cleanupVerified,
+        true
+      )
+      t.diagnostic(JSON.stringify(timings))
     } finally {
-      await manager.shutdown()
+      try {
+        // An exited helper can still have buffered output before its close event.
+        native?.process.stdout?.resume()
+        if (
+          native &&
+          native.process.exitCode === null &&
+          native.process.signalCode === null
+        )
+          native.force()
+        await closed
+      } finally {
+        try {
+          await manager.shutdown()
+        } finally {
+          await rm(fixture, {
+            recursive: true,
+            force: true,
+            maxRetries: 10,
+            retryDelay: 100,
+          })
+        }
+      }
     }
   }
 )
@@ -162,43 +420,99 @@ test(
 test(
   "Ctrl+C interrupts foreground PowerShell work on the native PTY",
   { skip: process.platform !== "win32", timeout: 15_000 },
-  async () => {
+  async (t) => {
     const manager = new TerminalManager()
+    const dimensions = { columns: 120, rows: 30 }
+    const screen = nativeTerminalScreen(dimensions.columns, dimensions.rows)
+    const probeId = randomBytes(6).toString("hex")
+    const started = `WAIT_STARTED:${probeId}`
+    const completed = `WAIT_COMPLETED:${probeId}`
+    const recoveryPrompt = `PS interrupt_${probeId}>`
+    const recoveryResult = `INTERRUPT_OK:${probeId}`
     try {
-      const session = await manager.create({})
-      const attachment = manager.attach(session.id).attachmentId
-      let output = ""
-      manager.on("output", (id: string, _sequence: number, data: Buffer) => {
-        if (id === session.id) output += data.toString("utf8")
-      })
-      async function awaitOutput(marker: string) {
-        for (let index = 0; index < 60 && !output.includes(marker); index++)
-          await delay(50)
-        assert.ok(
-          output.includes(marker),
-          `Expected ${marker}. Fixture output ${JSON.stringify(output.slice(-1000))}`
-        )
+      const session = await manager.create({ dimensions })
+      const { attachmentId: attachment, snapshot } = manager.attach(session.id)
+      assert.equal(snapshot.gap, false, "Startup terminal output was lost")
+      for (let sequence = 1; sequence <= snapshot.latestSequence; sequence++) {
+        const output = manager.readOutput(session.id, sequence)
+        assert.ok(output, `Startup terminal output ${sequence} is missing`)
+        screen.observe(output.data)
       }
-      await delay(500)
+      manager.on("output", (id: string, _sequence: number, data: Buffer) => {
+        if (id === session.id) screen.observe(data)
+      })
+      async function awaitScreen(
+        ready: () => boolean,
+        phase: string,
+        deadline = performance.now() + 3_000
+      ) {
+        while (performance.now() < deadline) {
+          if (ready() && performance.now() < deadline) return
+          await delay(25, undefined, { signal: t.signal })
+        }
+        assert.fail(`${phase}: ${JSON.stringify(screen.diagnostics())}`)
+      }
+      await awaitScreen(
+        () => screen.hasPrompt(),
+        "Initial PowerShell prompt missing"
+      )
+      const sleepSeconds = 12
+      // Anchor the deadline before sending the command so even an event-loop
+      // stall cannot make the naturally completed command look interrupted.
+      const foregroundDeadline = performance.now() + sleepSeconds * 1_000
       manager.input(
         session.id,
         attachment,
         Buffer.from(
-          "Write-Output ('WAIT_'+'STARTED'); Start-Sleep -Seconds 12\r"
+          `function global:prompt { 'PS '+('interrupt_'+'${probeId}')+'> ' }; Write-Output ('WAIT_'+'STARTED:'+'${probeId}'); Start-Sleep -Seconds ${sleepSeconds}; Write-Output ('WAIT_'+'COMPLETED:'+'${probeId}')\r`
         )
       )
-      await awaitOutput("WAIT_STARTED")
-      await delay(250)
+      await awaitScreen(
+        () => screen.hasText(started),
+        "Foreground work did not start"
+      )
+      const recoveryDeadline = Math.min(
+        foregroundDeadline,
+        performance.now() + 3_500
+      )
+      assert(
+        !screen.hasText(recoveryPrompt),
+        "Recovery prompt was already present before Ctrl+C"
+      )
       manager.input(session.id, attachment, Buffer.from([3]))
-      await delay(500)
+      await awaitScreen(
+        () => screen.hasPrompt(recoveryPrompt),
+        "Fresh prompt missing after Ctrl+C",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed instead of being interrupted"
+      )
+      assert(
+        !screen.hasText(recoveryResult),
+        "Recovery output was already present before input"
+      )
       manager.input(
         session.id,
         attachment,
-        Buffer.from("Write-Output ('INTERRUPT_'+'OK')\r")
+        Buffer.from(`Write-Output ('INTERRUPT_'+'OK:'+'${probeId}')\r`)
       )
-      await awaitOutput("INTERRUPT_OK")
+      await awaitScreen(
+        () => screen.hasText(recoveryResult),
+        "Recovery command did not execute",
+        recoveryDeadline
+      )
+      assert(
+        !screen.hasText(completed),
+        "The foreground command completed after Ctrl+C"
+      )
     } finally {
-      await manager.shutdown()
+      try {
+        await manager.shutdown()
+      } finally {
+        screen.dispose()
+      }
     }
   }
 )

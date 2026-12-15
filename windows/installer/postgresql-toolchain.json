@@ -1,0 +1,12 @@
+{
+  "17": {
+    "version": "17.12",
+    "archive": "postgresql-17.12-3-windows-x64-binaries.zip",
+    "sha256": "6ae2465747d38647b156ad2465b16a3e463e88e4b22bd8e154333144c7b04ef4"
+  },
+  "18": {
+    "version": "18.7",
+    "archive": "postgresql-18.7-3-windows-x64-binaries.zip",
+    "sha256": "94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523"
+  }
+}

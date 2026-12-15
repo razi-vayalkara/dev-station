@@ -86,8 +86,8 @@ export function startDaemon(
           address: { address: info.address, port: info.port },
           shutdown() {
             shutdownPromise ??= (async () => {
-              options.beginShutdown?.()
               const errors: unknown[] = []
+              try { options.beginShutdown?.() } catch (error) { errors.push(error) }
               try {
                 await closeServer(server, config.requestTimeoutMs)
               } catch (error) {

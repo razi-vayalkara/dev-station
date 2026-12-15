@@ -9,6 +9,7 @@ import { inspectDirectory, inspectServiceDirectory } from "./filesystem.ts"
 
 const helper = fileURLToPath(new URL("../../../dist/daemon/windows/DevStation.FolderPicker.exe", import.meta.url))
 const compiledHelper = fileURLToPath(new URL("../../windows/DevStation.FolderPicker.exe", import.meta.url))
+export const folderPickerExecutable = import.meta.url.endsWith(".ts") ? helper : compiledHelper
 
 export function decodeFolderPickerOutput(code: number | null, output: string): FolderPickerResult {
   if (code === 1 && !output) return { status: "cancelled" }
@@ -27,9 +28,8 @@ export function decodeFolderPickerOutput(code: number | null, output: string): F
 
 function runHelper(hint: string | undefined, signal: AbortSignal): Promise<FolderPickerResult> {
   if (process.platform !== "win32" || process.arch !== "x64") return Promise.resolve({ status: "unavailable" })
-  const executable = import.meta.url.endsWith(".ts") ? helper : compiledHelper
   return new Promise((resolve) => {
-    const child = spawn(executable, hint ? [hint] : [], {
+    const child = spawn(folderPickerExecutable, hint ? [hint] : [], {
       shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       env: {
         NODE_ENV: "production",
@@ -62,7 +62,8 @@ function runHelper(hint: string | undefined, signal: AbortSignal): Promise<Folde
 
 export class FolderPicker {
   private busy = false
-  private readonly shutdown = new AbortController()
+  private pending?: Promise<FolderPickerResult>
+  private readonly stopping = new AbortController()
 
   constructor(
     private readonly launch = runHelper,
@@ -70,22 +71,31 @@ export class FolderPicker {
     private readonly projectRoot = async (id: string) => (await getProject(id))?.rootPath,
   ) {}
 
-  stop() { this.shutdown.abort() }
+  stop() { this.stopping.abort() }
+
+  async shutdown() {
+    this.stop()
+    await this.pending
+  }
 
   async select(input: FolderPickerRequest, requestSignal: AbortSignal): Promise<FolderPickerResult> {
-    if (this.shutdown.signal.aborted) return { status: "unavailable" }
+    if (this.stopping.signal.aborted) return { status: "unavailable" }
     if (requestSignal.aborted) return { status: "cancelled" }
     if (this.busy) return { status: "busy" }
     this.busy = true
     const deadline = AbortSignal.timeout(FOLDER_PICKER_LIFETIME_MS)
-    const signal = AbortSignal.any([requestSignal, this.shutdown.signal, deadline])
+    const signal = AbortSignal.any([requestSignal, this.stopping.signal, deadline])
     let cancel!: () => void
     const cancelled = new Promise<FolderPickerResult>((resolve) => {
       cancel = () => resolve({ status: deadline.aborted ? "expired" : "cancelled" })
       signal.addEventListener("abort", cancel, { once: true })
     })
     const work = this.perform(input, signal).catch((): FolderPickerResult => ({ status: "failed" }))
-      .finally(() => { this.busy = false })
+      .finally(() => {
+        this.busy = false
+        this.pending = undefined
+      })
+    this.pending = work
     try { return await Promise.race([work, cancelled]) }
     finally { signal.removeEventListener("abort", cancel) }
   }

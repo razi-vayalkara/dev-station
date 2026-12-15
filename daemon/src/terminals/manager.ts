@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { stat } from "node:fs/promises"
 import { homedir } from "node:os"
-import { join } from "node:path"
 import { EventEmitter } from "node:events"
 import type {
   TerminalCreateInput,
@@ -9,6 +8,8 @@ import type {
 } from "../../../lib/contracts/terminals.ts"
 import { getProject } from "../../../lib/persistence/projects.ts"
 import { NativeTerminal } from "./native.ts"
+import { powershell, powershellArguments } from "./powershell.ts"
+import { createChildEnvironment } from "../process/environment.ts"
 import {
   inspectDirectory,
   inspectRegisteredProjectRoot,
@@ -20,8 +21,6 @@ const MAX_SESSIONS = 16,
   MAX_RETAINED = 2 * 1024 * 1024
 const COMPLETED_TTL_MS = 5 * 60_000,
   DETACHED_TTL_MS = 30 * 60_000
-const FILTERED_ENV =
-  /^(?:DEVSTATION_|DAEMON_|(?:TEST_)?DATABASE_URL$|DIRECT_URL$|PGPASSWORD$|PRISMA_)/i
 
 interface OutputChunk {
   sequence: number
@@ -59,6 +58,23 @@ export class TerminalManager extends EventEmitter {
   private readonly startingProjects = new Map<string, number>()
   private readonly removingProjects = new Set<string>()
   private shuttingDown = false
+  private workloadRevision = 0
+
+  workload() {
+    return {
+      revision: this.workloadRevision,
+      pending: Math.max(
+        0,
+        this.pending -
+          [...this.sessions.values()].filter(
+            ({ metadata }) => metadata.status === "STARTING"
+          ).length
+      ),
+      entries: this.list()
+        .filter(({ status }) => !["EXITED", "FAILED"].includes(status))
+        .map(({ instanceId, name, status }) => ({ instanceId, name, status })),
+    }
+  }
 
   list(): TerminalSession[] {
     return [...this.sessions.values()]
@@ -144,6 +160,7 @@ export class TerminalManager extends EventEmitter {
         429
       )
     this.pending++
+    this.workloadRevision++
     const deadline = AbortSignal.timeout(4_000)
     const signal = requestSignal
       ? AbortSignal.any([requestSignal, deadline])
@@ -156,16 +173,9 @@ export class TerminalManager extends EventEmitter {
     try {
       signal?.throwIfAborted()
       const directory = await this.resolveDirectory(input.projectId)
-      const shell = join(
-        process.env.SystemRoot ?? "C:\\Windows",
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe"
-      )
       if (
         process.platform !== "win32" ||
-        !(await stat(shell).catch(() => undefined))?.isFile()
+        !(await stat(powershell).catch(() => undefined))?.isFile()
       )
         throw new TerminalManagerError(
           "SHELL_UNAVAILABLE",
@@ -198,14 +208,10 @@ export class TerminalManager extends EventEmitter {
         dimensions,
         exit: null,
       }
-      const env = Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([key, value]) => value !== undefined && !FILTERED_ENV.test(key)
-        )
-      ) as NodeJS.ProcessEnv
+      const env = createChildEnvironment(process.env)
       const native = new NativeTerminal({
-        executable: shell,
-        arguments: ["-NoLogo", "-NoProfile"],
+        executable: powershell,
+        arguments: powershellArguments,
         cwd: directory,
         columns: dimensions.columns,
         rows: dimensions.rows,
@@ -289,6 +295,12 @@ export class TerminalManager extends EventEmitter {
   }
 
   attach(id: string) {
+    if (this.shuttingDown)
+      throw new TerminalManagerError(
+        "DAEMON_SHUTTING_DOWN",
+        "The daemon is shutting down.",
+        503
+      )
     const runtime = this.required(id)
     if (!["RUNNING", "DETACHED"].includes(runtime.metadata.status))
       throw new TerminalManagerError(
@@ -373,11 +385,19 @@ export class TerminalManager extends EventEmitter {
   }
   async shutdown() {
     this.beginShutdown()
-    await Promise.allSettled(
+    const outcomes = await Promise.allSettled(
       [...this.sessions.values()]
         .filter((r) => !["EXITED", "FAILED"].includes(r.metadata.status))
         .map((r) => this.terminate(r.metadata.id))
     )
+    return {
+      verified:
+        this.pending === 0 &&
+        outcomes.every(
+          (result) =>
+            result.status === "fulfilled" && result.value.exit?.cleanupVerified
+        ),
+    }
   }
 
   private bind(runtime: Runtime) {

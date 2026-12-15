@@ -1,4 +1,5 @@
 import type { z } from "zod"
+import { editorListResponseSchema, projectActionResponseSchema, type ProjectAction } from "../contracts/project-actions.ts"
 import {
   DISCOVERY_RESPONSE_BYTES,
   directoryDiscoveryResponseSchema,
@@ -108,6 +109,14 @@ export class DaemonClient {
     private readonly config: DaemonConfig,
     private readonly fetchImplementation: DaemonFetch = fetch
   ) {}
+
+  getProjectEditors(signal: AbortSignal) {
+    return this.request("/project-editors", editorListResponseSchema, "GET", undefined, signal)
+  }
+
+  openProject(id: string, action: ProjectAction, signal: AbortSignal) {
+    return this.request(`/projects/${encodeURIComponent(id)}/open`, projectActionResponseSchema, "POST", action, signal)
+  }
 
   private async request<T>(
     path: string,

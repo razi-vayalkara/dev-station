@@ -1,12 +1,12 @@
-import "dotenv/config"
-
 import assert from "node:assert/strict"
 import { spawn, execFileSync } from "node:child_process"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import {
+  lstat,
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   rmdir,
@@ -16,9 +16,11 @@ import {
 } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import pg from "pg"
+import Database from "better-sqlite3"
+import { initializeDevelopmentSqlite } from "../dist/lib/persistence/sqlite-development.mjs"
+import { nativeBinding } from "../dist/lib/persistence/sqlite-runtime.mjs"
 import { WebSocket as NodeWebSocket } from "ws"
 import { pressureProgram, verifyTcp } from "./verify-logs-tcp.mjs"
 import {
@@ -27,28 +29,46 @@ import {
   verifyKeepAlive,
 } from "./verify-http-reception.mjs"
 
-const databaseUrl = new URL(process.env.TEST_DATABASE_URL)
-assert.equal(decodeURIComponent(databaseUrl.pathname), "/devstation_test")
-const database = new pg.Client({
-  connectionString: databaseUrl.href,
-  connectionTimeoutMillis: 5_000,
-  query_timeout: 5_000,
-})
 const browserPath =
   process.env.DEVSTATION_BROWSER ??
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
 const token = randomBytes(32).toString("base64url")
+if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${token}`)
 const nextMode = process.env.DEVSTATION_NEXT_MODE === "dev" ? "dev" : "start"
+const packaged = process.argv.includes("--packaged")
+const desktopAccount = packaged
+  ? JSON.parse(process.env.DEVSTATION_VERIFY_DESKTOP_ACCOUNT ?? "{}")
+  : {}
+delete process.env.DEVSTATION_VERIFY_DESKTOP_ACCOUNT
+if (packaged) {
+  assert.equal(nextMode, "start")
+  assert.equal(
+    process.execPath.toLowerCase(),
+    resolve("node/node.exe").toLowerCase()
+  )
+  await readFile("runtime-manifest.json")
+}
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalDelete = process.argv.includes("--terminal-delete")
+const terminalExecution = process.argv.includes("--terminal-execution-probes")
+if (terminalExecution) assert.ok(packaged && !terminalDelete)
 const terminalFinal = process.argv.includes("--terminal-final")
 const discoveryOnly = process.argv.includes("--discovery")
 const nativePickerOnly = process.argv.includes("--native-picker")
 const nativeDesktop =
   nativePickerOnly || process.argv.includes("--native-desktop")
 const headed = process.argv.includes("--headed")
-const fixture = await mkdtemp(join(tmpdir(), "devstation-logs-ui-"))
+const fixture = await mkdtemp(join(await realpath(tmpdir()), "devstation-logs-ui-"))
+const databaseFile = initializeDevelopmentSqlite(join(fixture, "application.sqlite"), nativeBinding)
+const database = new Database(databaseFile, { fileMustExist: true, timeout: 100, nativeBinding })
+const terminalTrace = packaged && (terminalDelete || terminalExecution)
+const traceImport = terminalTrace
+  ? [
+      "--import",
+      new URL("./verify-terminal-input-trace.mjs", import.meta.url).href,
+    ]
+  : []
 const projectParent = discoveryOnly ? join(fixture, "registered") : fixture
 const projectRoot = join(projectParent, "Log Project Unicode")
 let daemon
@@ -98,22 +118,54 @@ async function freePort() {
   return port
 }
 
-function start(executable, arguments_, environment, stdio = "ignore") {
+function start(
+  executable,
+  arguments_,
+  environment,
+  stdio = "ignore",
+  traceRole
+) {
   const child = spawn(executable, arguments_, {
-    env: environment,
+    env: traceRole
+      ? { ...environment, DEVSTATION_TERMINAL_TRACE_ROLE: traceRole }
+      : environment,
     windowsHide: true,
-    stdio,
+    stdio: traceRole ? [stdio, stdio, stdio, "ipc"] : stdio,
   })
   child.on("error", () => {})
   return child
+}
+
+function requestTrace(child, type, data) {
+  if (!child?.connected) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      clearTimeout(timer)
+      child.off("message", reply)
+      resolve(value)
+    }
+    const reply = (message) => {
+      if (message?.terminalTraceReply === type) finish(message.value)
+    }
+    const timer = setTimeout(finish, 1_000)
+    child.on("message", reply)
+    try {
+      child.send({ terminalTraceRequest: type, data }, (error) => {
+        if (error) finish()
+      })
+    } catch {
+      finish()
+    }
+  })
 }
 
 function startNext(environment) {
   return start(
     process.execPath,
     [
+      ...traceImport,
       "--experimental-transform-types",
-      "scripts/web-server.mjs",
+      packaged ? resolve("scripts/web-server.mjs") : "scripts/web-server.mjs",
       nextMode,
       "--hostname",
       "127.0.0.1",
@@ -121,7 +173,8 @@ function startNext(environment) {
       app.port,
     ],
     environment,
-    nextMode === "dev" ? "inherit" : "ignore"
+    nextMode === "dev" || packaged ? "inherit" : "ignore",
+    terminalTrace ? "web" : undefined
   )
 }
 
@@ -168,12 +221,16 @@ function command(method, params = {}, timeoutMs = 30_000) {
   })
 }
 
-async function evaluate(expression) {
-  const result = await command("Runtime.evaluate", {
-    expression,
-    returnByValue: true,
-    awaitPromise: true,
-  })
+async function evaluate(expression, timeoutMs) {
+  const result = await command(
+    "Runtime.evaluate",
+    {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    },
+    timeoutMs
+  )
   assert.ok(
     !result.exceptionDetails,
     `Browser evaluation failed: ${expression}`
@@ -285,7 +342,7 @@ async function see(text, scope = "body") {
   }
 }
 async function openBrowser(profile) {
-  const browserEnvironment = { ...process.env }
+  const browserEnvironment = { ...process.env, ...desktopAccount }
   delete browserEnvironment.DATABASE_URL
   delete browserEnvironment.TEST_DATABASE_URL
   delete browserEnvironment.DAEMON_AUTH_TOKEN
@@ -374,7 +431,7 @@ async function openBrowser(profile) {
   }
   for (const domain of ["Page", "Runtime", "Network"])
     await command(`${domain}.enable`, {}, 60_000)
-  if (terminalFinal || terminalsOnly || terminalDelete)
+  if (terminalFinal || terminalsOnly || terminalDelete || terminalExecution)
     await command("Page.bringToFront")
   await command("Browser.grantPermissions", {
     origin: app.origin,
@@ -614,13 +671,7 @@ async function verifyCombinedTerminalAndLogs(logsPath) {
 }
 
 try {
-  await database.connect()
-  assert.equal(
-    (await database.query('SELECT COUNT(*)::int AS count FROM "Project"'))
-      .rows[0].count,
-    0,
-    "Empty devstation_test database required"
-  )
+  assert.equal(database.prepare('SELECT count(*) FROM "Project"').pluck().get(), 0)
   await mkdir(projectRoot, { recursive: true })
   app = new URL(`http://127.0.0.1:${await freePort()}`)
   upstream = new URL(`http://127.0.0.1:${await freePort()}`)
@@ -628,7 +679,8 @@ try {
     nextMode === "dev" ? `.next/verification-${app.port}` : undefined
   const environment = {
     ...process.env,
-    DATABASE_URL: databaseUrl.href,
+    DEVSTATION_SQLITE_FILE: databaseFile,
+    DEVSTATION_ENV_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     DAEMON_HOST: "127.0.0.1",
     DAEMON_PORT: upstream.port,
     DAEMON_URL: upstream.origin,
@@ -637,20 +689,32 @@ try {
     ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
   }
   const terminalHome = join(fixture, "terminal-profile")
-  if (terminalsOnly || terminalDelete)
+  if (terminalsOnly || terminalDelete || terminalExecution)
     await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   const startFixtureDaemon = () =>
-    start(process.execPath, ["dist/daemon/src/index.js"], {
-      ...environment,
-      NODE_ENV: "test",
-      ...(terminalsOnly || terminalDelete
-        ? {
-            USERPROFILE: terminalHome,
-            APPDATA: join(terminalHome, "AppData", "Roaming"),
-            PSREADLINE_HISTORY_SAVE: "0",
-          }
-        : {}),
-    })
+    start(
+      process.execPath,
+      [
+        ...traceImport,
+        packaged
+          ? resolve("dist/daemon/src/index.js")
+          : "dist/daemon/src/index.js",
+      ],
+      {
+        ...environment,
+        ...(nativePickerOnly ? desktopAccount : {}),
+        NODE_ENV: "test",
+        ...(terminalsOnly || terminalDelete || terminalExecution
+          ? {
+              USERPROFILE: terminalHome,
+              APPDATA: join(terminalHome, "AppData", "Roaming"),
+              PSREADLINE_HISTORY_SAVE: "0",
+            }
+          : {}),
+      },
+      packaged ? "inherit" : "ignore",
+      terminalTrace ? "daemon" : undefined
+    )
   daemon = startFixtureDaemon()
   next = startNext(environment)
   await waitFor(
@@ -664,6 +728,7 @@ try {
     !tcpOnly &&
     !terminalsOnly &&
     !terminalDelete &&
+    !terminalExecution &&
     !terminalFinal &&
     !discoveryOnly
   )
@@ -859,7 +924,54 @@ try {
     )
   }
 
-  if (discoveryOnly) {
+  if (terminalExecution) {
+    const {
+      executionProbes,
+      verifyBrowserExecutionProbes,
+      verifyNativeProbeControls,
+    } = await import("./verify-terminal-execution.mjs")
+    const root = await realpath(projectRoot)
+    const probes = await executionProbes(root)
+    const rawDeadline = process.argv.find((arg) =>
+      arg.startsWith("--probe-deadline=")
+    )
+    const deadline = rawDeadline
+      ? Number(rawDeadline.split("=")[1]) - 40_000
+      : Date.now() + 150_000
+    assert.ok(Number.isSafeInteger(deadline))
+    await openBrowser(join(fixture, "edge-profile"))
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      mobile: false,
+      deviceScaleFactor: 1,
+    })
+    await verifyBrowserExecutionProbes({
+      probes,
+      socket,
+      app,
+      projectId,
+      serviceId,
+      api,
+      command,
+      evaluate,
+      navigate,
+      see,
+      deadline:
+        deadline -
+        Math.min(45_000, Math.max(0, Math.floor((deadline - Date.now()) / 3))),
+      trace: (role, type, data) =>
+        requestTrace(role === "web" ? next : daemon, type, data),
+    })
+    process.env.DEVSTATION_SQLITE_FILE = databaseFile
+    await verifyNativeProbeControls(
+      probes,
+      root,
+      terminalHome,
+      projectId,
+      deadline
+    )
+  } else if (discoveryOnly) {
     const longName = "check-" + "a".repeat(220)
     const manifest = join(projectRoot, "package.json")
     await writeFile(
@@ -1585,7 +1697,7 @@ try {
       assert.equal(response.status, 201)
       return body.data
     }
-    const next = await createNamed("Next")
+    const nextSession = await createNamed("Next")
     const neighbor = await createNamed("Neighbor")
     const active = await createNamed("Active")
     const newest = await createNamed("Newest")
@@ -1685,24 +1797,256 @@ try {
     )
     assert.equal(await tooltip(), null)
 
-    await focusDelete("Next")
-    await key(" ", "Space", 32)
-    await verifyDeletion(next)
-    await selection("Newest")
-    await see("PS ", ".xterm-rows")
-    await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
-    await command("Input.insertText", {
-      text: "Write-Output ('DELETE_ROOT_'+$PID)",
-    })
-    await key("Enter", "Enter", 13)
-    await see("DELETE_ROOT_", ".xterm-rows")
-    let pid
-    await waitFor(async () => {
-      pid = await evaluate(
-        "Number(document.querySelector('.xterm-rows')?.innerText.match(/DELETE_ROOT_(\\d+)/)?.[1])"
+    const nonce = randomBytes(6).toString("hex")
+    const pidFile = `delete-pid-${nonce}.txt`
+    const pidPath = join(projectRoot, pidFile)
+    const quotedPidPath = pidPath.replaceAll("'", "''")
+    const statement = `$PID | Out-File -LiteralPath '${quotedPidPath}' -Encoding ascii -NoClobber -ErrorAction Stop; Write-Output ('DEL_'+'${nonce}:'+$PID)`
+    const expectedInput = Buffer.from(statement)
+    const resultPrefix = `DEL_${nonce}:`
+    let browserWire
+    let nativeReceipts
+    if (terminalTrace) {
+      const { hasTerminalInputReceipts, terminalOutputSummary } =
+        await import("./verify-terminal-input-trace.mjs")
+      browserWire = terminalOutputSummary(resultPrefix, statement)
+      nativeReceipts = async () =>
+        hasTerminalInputReceipts(
+          await requestTrace(daemon, "snapshot"),
+          expectedInput.length
+        )
+      const target = {
+        id: newest.id,
+        instanceId: newest.instanceId,
+        bytes: expectedInput.length,
+        sha256: createHash("sha256").update(expectedInput).digest("hex"),
+        marker: resultPrefix,
+        statement,
+      }
+      await Promise.all([
+        requestTrace(next, "arm", target),
+        requestTrace(daemon, "arm", target),
+      ])
+    }
+    const reportTrace = async () => {
+      if (!terminalTrace) return
+      const [web, daemonTrace] = await Promise.all([
+        requestTrace(next, "snapshot"),
+        requestTrace(daemon, "snapshot"),
+      ])
+      console.log(
+        "Terminal input trace:",
+        JSON.stringify({
+          web: web ?? "trace unavailable",
+          daemon: daemonTrace ?? "trace unavailable",
+          browserWire: browserWire.summary,
+        })
       )
-      return pid > 0
-    }, "native PowerShell PID from fixture")
+    }
+    const terminalStatus = async () => {
+      const { body } = await api(`/api/terminals/${newest.id}`)
+      return { status: body.data?.status, attached: body.data?.attached }
+    }
+    const rendered = (text) =>
+      evaluate(
+        `document.querySelector('.xterm-rows')?.textContent.includes(${literal(text)})`
+      )
+    let phase = "select PowerShell terminal after keyboard deletion"
+    let pid
+    let outputMarker
+    let pidFileState = "not read"
+    const terminalEndpoint = `ws://${app.host}/api/terminals/connect`
+    const pendingSockets = new Set()
+    let attachment
+    let connectionFailure
+    let inputPhase = "idle"
+    let inputBytes = 0
+    let enterSent = false
+    // Bind to the server's attachment acknowledgment before observing input.
+    const observeInput = (data) => {
+      const { method, params } = JSON.parse(data.toString())
+      if (!method?.startsWith("Network.webSocket")) return
+      const { requestId, response, url } = params
+      if (method === "Network.webSocketCreated" && url === terminalEndpoint) {
+        pendingSockets.add(requestId)
+        return
+      }
+      if (
+        method === "Network.webSocketClosed" ||
+        method === "Network.webSocketFrameError"
+      ) {
+        pendingSockets.delete(requestId)
+        if (requestId === attachment?.requestId) {
+          connectionFailure ??=
+            "Terminal WebSocket disconnected during the probe"
+        }
+        return
+      }
+      const awaitingAttachment =
+        method === "Network.webSocketFrameReceived" &&
+        pendingSockets.has(requestId)
+      const observingInput =
+        method === "Network.webSocketFrameSent" &&
+        requestId === attachment?.requestId &&
+        inputPhase !== "idle"
+      const observingOutput =
+        browserWire &&
+        method === "Network.webSocketFrameReceived" &&
+        requestId === attachment?.requestId &&
+        inputPhase !== "idle"
+      if (
+        (!awaitingAttachment && !observingInput && !observingOutput) ||
+        response?.opcode !== 1
+      )
+        return
+      let frame
+      try {
+        frame = JSON.parse(response.payloadData)
+      } catch {
+        return
+      }
+      if (frame?.v !== 1) return
+      if (
+        observingOutput &&
+        frame.type === "output" &&
+        frame.attachmentId === attachment.id &&
+        typeof frame.data === "string"
+      ) {
+        browserWire.observe(Buffer.from(frame.data, "base64"))
+        return
+      }
+      if (awaitingAttachment && frame.type === "attached") {
+        pendingSockets.delete(requestId)
+        if (
+          frame.session?.id !== newest.id ||
+          frame.session.instanceId !== newest.instanceId ||
+          typeof frame.attachmentId !== "string" ||
+          !frame.attachmentId
+        )
+          return
+        if (attachment) {
+          connectionFailure ??= "Terminal WebSocket attachment was replaced"
+          return
+        }
+        attachment = { requestId, id: frame.attachmentId }
+        return
+      }
+      if (
+        !observingInput ||
+        frame.type !== "input" ||
+        frame.attachmentId !== attachment.id ||
+        typeof frame.data !== "string"
+      )
+        return
+      const input = Buffer.from(frame.data, "base64")
+      if (inputPhase === "command" && input.length) {
+        // xterm may send one paste as several consecutive input messages.
+        const nextByte = inputBytes + input.length
+        if (!input.equals(expectedInput.subarray(inputBytes, nextByte))) {
+          inputPhase = "unexpected command bytes"
+          return
+        }
+        inputBytes = nextByte
+      }
+      if (inputPhase === "enter" && input.length) {
+        if (enterSent || input.length !== 1 || input[0] !== 13) {
+          inputPhase = "unexpected Enter bytes"
+          enterSent = false
+          return
+        }
+        enterSent = true
+        browserWire?.markEnter()
+      }
+    }
+    const waitForProbe = async (check) => {
+      await waitFor(async () => connectionFailure || (await check()), phase)
+      assert.ok(!connectionFailure, connectionFailure)
+    }
+    socket.on("message", observeInput)
+    try {
+      await focusDelete("Next")
+      await key(" ", "Space", 32)
+      await verifyDeletion(nextSession)
+      await selection("Newest")
+      phase = "PowerShell attachment and prompt"
+      await waitForProbe(async () => {
+        if (!attachment) return false
+        const { status, attached } = await terminalStatus()
+        return status === "RUNNING" && attached && (await rendered("PS "))
+      })
+      phase = "fresh PowerShell PID fixture"
+      await assert.rejects(lstat(pidPath), { code: "ENOENT" })
+      phase = "PowerShell terminal textarea focus"
+      assert.ok(
+        await evaluate(`(() => {
+        const input = document.querySelector('[data-terminal-panel] .xterm-helper-textarea')
+        input?.focus()
+        return !!input && document.activeElement === input
+      })()`)
+      )
+      phase = "PowerShell command sent over terminal WebSocket"
+      inputPhase = "command"
+      await command("Input.insertText", { text: statement })
+      await waitForProbe(
+        () => inputPhase === "command" && inputBytes === expectedInput.length
+      )
+      phase = "PowerShell input echo"
+      await waitForProbe(() => rendered(pidFile))
+      phase = "PowerShell Enter sent over terminal WebSocket"
+      assert.equal(inputPhase, "command")
+      const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }
+      inputPhase = "enter"
+      await command("Input.dispatchKeyEvent", { ...enter, type: "rawKeyDown" })
+      await command("Input.dispatchKeyEvent", { ...enter, type: "keyUp" })
+      await waitForProbe(() => enterSent)
+      phase = "native PowerShell PID file"
+      await waitForProbe(async () => {
+        let contents
+        try {
+          contents = await readFile(pidPath, "utf8")
+        } catch (error) {
+          pidFileState = error.code === "ENOENT" ? "missing" : "unreadable"
+          return false
+        }
+        const value = contents.match(/^([1-9]\d{0,9})\r?\n$/)
+        const candidate = value ? Number(value[1]) : 0
+        pidFileState =
+          candidate && candidate <= 0xffffffff ? "valid" : "malformed"
+        if (pidFileState !== "valid") return false
+        pid = candidate
+        return true
+      })
+      outputMarker = `DEL_${nonce}:${pid}`
+      phase = "native PowerShell result in the browser"
+      await waitForProbe(() => rendered(outputMarker))
+      assert.ok(enterSent, "Unexpected terminal input after Enter")
+      if (nativeReceipts) {
+        phase = "native PowerShell statement and Enter write receipts"
+        await waitForProbe(nativeReceipts)
+      }
+      if (process.argv.includes("--terminal-input-diagnostics"))
+        await reportTrace()
+    } catch (error) {
+      console.error("Terminal deletion fixture:", {
+        phase,
+        ...(await terminalStatus().catch(() => ({}))),
+        attachmentObserved: attachment !== undefined,
+        connectionFailure,
+        inputPhase,
+        commandSent: inputBytes === expectedInput.length,
+        enterSent,
+        pidFileState,
+        outputMarkerSeen: await rendered(resultPrefix).catch(() => false),
+        pidReported: outputMarker !== undefined,
+        textareaFocused: await evaluate(
+          "document.activeElement?.classList.contains('xterm-helper-textarea')"
+        ).catch(() => undefined),
+      })
+      await reportTrace().catch(() => undefined)
+      throw error
+    } finally {
+      socket.off("message", observeInput)
+    }
     assert.doesNotThrow(() => process.kill(pid, 0))
     for (const [label, arrow, code] of [
       ["Resize bottom workspace", "ArrowUp", 38],
@@ -1722,6 +2066,22 @@ try {
         label
       )
     }
+    if (packaged) {
+      const columns = async () =>
+        (await api(`/api/terminals/${newest.id}`)).body.data.dimensions.columns
+      const wide = await columns()
+      await size(1080, 900)
+      await waitFor(
+        async () => (await columns()) < wide,
+        "native resize acknowledgement"
+      )
+      const narrow = await columns()
+      await size(1440, 900)
+      await waitFor(
+        async () => (await columns()) > narrow,
+        "restored native terminal width"
+      )
+    }
     await press("Maximize workspace", panel)
     await waitFor(
       () => evaluate(`!!${control("Restore workspace", panel)}`),
@@ -1737,7 +2097,10 @@ try {
     )
     await press("Open terminal workspace", "footer")
     await selection("Newest")
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after reattachment"
+    )
     assert.equal(
       (await api(`/api/terminals/${newest.id}`)).body.data.instanceId,
       newest.instanceId
@@ -1800,7 +2163,10 @@ try {
       `${compactGroup("Newest")}.querySelector('[role=menuitem]')`,
       "restore selected terminal"
     )
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after restoring the selected terminal"
+    )
     await openCompact("Compact")
     const compactDelete = `${compactGroup("Compact")}.querySelector('[aria-label="Delete terminal"]')`
     try {
@@ -1821,7 +2187,10 @@ try {
       throw error
     }
     await verifyDeletion(compactFixture)
-    await see(`DELETE_ROOT_${pid}`, ".xterm-rows")
+    await waitFor(
+      () => rendered(outputMarker),
+      "PowerShell output after deleting the inactive terminal"
+    )
     await openCompact("Newest")
     const compact = `document.querySelector('[role=group][aria-label="Newest"] [aria-label="Delete terminal"]')`
     assert.ok(
@@ -3774,6 +4143,20 @@ try {
       "Blank registration reopened the native picker and cancellation released admission."
     )
   } else if (tcpOnly) {
+    const liveness = await fetch(new URL("/health/live", upstream), {
+      signal: AbortSignal.timeout(5_000),
+    })
+    assert.equal(liveness.status, 401, "Unauthenticated daemon liveness")
+    const readiness = await fetch(new URL("/health/ready", upstream), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5_000),
+    })
+    assert.equal(readiness.status, 200, "Authenticated daemon readiness")
+    assert.equal((await readiness.json()).data.database.status, "available")
+    console.log(
+      "Daemon requires authentication and reports database readiness."
+    )
+
     await verifyTcp({
       app,
       upstream,
@@ -4518,9 +4901,9 @@ try {
   await Promise.all([cleanup(() => stop(next)), cleanup(() => stop(daemon))])
   if (projectId)
     await cleanup(() =>
-      database.query('DELETE FROM "Project" WHERE id = $1', [projectId])
+      database.prepare('DELETE FROM "Project" WHERE id = ?').run(projectId)
     )
-  await cleanup(() => database.end())
+  await cleanup(() => database.close())
   await cleanup(() =>
     rm(fixture, {
       recursive: true,

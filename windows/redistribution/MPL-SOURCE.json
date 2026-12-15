@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "archiveName": "DevStation-Windows-MPL-Source.zip",
+  "archiveSha256": "29c5e9bbc8145d44dfcb4cb67e7f18229c8034509d58a4515f8ce3345c032955",
+  "nextRelease": "16.4.6",
+  "nextSourceCommit": "54b876b6b161b0ecda19562eb264bec637e60d6d",
+  "binary": "node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node",
+  "binarySha256": "d56048f1d21f0a307b93f024a5f1eaf2f7011669a12cb736714b1d2070033aca",
+  "appliedMplPatches": [],
+  "files": [
+    {
+      "component": "Mozilla Public License 2.0",
+      "path": "LICENSE-MPL-2.0.txt",
+      "url": "https://www.mozilla.org/media/MPL/2.0/index.815ca599c9df.txt",
+      "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+      "bytes": 16726,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "cssparser 0.37.0",
+      "path": "crates/cssparser-0.37.0.crate",
+      "url": "https://static.crates.io/crates/cssparser/cssparser-0.37.0.crate",
+      "sha256": "8c9cdaae01d5ed7882b04d795e7f752f46ff52d2fa3b50a20d28c464510bba98",
+      "bytes": 56860,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "cssparser-color 0.5.0",
+      "path": "crates/cssparser-color-0.5.0.crate",
+      "url": "https://static.crates.io/crates/cssparser-color/cssparser-color-0.5.0.crate",
+      "sha256": "bbaa233e1dcd9c13a5d3e3a8a2c0f5a727bac380398345dbcb31db4597edc86b",
+      "bytes": 17846,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "cssparser-macros 0.7.0",
+      "path": "crates/cssparser-macros-0.7.0.crate",
+      "url": "https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.7.0.crate",
+      "sha256": "10a2a99df6e410a8ff4245aa2006499ea662245f967cc7c0a38c83ef8eb44dbf",
+      "bytes": 8167,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "dtoa-short 0.3.4",
+      "path": "crates/dtoa-short-0.3.4.crate",
+      "url": "https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.4.crate",
+      "sha256": "dbaceec3c6e4211c79e7b1800fb9680527106beb2f9c51904a3210c03a448c74",
+      "bytes": 8276,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "lightningcss 1.0.0-alpha.72",
+      "path": "crates/lightningcss-1.0.0-alpha.72.crate",
+      "url": "https://static.crates.io/crates/lightningcss/lightningcss-1.0.0-alpha.72.crate",
+      "sha256": "d31b760f96e8fdfe1d0c295e4bf76c503d6f15d2d470d53bd8cd1f7aa8c7d934",
+      "bytes": 7428206,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "lightningcss-derive 1.0.0-alpha.43",
+      "path": "crates/lightningcss-derive-1.0.0-alpha.43.crate",
+      "url": "https://static.crates.io/crates/lightningcss-derive/lightningcss-derive-1.0.0-alpha.43.crate",
+      "sha256": "84c12744d1279367caed41739ef094c325d53fb0ffcd4f9b84a368796f870252",
+      "bytes": 5177,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "parcel_selectors 0.28.3",
+      "path": "crates/parcel_selectors-0.28.3.crate",
+      "url": "https://static.crates.io/crates/parcel_selectors/parcel_selectors-0.28.3.crate",
+      "sha256": "d05f71e01edca03d245ab0a9f7ce13a974ceb79baaae8faf2ba0b11de6b90913",
+      "bytes": 61631,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "serde-detach 0.0.1",
+      "path": "crates/serde-detach-0.0.1.crate",
+      "url": "https://static.crates.io/crates/serde-detach/serde-detach-0.0.1.crate",
+      "sha256": "c621150da442b6a854bb63c431347bcd4de19219a3e1f06fd744208ded057288",
+      "bytes": 3440,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "static-self 0.1.2",
+      "path": "crates/static-self-0.1.2.crate",
+      "url": "https://static.crates.io/crates/static-self/static-self-0.1.2.crate",
+      "sha256": "f6635404b73efc136af3a7956e53c53d4f34b2f16c95a15c438929add0f69412",
+      "bytes": 2010,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "static-self-derive 0.1.1",
+      "path": "crates/static-self-derive-0.1.1.crate",
+      "url": "https://static.crates.io/crates/static-self-derive/static-self-derive-0.1.1.crate",
+      "sha256": "5268c96d4b907c558a9a52d8492522d6c7b559651a5e1d8f2d551e461b9425d5",
+      "bytes": 2515,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/.github/workflows/build_and_deploy.yml",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/.github/workflows/build_and_deploy.yml",
+      "sha256": "86dd9534446d744d935d792ed8a53754dce305aa19b088a13daf1f33f20c43de",
+      "bytes": 32183,
+      "license": "MIT"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/Cargo.lock",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/Cargo.lock",
+      "sha256": "2c9d1258bc518f6ab2c49b3b7530f6871a816a804934fb9ad009fd1ea0bf7489",
+      "bytes": 278170,
+      "license": "MIT"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/Cargo.toml",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/Cargo.toml",
+      "sha256": "285c11f7b76dabbf89619466e9c71ef85f6066a4a74f97427e60a1a18cc1ae32",
+      "bytes": 12441,
+      "license": "MIT"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/license.md",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/license.md",
+      "sha256": "ee765244e2d59f5234d474f62e0766fa0c8b99af967fdd4c0cb8dcb0c76ea224",
+      "bytes": 1079,
+      "license": "MIT"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/packages/next-swc/package.json",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/packages/next-swc/package.json",
+      "sha256": "ed255ce5c1887ff1fdff8c15b6081ac265b4c3d63a243d3d59c4a91a22b08807",
+      "bytes": 2501,
+      "license": "MIT"
+    },
+    {
+      "component": "Next.js build context",
+      "path": "next/rust-toolchain.toml",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/rust-toolchain.toml",
+      "sha256": "31ad862a776d4a2bfb0067373bc8b2930f6e3a2158ed514bb4f4a70901eab5dc",
+      "bytes": 282,
+      "license": "MIT"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/Cargo.toml",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/Cargo.toml",
+      "sha256": "942980c28189ed4dbb8faf34d02d4d30d1b65992fd50d07bff9843d8ffab8eca",
+      "bytes": 517,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/LICENSE",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/LICENSE",
+      "sha256": "5eba353fe5076ac3432177f8ab1cf75e3afcd0584251e37c3bfead5f447d040e",
+      "bytes": 15648,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/README.md",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/README.md",
+      "sha256": "cb319b50e84105f45a98102ce1e15575d507f5f81ba71ca1914308eaeab616fa",
+      "bytes": 2206,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/src/at_rule_parser.rs",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/src/at_rule_parser.rs",
+      "sha256": "78bcfa4135d320f1d8428293c8f62d0761cf5bbc0834fee7c589e2b1c33397b5",
+      "bytes": 6279,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/src/lib.rs",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/src/lib.rs",
+      "sha256": "d12239f4a902d4012e96084dd506896bb2e8aeff65132341190fa29d2a385878",
+      "bytes": 18952,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/src/transformer.rs",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/src/transformer.rs",
+      "sha256": "f1c7dff706b6d7e7c88620a8709390bd6d966e1354556f612e62f7ee60421992",
+      "bytes": 34282,
+      "license": "MPL-2.0"
+    },
+    {
+      "component": "turbopack-lightningcss-napi",
+      "path": "next/turbopack/crates/turbopack-lightningcss-napi/src/utils.rs",
+      "url": "https://raw.githubusercontent.com/vercel/next.js/54b876b6b161b0ecda19562eb264bec637e60d6d/turbopack/crates/turbopack-lightningcss-napi/src/utils.rs",
+      "sha256": "337e806c19e0fcf53877af6e8fdd3e1a9f5954fc25d5cbd35e1ff7159070043d",
+      "bytes": 1609,
+      "license": "MPL-2.0"
+    }
+  ]
+}

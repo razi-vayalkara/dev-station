@@ -1,10 +1,11 @@
 import { z } from "zod"
+import packageMetadata from "../../../package.json" with { type: "json" }
 
 export const DEFAULT_DAEMON_HOST = "127.0.0.1"
 export const DEFAULT_DAEMON_PORT = 7701
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 export const DEFAULT_DATABASE_TIMEOUT_MS = 1_500
-export const DAEMON_VERSION = "0.0.1"
+export const DAEMON_VERSION = packageMetadata.version
 export type Environment = Readonly<Record<string, string | undefined>>
 
 const loopbackHostSchema = z.enum(["127.0.0.1", "::1"])

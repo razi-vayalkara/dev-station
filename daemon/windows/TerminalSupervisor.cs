@@ -104,7 +104,8 @@ internal static class TerminalSupervisor
     {
         // Account for commands waiting in the helper as well as the write
         // currently blocked in ConPTY. Node keeps the same bytes reserved until A.
-        var commands = new BlockingCollection<string>(64);
+        // Node can have one resize in flight in addition to its 64 input frames.
+        var commands = new BlockingCollection<string>(65);
         var worker = new Thread(() => {
             try {
                 foreach (string line in commands.GetConsumingEnumerable()) {
@@ -113,9 +114,10 @@ internal static class TerminalSupervisor
                         if (data.Length > 65536) throw new IOException("Input frame exceeds limit.");
                         int written;
                         Check(WriteFile(input, data, data.Length, out written, IntPtr.Zero) && written == data.Length);
-                        Send("A " + Number((uint)data.Length));
                         Interlocked.Add(ref pendingInputBytes, -data.Length);
                         Interlocked.Decrement(ref pendingInputFrames);
+                        // The daemon can send more input as soon as it receives A.
+                        Send("A " + Number((uint)data.Length));
                     } else {
                         var match = Regex.Match(line, "^Z ([1-9][0-9]{0,3}) ([1-9][0-9]{0,3})$");
                         short columns, rows;

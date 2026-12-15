@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <RuntimeFrameworkVersion>10.0.15</RuntimeFrameworkVersion>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <AssemblyName>DevStation.Setup</AssemblyName>
+    <DefineConstants>$(DefineConstants);SETUP_HOST</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType>embedded</DebugType>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../shared/*.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../../launcher/LauncherConfiguration.cs" Link="Shared/LauncherConfiguration.cs" />
+    <Compile Include="../../launcher/ChromeLauncher.cs" Link="Shared/ChromeLauncher.cs" />
+    <Compile Include="../../launcher/ControlChannel.cs" Link="Shared/ControlChannel.cs" />
+    <Compile Include="../../launcher/InstanceStore.cs" Link="Shared/InstanceStore.cs" />
+    <Compile Include="../../launcher/OwnedProcess.cs" Link="Shared/OwnedProcess.cs" />
+    <Compile Include="../../launcher/TcpOwnership.cs" Link="Shared/TcpOwnership.cs" />
+    <Compile Include="../../launcher/WindowsPeer.cs" Link="Shared/WindowsPeer.cs" />
+  </ItemGroup>
+</Project>

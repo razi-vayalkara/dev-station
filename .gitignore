@@ -35,6 +35,7 @@ pnpm-debug.log*
 
 # generated database client
 /generated/prisma/
+/generated/sqlite/
 
 # vercel
 .vercel
