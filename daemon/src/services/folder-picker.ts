@@ -9,6 +9,7 @@ import { inspectDirectory, inspectServiceDirectory } from "./filesystem.ts"
 
 const helper = fileURLToPath(new URL("../../../dist/daemon/windows/DevStation.FolderPicker.exe", import.meta.url))
 const compiledHelper = fileURLToPath(new URL("../../windows/DevStation.FolderPicker.exe", import.meta.url))
+export const folderPickerExecutable = import.meta.url.endsWith(".ts") ? helper : compiledHelper
 
 export function decodeFolderPickerOutput(code: number | null, output: string): FolderPickerResult {
   if (code === 1 && !output) return { status: "cancelled" }
@@ -27,9 +28,8 @@ export function decodeFolderPickerOutput(code: number | null, output: string): F
 
 function runHelper(hint: string | undefined, signal: AbortSignal): Promise<FolderPickerResult> {
   if (process.platform !== "win32" || process.arch !== "x64") return Promise.resolve({ status: "unavailable" })
-  const executable = import.meta.url.endsWith(".ts") ? helper : compiledHelper
   return new Promise((resolve) => {
-    const child = spawn(executable, hint ? [hint] : [], {
+    const child = spawn(folderPickerExecutable, hint ? [hint] : [], {
       shell: false, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
       env: {
         NODE_ENV: "production",

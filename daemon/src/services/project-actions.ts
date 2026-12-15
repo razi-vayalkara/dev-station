@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process"
+import { execFile, type ExecFileOptionsWithStringEncoding } from "node:child_process"
 import { open, readdir, realpath } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { win32 as path } from "node:path"
 import { promisify } from "node:util"
 
@@ -8,6 +7,7 @@ import type { EditorId, ProjectAction } from "../../../lib/contracts/project-act
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
 import { powershell } from "../terminals/powershell.ts"
 import { inspectRegisteredProjectRoot } from "./filesystem.ts"
+import { folderPickerExecutable } from "./folder-picker.ts"
 
 const desktopEditors = [
   ["vscode", "Microsoft VS Code", "Code.exe"],
@@ -125,63 +125,24 @@ export async function findEditors(environment: NodeJS.ProcessEnv = process.env) 
   return { installed, customEditorUnavailable: custom !== undefined && !installed.has("custom") }
 }
 
-// The script is fixed. Paths arrive as environment data, never PowerShell source.
-const extractIcons = Buffer.from(`
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class EditorIconResource
-{
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-    public static extern uint ExtractIconExW(string file, int index, out IntPtr large, IntPtr small, uint count);
-
-    [DllImport("user32.dll")]
-    public static extern bool DestroyIcon(IntPtr icon);
-}
-'@
-foreach ($file in $env:DEVSTATION_ICON_PATHS.Split('|')) {
-  $handle = [IntPtr]::Zero
-  $icon = $bitmap = $stream = $null
-  try {
-    $count = [EditorIconResource]::ExtractIconExW($file, 0, [ref]$handle, [IntPtr]::Zero, 1)
-    if ($count -ne 1 -or $handle -eq [IntPtr]::Zero) {
-      [Console]::WriteLine('-')
-      continue
-    }
-    $icon = [System.Drawing.Icon]::FromHandle($handle)
-    $bitmap = $icon.ToBitmap()
-    $stream = [System.IO.MemoryStream]::new()
-    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
-    [Console]::WriteLine([Convert]::ToBase64String($stream.ToArray()))
-  } catch {
-    [Console]::WriteLine('-')
-  } finally {
-    if ($stream) { $stream.Dispose() }
-    if ($bitmap) { $bitmap.Dispose() }
-    if ($icon) { $icon.Dispose() }
-    if ($handle -ne [IntPtr]::Zero) { [void][EditorIconResource]::DestroyIcon($handle) }
-  }
-}
-`, "utf16le").toString("base64")
-
 // Leave time for editor detection within the daemon's five-second request budget.
-export async function readEditorIcons(executables: string[], timeoutMs = 3_000) {
+export async function readEditorIcons(
+  executables: string[],
+  { timeoutMs = 3_000, run = promisify(execFile) }: {
+    timeoutMs?: number
+    run?: (file: string, args: string[], options: ExecFileOptionsWithStringEncoding) => Promise<{ stdout: string }>
+  } = {}
+) {
   if (!executables.length) return []
   let output: string
   try {
-    const { stdout } = await promisify(execFile)(powershell, [
-      "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", extractIcons,
-    ], {
+    const { stdout } = await run(folderPickerExecutable, ["--editor-icons"], {
+      encoding: "utf8",
       timeout: timeoutMs,
       maxBuffer: 256 * 1024,
       windowsHide: true,
       env: {
         SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
-        TEMP: tmpdir(),
-        TMP: tmpdir(),
         NODE_ENV: "production",
         DEVSTATION_ICON_PATHS: executables.join("|"),
       },
