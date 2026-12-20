@@ -28,6 +28,10 @@ import {
 import { powershell, run, system32 } from "./windows-package-process.mjs"
 import { verifyAuthenticode } from "./windows-authenticode.mjs"
 import {
+  isStableWindowsReleaseBuild,
+  windowsReleaseVersion,
+} from "./windows-release-version.mjs"
+import {
   manifestName,
   readJson,
   sha256,
@@ -129,11 +133,15 @@ async function auditInstaller(manifest) {
     manifest.files.find(({ path }) => path === "installer/DevStation.Setup.exe")
       ?.sha256
   )
-  assert(
-    metadata.developmentOnly &&
-      metadata.installsRuntime &&
-      metadata.independentlyPinnedInputDigest
+  assert.equal(
+    metadata.developmentOnly,
+    signed || !isStableWindowsReleaseBuild(manifest.build.version)
   )
+  assert.equal(
+    metadata.windowsFileVersion,
+    windowsReleaseVersion(manifest.build.version).fileVersion
+  )
+  assert(metadata.installsRuntime && metadata.independentlyPinnedInputDigest)
   assert.equal(metadata.architecture, "x64")
   assert.equal(metadata.minimumWindowsBuild, 26100)
   for (const digest of [
