@@ -33,13 +33,14 @@ internal static partial class SetupHost
             publish ? ["operation", "destination", "manifestSha256", "uninstaller", "version"] :
             fixtureCheckpoint is "evacuated" or "readiness-failure" ? [..replacementFields, "testPause"] : replacementFields);
         string uninstallName = fixture ? scope + "_is1" : UninstallName;
-        string displayName = fixture ? scope : PreviewName;
         string registryPath = UninstallParent + "\\" + uninstallName;
         using var registry = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var machineKey = machine.OpenSubKey(registryPath);
         if (machineKey is not null || store.HasLegacy) throw new SetupFailure("EXISTING_INSTALLATION");
         using var existing = registry.OpenSubKey(registryPath);
+        // Existing preview registrations and owned shortcuts keep their name during an in-place upgrade.
+        string displayName = fixture ? scope : existing?.GetValue("DisplayName") as string == PreviewName ? PreviewName : ProductName;
         if (!store.HasCurrent && detect) return new SafeResult(true, "fresh");
         if (!store.HasCurrent) throw new SetupFailure("EXISTING_INSTALLATION");
         string journalPath = Path.Combine(store.JournalRoot, MaintenanceChannel.JournalName);

@@ -516,19 +516,19 @@ jobs:
           $command = @('scripts/verify-windows-installer.mjs', 'foundation')
           & ./scripts/invoke-installer-standard-user.ps1 @command
           exit $LASTEXITCODE
-      - name: Retain the unsigned development artifact
+      - name: Retain the verified unsigned installer
         id: installer_artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 4
         with:
-          name: DevStation-Setup-x64-development-${{ github.run_attempt }}
+          name: DevStation-Setup-x64-unsigned-${{ github.run_attempt }}
           path: |
             dist/installer/DevStation-Setup-x64.exe
             dist/installer/DevStation-Setup-x64.build.json
             dist/installer/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0
-          retention-days: 3
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/release' && 14 || 3 }}
 
   installer_wizard:
     name: Installer wizard screenshot evidence

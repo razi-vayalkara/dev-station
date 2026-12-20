@@ -4,67 +4,67 @@
 
 <h1 align="center">DevStation</h1>
 
-<p align="center">Run your local services, follow live logs and open PowerShell in one workspace.</p>
+<p align="center">Your local development workspace for Windows.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Windows%20x64-0078D4" alt="Windows 11 x64">
+  <a href="https://github.com/razi-vayalkara/dev-station/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-0078D4?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="Download for Windows"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/razi-vayalkara/dev-station/releases"><img src="https://img.shields.io/github/v/release/razi-vayalkara/dev-station?label=release" alt="Latest stable release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16835D" alt="MIT license"></a>
-  <a href="https://github.com/razi-vayalkara/dev-station/releases/tag/v0.1.0-rc.1"><img src="https://img.shields.io/github/v/release/razi-vayalkara/dev-station?include_prereleases&amp;label=release" alt="Latest release including prereleases"></a>
-  <a href="https://github.com/razi-vayalkara/dev-station/releases"><img src="https://img.shields.io/github/downloads/razi-vayalkara/dev-station/total?label=downloads" alt="Total release asset downloads"></a>
   <a href="https://github.com/razi-vayalkara/dev-station/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/razi-vayalkara/dev-station/ci.yml?branch=main&amp;label=build" alt="Build status on main"></a>
 </p>
 
-<p align="center">
-  <strong><a href="https://github.com/razi-vayalkara/dev-station/releases/download/v0.1.0-rc.1/DevStation-Setup-x64.exe">Download for Windows</a></strong>
-  · <a href="https://github.com/razi-vayalkara/dev-station/releases/tag/v0.1.0-rc.1">v0.1.0-rc.1 release notes</a>
-  · <a href="https://github.com/razi-vayalkara/dev-station/releases/download/v0.1.0-rc.1/SHA256SUMS.txt">SHA-256 checksums</a>
-</p>
+DevStation brings local development projects, services, live logs, PowerShell and port inspection into one workspace. Register your project folders, manage your development processes and open your preferred editor without switching between tools.
 
-DevStation brings your local development projects together. Start a frontend and API, watch their output and see which process is using a busy port without switching between terminal windows.
+## Features
 
-**Available only for Windows 11 x64.** The current release is an unsigned experimental preview.
+- **Projects and quick actions** — register local folders, open projects in an installed IDE, reveal folders in File Explorer and reopen recent projects.
+- **Service management** — configure commands, ordered pre-commands and environment profiles, then start, stop or restart services.
+- **Live logs and PowerShell** — inspect service output and work with interactive terminals in the same window.
+- **Port inspection** — identify local TCP and UDP listeners and review processes before stopping them.
+- **Local persistence** — retain projects and settings in per-user SQLite storage with encrypted sensitive environment values.
+- **Light and dark appearance** — choose the theme that suits your workspace.
 
-## What you can do
+## Screenshots
 
-| Feature | How it helps |
-| --- | --- |
-| Projects | Create a project or add an existing folder. Reopen recent projects with their saved service settings. |
-| Service controls | Save startup commands and environment profiles, then start, stop or restart services. |
-| Integrated PowerShell | Open interactive terminals alongside your running services. |
-| Live logs | Follow service output as it arrives and spot startup errors. |
-| Port management | Find the process using a local TCP or UDP port before deciding what to stop. |
-| Local storage | Keep projects and settings in per-user SQLite storage. DevStation encrypts sensitive environment values. |
+![Project details with a running service and live logs](docs/images/project-services.png)
 
-<details>
-<summary>View the Home screen in light and dark modes</summary>
+![Project details and terminal panel in dark mode](docs/images/project-dark.png)
 
-These screenshots show an earlier development build while the project list was loading.
+## System requirements
 
-| Light | Dark |
-| --- | --- |
-| ![Light Home screen with options to create or add a project](docs/images/home-light.png) | ![Dark Home screen with the project sidebar and terminal shortcut](docs/images/home-dark.png) |
+DevStation is available for **Windows 11 x64 only**, build 26100 or later. A supported **Google Chrome Stable** installation is required for the application window. Setup includes Node.js, .NET and SQLite.
 
-</details>
+## Installation
 
-## Install on Windows
+1. Download `DevStation-Setup-x64.exe` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/razi-vayalkara/dev-station/releases).
+2. Open PowerShell in the download directory and verify the installer checksum.
 
-You need **Windows 11 x64 build 26100 or later** and **Google Chrome Stable** for the app window. Setup includes Node.js, .NET and SQLite. You don’t need to install them separately to run DevStation.
+   ```powershell
+   Get-FileHash .\DevStation-Setup-x64.exe -Algorithm SHA256
+   ```
 
-> [!WARNING]
-> The installer is unsigned. Windows may show an unknown publisher or SmartScreen warning. Keep Windows protections enabled. If your organization requires signed software, skip this preview. Back up important data before trying it.
+   Compare the result with the installer entry in `SHA256SUMS.txt`. Stop if they differ.
+3. Run the installer and follow the prompts. File verification may take several minutes.
+4. Launch DevStation from the Start menu and add an existing project or register a new project folder.
 
-1. Download `DevStation-Setup-x64.exe` and `SHA256SUMS.txt` from the [preview release](https://github.com/razi-vayalkara/dev-station/releases/tag/v0.1.0-rc.1).
-2. Open PowerShell in your download folder and run `Get-FileHash .\DevStation-Setup-x64.exe -Algorithm SHA256`. Compare the hash with the installer entry in `SHA256SUMS.txt`. Stop if they differ. A matching hash verifies file integrity but cannot identify the publisher.
-3. Run the installer and follow the prompts. File verification can take several minutes.
-4. Launch **DevStation** from the Start menu. Choose **Add Existing Project** to select your project folder, or **Create Project** to start a new one.
+> **Windows SmartScreen Notice**
+>
+> DevStation currently ships with an unsigned Windows installer. Windows SmartScreen may display a security warning during installation. If you downloaded the installer from the official GitHub Releases page and verified its checksum, select More info → Run anyway, when available. Do not disable Windows security protections.
+
+### Upgrade
+
+Download and verify the latest installer, then run it under the same Windows account as your existing installation. Select the upgrade option and review any running workloads before confirming. Your projects, SQLite data and encrypted settings are kept. Back up important data beforehand. Existing preview installations may retain their original shortcut and Apps & Features display names.
 
 ## Privacy, security and removal
 
-Use DevStation with trusted projects on your own Windows account. Services and terminal commands run with your permissions. The web interface and daemon listen on loopback. Chrome and commands you run can access the network. Logs and terminal output may contain secrets. Redact them before sharing.
+Use trusted projects on your own Windows account. Services and terminal commands run with your permissions. The web interface and daemon listen on loopback. Chrome and commands you run can access the network. Logs and terminal output may contain secrets, so redact them before sharing.
 
-To uninstall, open **Settings → Apps → Installed apps**, find **DevStation** and select **Uninstall**. Review the listed workloads before confirming. Removal stops DevStation services and closes its terminals. Your project files, local database and encrypted settings remain on disk for reinstall.
+To uninstall, open **Settings → Apps → Installed apps**, find DevStation and select **Uninstall**. Review running workloads before confirming. Removal stops owned services and closes terminals while retaining your project files, local database and encrypted settings for reinstall.
 
-[Privacy policy](docs/PRIVACY.md) · [Code signing policy](docs/CODE_SIGNING_POLICY.md) · [Backups and data retention](docs/DATABASE.md)
+[Privacy policy](docs/PRIVACY.md) · [Release and signing policy](docs/CODE_SIGNING_POLICY.md) · [Backups and data retention](docs/DATABASE.md)
 
 ## Build from source
 
@@ -100,4 +100,4 @@ Use the supplied web command. Its custom HTTP server handles live event streams 
 
 ## License
 
-DevStation’s first-party code and artwork use the [MIT License](LICENSE). Third-party components retain their own licenses and notices. See the [redistribution details](docs/WINDOWS_REDISTRIBUTION_CANDIDATE.md) and [MPL source archive](https://github.com/razi-vayalkara/dev-station/releases/download/v0.1.0-rc.1/DevStation-Windows-MPL-Source.zip).
+DevStation’s first-party code and artwork use the [MIT License](LICENSE). Third-party components retain their own licenses and notices. See the [redistribution details](docs/WINDOWS_REDISTRIBUTION_CANDIDATE.md) and [MPL source archive](https://github.com/razi-vayalkara/dev-station/releases/latest/download/DevStation-Windows-MPL-Source.zip).
