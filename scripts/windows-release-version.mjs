@@ -41,7 +41,7 @@ export function isStableWindowsReleaseBuild(version, env = process.env) {
     !windowsReleaseVersion(version).prerelease &&
     env.GITHUB_ACTIONS === "true" &&
     env.GITHUB_EVENT_NAME === "push" &&
-    env.GITHUB_REF === "refs/heads/main"
+    env.GITHUB_REF === "refs/heads/release"
   )
 }
 
