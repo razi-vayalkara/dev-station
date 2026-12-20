@@ -11,6 +11,7 @@ internal static partial class SetupHost
     private const string UninstallParent = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     private const string UninstallName = "{F38C34E1-67D9-471D-B659-4BBA88712C91}_is1";
     private const string PreviewName = "DevStation (Development Preview)";
+    private const string ProductName = "DevStation";
     private const string JournalName = "installation-transaction.json";
 
     private sealed record InstallJournal(Guid Id, string Destination, string Manifest, string Phase,
@@ -29,7 +30,7 @@ internal static partial class SetupHost
         string scope = Path.GetFileName(store.Root);
         bool fixture = scope.StartsWith("DevStation.StageD.", StringComparison.Ordinal);
         string uninstallName = fixture ? scope + "_is1" : UninstallName;
-        string displayName = fixture ? scope : PreviewName;
+        string displayName = fixture ? scope : ProductName;
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
         using var registry = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
         using var currentKey = registry.OpenSubKey(UninstallParent + "\\" + uninstallName);

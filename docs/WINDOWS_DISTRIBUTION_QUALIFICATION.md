@@ -1,6 +1,6 @@
 # Windows distribution qualification
 
-Use disposable VMs, Windows identities, projects and databases. Record the candidate SHA, installer and manifest SHA-256, Windows build, Chrome version, install path, and each result. Use the exact candidate artifact. Hosted fixtures establish automated coverage. Unchecked items remain open for distribution qualification.
+Use disposable VMs, Windows identities, projects and databases. Record the candidate SHA, installer and manifest SHA-256, Windows build, Chrome version, install path, and each result. Use the exact candidate artifact for installer and upgrade checks. Hosted fixtures establish automated coverage. Reuse previous manual evidence for unchanged behavior and record remaining limitations or failures for each release. Resolve material security, installer, data retention and functional failures before publication. The maintainer records the disposition of outstanding checks.
 
 ## Manual checklist
 
@@ -14,7 +14,7 @@ Use disposable VMs, Windows identities, projects and databases. Record the candi
 - [ ] **Paths and pipe authorization.** Verify default and supported custom local NTFS paths with spaces, Unicode and depths near the supported limit. Resolve the historical 186-character native-helper spawn failure by demonstrating success within the supported budget or setup refusal before writes outside it. Use a separate Windows identity and a second machine on an isolated network for activation and maintenance pipe rejection, with a local authorized control and a reachable remote positive control.
 - [ ] **Legacy PostgreSQL migration and recovery.** Use verified, populated disposable installations on PostgreSQL 17 and 18. Exercise authorized migration and portable key recovery on a replacement Windows account with wrong and correct passphrases and keys. Qualify valid remote TLS and wrong CA or hostname, invalid credentials, mismatched source identity, incompatible schema and external writers. Check that unrelated databases, roles and processes survive, interruption can resume at verified boundaries, and a retired source without a verified SQLite stage requires DBA recovery. Verify SQLite preserves IDs and decrypts retained data, and protected state prevents PostgreSQL rollback before the first SQLite write. Keep source and backup access restricted to the authorized legacy operation.
 
-PR #35's requirements to create or adopt PostgreSQL databases and provision permanent application roles are retired for fresh setup and normal SQLite maintenance. The legacy row keeps the source identity, TLS, writer quiescence, key recovery and rollback checks applicable to migration. Signing, publisher trust and production publication remain separately approved release work.
+PR #35's requirements to create or adopt PostgreSQL databases and provision permanent application roles are retired for fresh setup and normal SQLite maintenance. The legacy row keeps the source identity, TLS, writer quiescence, key recovery and rollback checks applicable to migration. Public releases use the unsigned Windows installer under the [release procedure](WINDOWS_RELEASE_OPERATIONS.md). Signing is optional future work.
 
 ## Hosted benchmarks
 
