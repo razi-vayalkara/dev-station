@@ -36,6 +36,15 @@ export function compareWindowsReleaseVersions(left, right) {
   return index === -1 ? 0 : Math.sign(a[index] - b[index])
 }
 
+export function isStableWindowsReleaseBuild(version, env = process.env) {
+  return (
+    !windowsReleaseVersion(version).prerelease &&
+    env.GITHUB_ACTIONS === "true" &&
+    env.GITHUB_EVENT_NAME === "push" &&
+    env.GITHUB_REF === "refs/heads/main"
+  )
+}
+
 export function upgradeFixtureVersion(version) {
   const core = windowsReleaseVersion(version).numeric.slice(0, 3)
   const index = core.findLastIndex((part) => part < 65535)

@@ -16,6 +16,7 @@ import {
 import { sha256 } from "../../scripts/windows-package-runtime.mjs"
 import {
   compareWindowsReleaseVersions,
+  isStableWindowsReleaseBuild,
   upgradeFixtureVersion,
   windowsReleaseVersion,
 } from "../../scripts/windows-release-version.mjs"
@@ -47,6 +48,31 @@ test("Windows ordering preserves stable and release-candidate SemVer", () => {
     "0.1.0+foo",
   ])
     assert.throws(() => windowsReleaseVersion(version))
+})
+
+test("only stable main-push CI builds are eligible for public unsigned release metadata", () => {
+  const mainPush = {
+    GITHUB_ACTIONS: "true",
+    GITHUB_EVENT_NAME: "push",
+    GITHUB_REF: "refs/heads/main",
+  }
+  assert.equal(isStableWindowsReleaseBuild("0.1.0", mainPush), true)
+  assert.equal(isStableWindowsReleaseBuild("0.1.0-rc.1", mainPush), false)
+  assert.equal(isStableWindowsReleaseBuild("0.1.0", {}), false)
+  assert.equal(
+    isStableWindowsReleaseBuild("0.1.0", {
+      ...mainPush,
+      GITHUB_EVENT_NAME: "pull_request",
+    }),
+    false
+  )
+  assert.equal(
+    isStableWindowsReleaseBuild("0.1.0", {
+      ...mainPush,
+      GITHUB_REF: "refs/heads/release",
+    }),
+    false
+  )
 })
 
 function candidateApi() {

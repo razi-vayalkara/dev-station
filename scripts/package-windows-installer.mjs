@@ -24,7 +24,10 @@ import {
 } from "./windows-package-process.mjs"
 import { installerStage } from "./windows-installer-fixtures.mjs"
 import { withSmokeCleanup } from "./windows-launcher-fixtures.mjs"
-import { windowsReleaseVersion } from "./windows-release-version.mjs"
+import {
+  isStableWindowsReleaseBuild,
+  windowsReleaseVersion,
+} from "./windows-release-version.mjs"
 import { signAuthenticode } from "./windows-authenticode.mjs"
 import {
   manifestName,
@@ -803,11 +806,13 @@ async function buildInstaller() {
     assert.equal(await verifyBuildCheckout(), head)
     const metadata = {
       schemaVersion: 1,
-      developmentOnly: true,
+      developmentOnly:
+        Boolean(signing) || !isStableWindowsReleaseBuild(manifest.build.version),
       installsRuntime: true,
       architecture: "x64",
       minimumWindowsBuild: 26100,
       version: manifest.build.version,
+      windowsFileVersion: windowsReleaseVersion(manifest.build.version).fileVersion,
       sourceCommit: head,
       runtimeBuildDirty: manifest.build.dirty,
       inputManifestSha256,
@@ -815,7 +820,6 @@ async function buildInstaller() {
       ...(signing && {
         sandboxRelease: evidence,
         authenticode: signature,
-        windowsFileVersion: windowsReleaseVersion(manifest.build.version).fileVersion,
         signedRuntimeManifestSha256: await sha256(join(source, manifestName)),
         runtimeToolchain: manifest.build.toolchain,
       }),
