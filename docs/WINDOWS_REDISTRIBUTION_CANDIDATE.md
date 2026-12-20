@@ -23,7 +23,7 @@ The pinned `qstring 0.7.2` crate's README contains the full MIT notice and the a
 ## Redistribution requirements
 
 - Preserve applicable copyright, permission and other license notices in the distributed installer and runtime, including Inno Setup attribution and website references. Check the final payload against the audited inventory. Investigate any missing applicable notice or changed component before distribution.
-- Under [MPL 2.0 §§3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities), make the covered source available and tell recipients how to obtain it. Attach the [matching source ZIP](WINDOWS_MPL_SOURCE.md) to the GitHub prerelease, identify it in the release notes and verify its digest against the installed inventory.
+- Under [MPL 2.0 §§3.1–3.4](https://www.mozilla.org/en-US/MPL/2.0/#responsibilities), make the covered source available and tell recipients how to obtain it. Attach the [matching source ZIP](WINDOWS_MPL_SOURCE.md) to the GitHub release, identify it in the release notes and verify its digest against the installed inventory.
 
 ## Optional upstream research
 

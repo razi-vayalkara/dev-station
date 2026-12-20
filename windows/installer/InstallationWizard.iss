@@ -366,7 +366,7 @@ end;
 procedure InitializeWizard;
 begin
   WizardForm.WelcomeLabel2.Caption :=
-    'Setup will install the unsigned DevStation development preview for your Windows account. ' +
+    'Setup will install the unsigned DevStation application for your Windows account. ' +
     'DevStation requires Google Chrome.';
   MaintenancePage := CreateInputOptionPage(wpInfoBefore, 'Maintain DevStation', 'Choose a maintenance operation',
     'Your settings and saved data will be kept.', True, False);

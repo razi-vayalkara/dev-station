@@ -11,7 +11,7 @@
     #define ProductId ProductName
     #define DefaultPath "{localappdata}\" + ProductName + "\Programs\DevStation"
   #else
-    #define ProductName "DevStation (Development Preview)"
+    #define ProductName "DevStation"
     #define ProductId "{{F38C34E1-67D9-471D-B659-4BBA88712C91}"
     #define DefaultPath "{localappdata}\Programs\DevStation"
   #endif
