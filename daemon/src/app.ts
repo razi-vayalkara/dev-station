@@ -18,6 +18,7 @@ import {
 import { registerServiceRoutes } from "./routes/services.ts"
 import { registerServiceEnvironmentRoutes } from "./routes/service-environments.ts"
 import { registerDiscoveryRoutes } from "./routes/discovery.ts"
+import { DISCOVERED_RUN_STARTUP_MS } from "../../lib/contracts/discovery.ts"
 import { DiscoveryService } from "./discovery/discovery.service.ts"
 import { ProcessManager } from "./process/manager.ts"
 import { PortManager } from "./ports/manager.ts"
@@ -81,15 +82,26 @@ export function createDaemonApp(
     config.requestTimeoutMs,
     new HTTPException(504, { message: "The request exceeded its deadline." })
   )
-  app.use("*", (context, next) =>
-    (context.req.method === "GET" &&
-      /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(
-        context.req.path
-      )) ||
-    (context.req.method === "POST" && context.req.path === FOLDER_PICKER_ROUTE)
-      ? next()
-      : requestTimeout(context, next)
+  const launchTimeoutMs = config.requestTimeoutMs + DISCOVERED_RUN_STARTUP_MS
+  const launchTimeout = timeout(
+    launchTimeoutMs,
+    new HTTPException(504, { message: "The launch exceeded its deadline." })
   )
+  app.use("*", (context, next) => {
+    const { method, path } = context.req
+    if (
+      (method === "GET" &&
+        /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(path)) ||
+      (method === "POST" && path === FOLDER_PICKER_ROUTE)
+    )
+      return next()
+    if (
+      method === "POST" &&
+      /^\/projects\/[^/]+\/services\/[^/]+\/discovery\/run$/.test(path)
+    )
+      return launchTimeout(context, next)
+    return requestTimeout(context, next)
+  })
   app.use("*", securityMiddleware(config))
   app.use(
     "*",
@@ -161,7 +173,9 @@ export function createDaemonApp(
   registerTerminalRoutes(app, terminalManager)
   registerDiscoveryRoutes(
     app,
-    dependencies.discovery ?? new DiscoveryService(config.requestTimeoutMs)
+    dependencies.discovery ?? new DiscoveryService(config.requestTimeoutMs),
+    terminalManager,
+    launchTimeoutMs
   )
   registerServiceRoutes(app, processManager, config.requestTimeoutMs)
   registerServiceEnvironmentRoutes(app)

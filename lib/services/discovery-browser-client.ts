@@ -1,9 +1,24 @@
 import {
   directoryDiscoveryResponseSchema,
   discoveryResponseSchema,
+  type DiscoveredRunInput,
 } from "../contracts/discovery.ts"
+import { terminalResponseSchema } from "../contracts/terminals.ts"
 import { errorEnvelopeSchema } from "../contracts/api.ts"
 import { requestService, ServiceApiError } from "./browser-client.ts"
+
+export async function runDiscoveredCommand(
+  projectId: string,
+  serviceId: string,
+  input: DiscoveredRunInput
+) {
+  const { data } = await requestService(
+    `/api/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/discovery/run`,
+    terminalResponseSchema,
+    { method: "POST", body: JSON.stringify(input) }
+  )
+  return data
+}
 
 export async function fetchDirectoryDiscovery(
   projectId: string,

@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks"
+import { randomUUID } from "node:crypto"
 import {
   DISCOVERY_RESPONSE_BYTES,
   configurationExecutables,
@@ -23,6 +24,7 @@ import {
 } from "../services/filesystem.ts"
 import {
   ManifestReader,
+  digest,
   safeRelative,
   safeWindowsRoot,
 } from "./manifest-reader.ts"
@@ -154,8 +156,9 @@ async function collectEvidence(evidence: Evidence, check: () => void) {
     check()
     await detector(evidence)
   }
-  await evidence.reader.verifyServiceDirectory()
+  const directoryIdentity = await evidence.reader.verifyServiceDirectory()
   check()
+  return directoryIdentity
 }
 
 export async function scanTarget(
@@ -171,10 +174,16 @@ export async function scanTarget(
     check,
     signal
   )
-  await reader.verifyServiceDirectory()
+  const initialDirectoryIdentity = await reader.verifyServiceDirectory()
   const evidence = new Evidence(reader, projectId, serviceId)
   reportConfiguredCommand(evidence, target)
-  await collectEvidence(evidence, check)
+  const directoryIdentity = await collectEvidence(evidence, check)
+  if (directoryIdentity !== initialDirectoryIdentity) {
+    throw new FilesystemError(
+      "INVALID_SERVICE_DIRECTORY",
+      "The service directory changed during discovery."
+    )
+  }
   const result: DiscoveryResult = {
     projectId,
     serviceId,
@@ -189,6 +198,48 @@ export async function scanTarget(
     packages: evidence.packages,
     composeServices: evidence.composeServices,
     commands: evidence.commands,
+  }
+  const cwd = reader.relative(target.directory)
+  const source = cwd === "." ? "package.json" : `${cwd}/package.json`
+  const manager = result.packageManagers.find((entry) => entry.cwd === cwd)
+  const manifest = result.files.find((file) => file.path === source)
+  if (manager?.manager === "npm" && manifest?.status === "parsed") {
+    const review = digest(
+      JSON.stringify([
+        projectId,
+        serviceId,
+        target.projectRevision,
+        target.serviceRevision,
+        target.directory,
+        directoryIdentity,
+        manifest.fingerprint,
+        manager,
+        manager.evidence.map(
+          ({ source }) =>
+            result.files.find((file) => file.path === source)?.fingerprint
+        ),
+      ])
+    )
+    for (const command of result.commands) {
+      if (
+        command.category === "declared" &&
+        command.scope === "service" &&
+        command.cwd === cwd &&
+        command.source === source &&
+        command.fingerprint &&
+        command.fingerprint === manifest.fingerprint &&
+        command.task &&
+        /^[A-Za-z0-9_][A-Za-z0-9_.:@/-]*$/.test(command.task) &&
+        command.invocation?.executable === "npm" &&
+        command.invocation.args.length === 2 &&
+        command.invocation.args[0] === "run" &&
+        command.invocation.args[1] === command.task
+      ) {
+        command.powerShellReview = digest(
+          JSON.stringify([review, command.id, command.invocation])
+        )
+      }
+    }
   }
   while (
     Buffer.byteLength(JSON.stringify({ ok: true, data: result })) >
@@ -298,6 +349,14 @@ const busy = () =>
 
 export class DiscoveryService {
   private readonly serviceFlights = new Map<string, Flight<DiscoveryResult>>()
+  private readonly launchFlights = new Map<
+    string,
+    Flight<{
+      target: DiscoveryTarget
+      result: DiscoveryResult
+      directoryIdentity: string
+    }>
+  >()
   private readonly directoryFlights = new Map<
     string,
     Flight<DirectoryDiscoveryResult>
@@ -320,6 +379,74 @@ export class DiscoveryService {
         check()
         return this.scan(projectId, serviceId, target, check, scanSignal)
       }
+    )
+  }
+
+  async discoverForLaunch(
+    projectId: string,
+    serviceId: string,
+    signal: AbortSignal
+  ) {
+    return this.runScan(
+      this.launchFlights,
+      randomUUID(),
+      signal,
+      async (check, scanSignal) => {
+        const target = await this.resolve(projectId, serviceId)
+        check()
+        const reader = new ManifestReader(
+          target.root,
+          target.directory,
+          check,
+          scanSignal
+        )
+        const directoryIdentity = await reader.verifyServiceDirectory()
+        return {
+          target,
+          directoryIdentity,
+          result: await this.scan(
+            projectId,
+            serviceId,
+            target,
+            check,
+            scanSignal
+          ),
+        }
+      }
+    )
+  }
+
+  async recheckLaunch(
+    projectId: string,
+    serviceId: string,
+    target: DiscoveryTarget,
+    fingerprint: string,
+    directoryIdentity: string,
+    signal: AbortSignal
+  ) {
+    const current = await this.resolve(projectId, serviceId)
+    if (
+      current.root !== target.root ||
+      current.directory !== target.directory ||
+      current.projectRevision !== target.projectRevision ||
+      current.serviceRevision !== target.serviceRevision
+    )
+      return false
+    const reader = new ManifestReader(
+      current.root,
+      current.directory,
+      () => signal.throwIfAborted(),
+      signal
+    )
+    const manifest = await reader.read(
+      current.directory,
+      "package.json",
+      "Node package",
+      true
+    )
+    return (
+      manifest?.file.fingerprint === fingerprint &&
+      (await reader.verifyServiceDirectory()) === directoryIdentity
     )
   }
 
@@ -359,7 +486,9 @@ export class DiscoveryService {
     let flight = flights.get(key)
     if (!flight) {
       if (
-        this.serviceFlights.size + this.directoryFlights.size >=
+        this.serviceFlights.size +
+          this.directoryFlights.size +
+          this.launchFlights.size >=
         MAX_CONCURRENT
       )
         throw busy()

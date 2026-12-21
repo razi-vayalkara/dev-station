@@ -1,8 +1,15 @@
 import assert from "node:assert/strict"
 import { randomBytes } from "node:crypto"
-import { copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import {
+  access,
+  copyFile,
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import {
@@ -26,6 +33,7 @@ const { values } = parseArgs({
     "integrity-only": { type: "boolean" },
     "native-picker": { type: "boolean" },
     "terminal-execution-probes": { type: "boolean" },
+    "discovered-run-only": { type: "boolean" },
   },
 })
 assert(
@@ -37,6 +45,7 @@ assert(
   "Terminal execution probes require the smoke environment"
 )
 assert.equal(process.platform, "win32", "Runtime verification requires Windows")
+assert(!(values["integrity-only"] && values["discovered-run-only"]))
 const source = fileURLToPath(
   new URL("../dist/package/windows-x64", import.meta.url)
 )
@@ -71,7 +80,9 @@ console.log(
 console.table(sizes)
 
 if (!values["integrity-only"]) {
-  const work = await mkdtemp(join(await realpath(tmpdir()), "devstation-package-"))
+  const work = await mkdtemp(
+    join(await realpath(tmpdir()), "devstation-package-")
+  )
   const controller = new AbortController()
   const interrupt = () =>
     controller.abort(new Error("Package verification interrupted"))
@@ -170,9 +181,7 @@ if (!values["integrity-only"]) {
         join(fixtures, name)
       )
     }
-    await execute([join(fixtures, "verify-packaged-app.mjs")], 120_000)
     const browser = join(fixtures, "verify-logs-browser.mjs")
-    await execute([browser, "--packaged", "--tcp"], 240_000)
     // Edge needs Windows known-folder discovery even with a separate user-data-dir.
     // The optional desktop picker also needs the logged-in user's Shell folders.
     env.DEVSTATION_VERIFY_DESKTOP_ACCOUNT = JSON.stringify({
@@ -180,44 +189,61 @@ if (!values["integrity-only"]) {
       APPDATA: process.env.APPDATA,
       LOCALAPPDATA: process.env.LOCALAPPDATA,
     })
-    const collectExecutionProbes = async () => {
-      const started = Date.now()
-      const deadline = Math.min(started + 210_000, diagnosticStepDeadline)
-      if (deadline - started < 60_000)
-        throw new Error(
-          "Insufficient remaining verification time for terminal execution probes."
-        )
-      await execute(
-        [
-          browser,
-          "--packaged",
-          "--terminal-execution-probes",
-          `--probe-deadline=${deadline}`,
-        ],
-        deadline - started
-      )
-    }
-    try {
-      await execute([browser, "--packaged", "--terminal-delete"], 240_000)
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        await collectExecutionProbes().catch((probeError) => {
-          console.error(
-            probeError.message ===
-              "Insufficient remaining verification time for terminal execution probes."
-              ? probeError.message
-              : "Terminal execution probes did not complete."
-          )
-        })
+    const verifyDiscoveredRun = async () => {
+      const npmDirectory = dirname(process.execPath)
+      await access(join(npmDirectory, "npm.cmd"))
+      env.DEVSTATION_VERIFY_NPM_DIRECTORY = npmDirectory
+      try {
+        await execute([browser, "--packaged", "--discovered-run"], 150_000)
+      } finally {
+        delete env.DEVSTATION_VERIFY_NPM_DIRECTORY
       }
-      throw error
     }
-    if (values["terminal-execution-probes"]) await collectExecutionProbes()
-    console.log(
-      "Packaged migration, relocated production smoke, TCP and headless Edge verification passed."
-    )
-    if (values["native-picker"]) {
-      await execute([browser, "--packaged", "--native-picker"], 240_000)
+    if (values["discovered-run-only"]) {
+      await verifyDiscoveredRun()
+    } else {
+      await execute([join(fixtures, "verify-packaged-app.mjs")], 120_000)
+      await execute([browser, "--packaged", "--tcp"], 240_000)
+      const collectExecutionProbes = async () => {
+        const started = Date.now()
+        const deadline = Math.min(started + 210_000, diagnosticStepDeadline)
+        if (deadline - started < 60_000)
+          throw new Error(
+            "Insufficient remaining verification time for terminal execution probes."
+          )
+        await execute(
+          [
+            browser,
+            "--packaged",
+            "--terminal-execution-probes",
+            `--probe-deadline=${deadline}`,
+          ],
+          deadline - started
+        )
+      }
+      try {
+        await execute([browser, "--packaged", "--terminal-delete"], 240_000)
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          await collectExecutionProbes().catch((probeError) => {
+            console.error(
+              probeError.message ===
+                "Insufficient remaining verification time for terminal execution probes."
+                ? probeError.message
+                : "Terminal execution probes did not complete."
+            )
+          })
+        }
+        throw error
+      }
+      if (values["terminal-execution-probes"]) await collectExecutionProbes()
+      await verifyDiscoveredRun()
+      console.log(
+        "Packaged migration, relocated production smoke, TCP and headless Edge verification passed."
+      )
+      if (values["native-picker"]) {
+        await execute([browser, "--packaged", "--native-picker"], 240_000)
+      }
     }
   } finally {
     await rm(work, {

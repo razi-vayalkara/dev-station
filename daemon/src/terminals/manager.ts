@@ -8,7 +8,11 @@ import type {
 } from "../../../lib/contracts/terminals.ts"
 import { getProject } from "../../../lib/persistence/projects.ts"
 import { NativeTerminal } from "./native.ts"
-import { powershell, powershellArguments } from "./powershell.ts"
+import {
+  buildPowershellArguments,
+  powershell,
+  powershellArguments,
+} from "./powershell.ts"
 import { createChildEnvironment } from "../process/environment.ts"
 import {
   inspectDirectory,
@@ -118,7 +122,15 @@ export class TerminalManager extends EventEmitter {
 
   async create(
     input: TerminalCreateInput,
-    requestSignal?: AbortSignal
+    requestSignal?: AbortSignal,
+    prepareLaunch?: (
+      environment: NodeJS.ProcessEnv,
+      signal: AbortSignal
+    ) => Promise<{
+      directory: string
+      executable: string
+      args: string[]
+    }>
   ): Promise<TerminalSession> {
     if (this.shuttingDown)
       throw new TerminalManagerError(
@@ -172,7 +184,10 @@ export class TerminalManager extends EventEmitter {
       )
     try {
       signal?.throwIfAborted()
-      const directory = await this.resolveDirectory(input.projectId)
+      const env = createChildEnvironment(process.env)
+      const baseDirectory = prepareLaunch
+        ? undefined
+        : await this.resolveDirectory(input.projectId)
       if (
         process.platform !== "win32" ||
         !(await stat(powershell).catch(() => undefined))?.isFile()
@@ -182,6 +197,8 @@ export class TerminalManager extends EventEmitter {
           "Windows PowerShell is unavailable.",
           503
         )
+      const launch = await prepareLaunch?.(env, signal)
+      const directory = launch?.directory ?? baseDirectory!
       signal?.throwIfAborted()
       if (this.shuttingDown)
         throw new TerminalManagerError(
@@ -208,10 +225,11 @@ export class TerminalManager extends EventEmitter {
         dimensions,
         exit: null,
       }
-      const env = createChildEnvironment(process.env)
       const native = new NativeTerminal({
         executable: powershell,
-        arguments: powershellArguments,
+        arguments: launch
+          ? buildPowershellArguments(launch)
+          : powershellArguments,
         cwd: directory,
         columns: dimensions.columns,
         rows: dimensions.rows,

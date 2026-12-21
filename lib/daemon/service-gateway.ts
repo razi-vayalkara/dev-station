@@ -3,7 +3,9 @@ import {
   directoryDiscoveryInputSchema,
   directoryDiscoveryResponseSchema,
   discoveryResponseSchema,
+  discoveredRunInputSchema,
 } from "../contracts/discovery.ts"
+import { terminalResponseSchema } from "../contracts/terminals.ts"
 
 import { projectIdSchema } from "../contracts/projects.ts"
 import {
@@ -26,6 +28,7 @@ export type ServiceGatewayOperation =
   | { kind: "service-create"; projectId: string }
   | { kind: "service-detail"; projectId: string; serviceId: string }
   | { kind: "service-discovery"; projectId: string; serviceId: string }
+  | { kind: "discovered-run"; projectId: string; serviceId: string }
   | { kind: "directory-discovery"; projectId: string }
   | { kind: "service-update"; projectId: string; serviceId: string }
   | { kind: "service-remove"; projectId: string; serviceId: string }
@@ -77,10 +80,15 @@ export async function handleServiceGateway(
     "service-update",
     "service-remove",
     "directory-discovery",
+    "discovered-run",
   ].includes(operation.kind)
   const invalid = validateRequest(request, mutation)
   if (invalid) return invalid
-  if (operation.kind === "directory-discovery" && request.method !== "POST")
+  if (
+    (operation.kind === "directory-discovery" ||
+      operation.kind === "discovered-run") &&
+    request.method !== "POST"
+  )
     return failure(
       "METHOD_NOT_ALLOWED",
       "The HTTP method is not supported.",
@@ -158,6 +166,28 @@ export async function handleServiceGateway(
         )
       result = discovery
       schema = discoveryResponseSchema
+    } else if (operation.kind === "discovered-run") {
+      const input = await parseBoundedJson(request, discoveredRunInputSchema)
+      if (!input?.success)
+        return failure(
+          "INVALID_REQUEST",
+          "A reviewed command and confirmation ID are required.",
+          400
+        )
+      const session = await client.runDiscoveredCommand(
+        projectId.data,
+        serviceId!.data,
+        input.data,
+        request.signal
+      )
+      if (session.data.projectId !== projectId.data.toLowerCase())
+        return failure(
+          "INVALID_UPSTREAM_RESPONSE",
+          "The daemon returned an invalid response.",
+          502
+        )
+      result = session
+      schema = terminalResponseSchema
     } else if (operation.kind === "directory-discovery") {
       const input = await parseBoundedJson(
         request,
@@ -222,7 +252,8 @@ export async function handleServiceGateway(
       const code = error.upstreamCode ?? "DAEMON_REJECTED"
       if (
         operation.kind === "service-discovery" ||
-        operation.kind === "directory-discovery"
+        operation.kind === "directory-discovery" ||
+        operation.kind === "discovered-run"
       ) {
         const known: Record<string, [number, string]> = {
           PROJECT_NOT_FOUND: [404, "Project not found."],
@@ -256,9 +287,54 @@ export async function handleServiceGateway(
           SCAN_TIMEOUT: [504, "Discovery exceeded its deadline."],
           REQUEST_TIMEOUT: [504, "Discovery exceeded its deadline."],
         }
+        if (operation.kind === "discovered-run") {
+          Object.assign(known, {
+            REQUEST_TIMEOUT: [
+              504,
+              "The launch timed out. Check the terminal list before trying again.",
+            ],
+            STALE_DISCOVERED_COMMAND: [
+              409,
+              "The command changed. Review the refreshed discovery result.",
+            ],
+            NPM_LAUNCHER_UNAVAILABLE: [
+              503,
+              "Local Station could not find a supported npm installation on PATH.",
+            ],
+            DISCOVERED_RUN_BUSY: [
+              429,
+              "Too many recent launches. Try again shortly.",
+            ],
+            TERMINAL_LIMIT: [
+              429,
+              "Close another terminal before running this command.",
+            ],
+            PROJECT_TERMINAL_LIMIT: [
+              429,
+              "Close another terminal for this project before running this command.",
+            ],
+            TERMINAL_CREATION_BUSY: [
+              429,
+              "Too many terminals are starting. Try again shortly.",
+            ],
+            PROJECT_REMOVING: [409, "The project is being removed."],
+            DAEMON_SHUTTING_DOWN: [503, "The daemon is shutting down."],
+            SHELL_UNAVAILABLE: [503, "Windows PowerShell is unavailable."],
+            TERMINAL_START_FAILED: [
+              503,
+              "PowerShell startup did not complete. Check the terminal list before trying again.",
+            ],
+            LAUNCH_INTERRUPTED: [
+              503,
+              "Launch was interrupted. Check the terminal list before trying again.",
+            ],
+          } satisfies Record<string, [number, string]>)
+        }
         const [status, message] = known[code] ?? [
           502,
-          "The daemon could not complete discovery.",
+          operation.kind === "discovered-run"
+            ? "The launch result is unavailable. Check the terminal list before trying again."
+            : "The daemon could not complete discovery.",
         ]
         return failure(code, message, status)
       }
