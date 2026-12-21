@@ -51,6 +51,7 @@ if (packaged) {
 const tcpOnly = process.argv.includes("--tcp")
 const terminalsOnly = process.argv.includes("--terminals")
 const terminalDelete = process.argv.includes("--terminal-delete")
+const discoveredRun = process.argv.includes("--discovered-run")
 const terminalExecution = process.argv.includes("--terminal-execution-probes")
 if (terminalExecution) assert.ok(packaged && !terminalDelete)
 const terminalFinal = process.argv.includes("--terminal-final")
@@ -70,7 +71,10 @@ const traceImport = terminalTrace
     ]
   : []
 const projectParent = discoveryOnly ? join(fixture, "registered") : fixture
-const projectRoot = join(projectParent, "Log Project Unicode")
+const projectRoot = join(
+  projectParent,
+  discoveredRun ? "npm Project 日本語" : "Log Project Unicode"
+)
 let daemon
 let next
 let browser
@@ -689,7 +693,9 @@ try {
     ...(isolatedNextDir ? { DEVSTATION_NEXT_DIST_DIR: isolatedNextDir } : {}),
   }
   const terminalHome = join(fixture, "terminal-profile")
-  if (terminalsOnly || terminalDelete || terminalExecution)
+  const pathKey =
+    Object.keys(environment).find((key) => key.toUpperCase() === "PATH") ?? "Path"
+  if (terminalsOnly || terminalDelete || terminalExecution || discoveredRun)
     await mkdir(join(terminalHome, "AppData", "Roaming"), { recursive: true })
   const startFixtureDaemon = () =>
     start(
@@ -704,7 +710,15 @@ try {
         ...environment,
         ...(nativePickerOnly ? desktopAccount : {}),
         NODE_ENV: "test",
-        ...(terminalsOnly || terminalDelete || terminalExecution
+        ...(discoveredRun && process.env.DEVSTATION_VERIFY_NPM_DIRECTORY
+          ? {
+              [pathKey]: `${process.env.DEVSTATION_VERIFY_NPM_DIRECTORY};${environment[pathKey] ?? ""}`,
+            }
+          : {}),
+        ...(terminalsOnly ||
+        terminalDelete ||
+        terminalExecution ||
+        discoveredRun
           ? {
               USERPROFILE: terminalHome,
               APPDATA: join(terminalHome, "AppData", "Roaming"),
@@ -729,6 +743,7 @@ try {
     !terminalsOnly &&
     !terminalDelete &&
     !terminalExecution &&
+    !discoveredRun &&
     !terminalFinal &&
     !discoveryOnly
   )
@@ -750,8 +765,8 @@ try {
       name: "Log service",
       category: "CUSTOM",
       workingDirectory: projectRoot,
-      executable: process.execPath,
-      arguments: args,
+      executable: discoveredRun ? "node" : process.execPath,
+      arguments: discoveredRun ? [] : args,
       configuredPort: null,
       portStrategy: "MONITOR_ONLY",
       portEnvironmentVariable: null,
@@ -970,6 +985,176 @@ try {
       terminalHome,
       projectId,
       deadline
+    )
+  } else if (discoveredRun) {
+    const manifest = join(projectRoot, "package.json")
+    const packageFor = (version) =>
+      JSON.stringify({
+        version,
+        scripts: {
+          "verify:run": "node probe.cjs",
+          "verify:interrupt": "node probe.cjs hold",
+        },
+      })
+    await writeFile(manifest, packageFor("1.0.0"))
+    const record = join(projectRoot, "run-count.txt")
+    await writeFile(
+      join(projectRoot, "probe.cjs"),
+      `
+      require('node:fs').appendFileSync('run-count.txt', process.cwd() + '\\n');
+      if (process.argv[2] === 'hold') {
+        console.log('NPM_FIXTURE_HOLD'); setInterval(() => {}, 1000);
+      } else {
+        const rl = require('node:readline').createInterface({ input: process.stdin, output: process.stdout });
+        rl.question('NPM_FIXTURE_INPUT? ', answer => {
+          console.log('NPM_FIXTURE_ANSWER=' + answer); rl.close(); process.exitCode = 7;
+        });
+      }
+    `
+    )
+    const terminal = ".xterm-rows"
+    const dialog = "[role=alertdialog]"
+    const selected =
+      "[data-terminal-session-list] [role=tab][aria-selected=true]"
+    const terminals = async () =>
+      (await api("/api/terminals")).body.data.terminals
+    const row = (task) =>
+      `[data-discovery-command=declared]:has([aria-label=${JSON.stringify(`Copy ${task}`)}])`
+    const openRun = (task) => press(`Run ${task} in PowerShell`, row(task))
+    const verifySelection = (name) => see(name, selected)
+    const key = (type, key, code, windowsVirtualKeyCode, extra) =>
+      command("Input.dispatchKeyEvent", {
+        type,
+        key,
+        code,
+        windowsVirtualKeyCode,
+        ...extra,
+      })
+    const typeLine = async (text) => {
+      await waitFor(
+        () => evaluate("!!document.querySelector('.xterm-helper-textarea')"),
+        "terminal ready for input"
+      )
+      await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+      await command("Input.insertText", { text })
+      await key("keyDown", "Enter", "Enter", 13, {
+        text: "\r",
+        unmodifiedText: "\r",
+      })
+      await key("keyUp", "Enter", "Enter", 13)
+    }
+    const original = await api("/api/terminals", {
+      method: "POST",
+      body: JSON.stringify({ projectId, name: "Existing terminal" }),
+    })
+    assert.equal(original.response.status, 201)
+    await openBrowser(join(fixture, "edge-profile"))
+    await command("Emulation.setDeviceMetricsOverride", {
+      width: 1440,
+      height: 900,
+      mobile: false,
+      deviceScaleFactor: 1,
+    })
+    await navigate(`/projects/${projectId}/services/${serviceId}`)
+    await see("verify:run", "main")
+    await click(
+      "document.querySelector('footer [data-terminal-panel-toggle]')",
+      "open terminal workspace"
+    )
+    await verifySelection("Existing terminal")
+    assert.equal(
+      await evaluate(
+        "!!document.querySelector('[data-discovery-command=configured] button[aria-label^=Copy]')"
+      ),
+      true
+    )
+    assert.equal(
+      await evaluate(
+        "!!document.querySelector('[data-discovery-command=configured] button[aria-label$=\" in PowerShell\"]')"
+      ),
+      false
+    )
+    assert.equal(
+      await evaluate(`(() => {
+        const button = ${control("Run verify:run in PowerShell", row("verify:run"))}
+        return button?.dataset.variant === 'ghost' && button.textContent.trim() === '' && !!button.querySelector('svg.lucide-play')
+      })()`),
+      true
+    )
+    await command("Browser.grantPermissions", {
+      origin: app.origin,
+      permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+    })
+    originalClipboard = await evaluate("navigator.clipboard.readText()")
+    clipboardChanged = true
+    await press("Copy Service launch", "[data-discovery-command=configured]")
+    await see("Command copied.", "main")
+    assert.equal(await evaluate("navigator.clipboard.readText()"), "node")
+
+    await openRun("verify:run")
+    await see(projectRoot, dialog)
+    await see("package.json", dialog)
+    assert.deepEqual(
+      await evaluate(`Array.from(document.querySelectorAll('${dialog} button[data-variant]'), button => [button.textContent.trim(), button.dataset.variant])`),
+      [
+        ["Cancel", "outline"],
+        ["Run in PowerShell", "outline"],
+      ]
+    )
+    await press("Cancel", dialog)
+    await waitFor(
+      () => evaluate(`!document.querySelector(${literal(dialog)})`),
+      "closed run confirmation"
+    )
+    assert.equal((await terminals()).length, 1)
+    await assert.rejects(lstat(record), { code: "ENOENT" })
+
+    await openRun("verify:run")
+    await writeFile(manifest, packageFor("1.0.1"))
+    await press("Run in PowerShell", dialog)
+    await see("The command changed.", "main")
+    await verifySelection("Existing terminal")
+    assert.equal((await terminals()).length, 1)
+
+    await openRun("verify:run")
+    await press("Run in PowerShell", dialog)
+    await verifySelection("npm run verify:run")
+    await see("NPM_FIXTURE_INPUT?", terminal)
+    const run = (await terminals()).find(
+      ({ name }) => name === "npm run verify:run"
+    )
+    assert.equal(run.startingDirectory, projectRoot)
+    await typeLine("answer")
+    await see("NPM_FIXTURE_ANSWER=answer", terminal)
+    await see("npm exited with code 7.", terminal)
+    await typeLine("Write-Output ('AFTER_'+'NPM')")
+    await see("AFTER_NPM", terminal)
+    await command("Page.reload")
+    await see("AFTER_NPM", terminal)
+    assert.equal(await readFile(record, "utf8"), `${projectRoot}\n`)
+
+    await openRun("verify:interrupt")
+    await press("Run in PowerShell", dialog)
+    await verifySelection("npm run verify:interrupt")
+    await see("NPM_FIXTURE_HOLD", terminal)
+    await evaluate("document.querySelector('.xterm-helper-textarea').focus()")
+    await key("keyDown", "c", "KeyC", 67, { modifiers: 2 })
+    await key("keyUp", "c", "KeyC", 67, { modifiers: 2 })
+    await see("PS ", terminal)
+    await typeLine("Write-Output ('NPM_'+'INTERRUPTED')")
+    await see("NPM_INTERRUPTED", terminal)
+    for (const { id } of await terminals()) {
+      await api(`/api/terminals/${id}`, { method: "DELETE" })
+      await waitFor(
+        async () =>
+          (await api(`/api/terminals/${id}`)).body.data?.exit?.cleanupVerified,
+        "verified terminal cleanup"
+      )
+    }
+    assert.equal((await terminals()).length, 0)
+    assert.deepEqual(browserErrors, [])
+    console.log(
+      "Discovered npm launch passed confirmation, stale review, interactive input, exit status, reconnect, Ctrl+C and cleanup."
     )
   } else if (discoveryOnly) {
     const longName = "check-" + "a".repeat(220)

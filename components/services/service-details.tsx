@@ -272,7 +272,9 @@ export function ServiceDetailsView({
           item.updatedAt
         }
         projectId={projectId}
+        projectName={project.data.name}
         serviceId={serviceId}
+        workingDirectory={item.workingDirectory}
         projectRevision={project.data.updatedAt}
         serviceRevision={item.updatedAt}
         refreshConfiguration={() =>

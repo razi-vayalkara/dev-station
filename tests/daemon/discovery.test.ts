@@ -28,6 +28,9 @@ import {
   MAX_MANIFEST_BYTES,
 } from "../../daemon/src/discovery/manifest-reader.ts"
 import { Evidence } from "../../daemon/src/discovery/evidence.ts"
+import { DiscoveredRun } from "../../daemon/src/discovery/discovered-run.ts"
+import { ProcessControlError } from "../../daemon/src/process/errors.ts"
+import { TerminalManagerError } from "../../daemon/src/terminals/manager.ts"
 import { detectPython } from "../../daemon/src/discovery/detectors/python.ts"
 import { parseToml } from "../../daemon/src/discovery/parsers.ts"
 import {
@@ -177,6 +180,174 @@ const hasTech = (
       item.name === name &&
       (constraint === undefined || item.version === constraint)
   )
+
+test("discovered launches bind npm evidence and reserve each confirmation once", async () => {
+  const task = "check:fixture"
+  const packageJson = (body: string) =>
+    JSON.stringify({ scripts: { [task]: body, "--option": "unused" } })
+  await fixture(
+    {
+      "package.json": JSON.stringify({
+        workspaces: ["web"],
+        scripts: { parent: "unused" },
+      }),
+      "web/package.json": packageJson("node fixture.mjs"),
+      "web/package-lock.json": "{}",
+    },
+    async (root) => {
+      const directory = path.join(root, "web")
+      const manifest = path.join(directory, "package.json")
+      let target = targetFor(root, directory)
+      const discovery = new DiscoveryService(5_000, async () => target)
+      const signal = new AbortController().signal
+      const reviewed = await discovery.discover(projectId, serviceId, signal)
+      const eligible = reviewed.commands.filter(
+        ({ powerShellReview }) => powerShellReview
+      )
+      assert.deepEqual(
+        eligible.map(({ task }) => task),
+        [task]
+      )
+      const selected = eligible[0]
+      const input = {
+        commandId: selected.id,
+        review: selected.powerShellReview!,
+        confirmationId: randomUUID(),
+      }
+      const next = () => ({ ...input, confirmationId: randomUUID() })
+      let launches = 0
+      let beforeSpawn = async () => {}
+      let rejectTerminal: TerminalManagerError | undefined
+      let missingLauncher = false
+      const session = {
+        id: randomUUID(),
+        instanceId: randomUUID(),
+        projectId,
+        name: `npm run ${task}`,
+        startingDirectory: directory,
+        shell: "WINDOWS_POWERSHELL",
+        status: "DETACHED",
+        attached: false,
+        dimensions: { rows: 30, columns: 120 },
+        createdAt: revision,
+        lastActivityAt: revision,
+        exit: null,
+      } as const
+      const runner = new DiscoveredRun(
+        discovery,
+        {
+          async create(options, signal, prepare) {
+            if (rejectTerminal) throw rejectTerminal
+            await beforeSpawn()
+            assert.deepEqual(await prepare?.({ NODE_ENV: "test" }, signal!), {
+              executable: "C:\\Program Files\\Node\\node.exe",
+              directory,
+              args: [
+                "C:\\Program Files\\Node\\npm-cli.js",
+                "--prefix=.",
+                "--workspaces=false",
+                "run",
+                "--",
+                task,
+              ],
+            })
+            assert.equal(options.projectId, projectId)
+            launches++
+            return session
+          },
+        },
+        async () => {
+          if (missingLauncher)
+            throw new ProcessControlError("EXECUTABLE_NOT_FOUND", "fixture")
+          return {
+            requested: "npm",
+            resolvedPath: "npm.cmd",
+            kind: "node-wrapper",
+            spawnPath: "C:\\Program Files\\Node\\node.exe",
+            argumentPrefix: ["C:\\Program Files\\Node\\npm-cli.js"],
+          }
+        }
+      )
+
+      const first = runner.run(projectId, serviceId, input, signal)
+      const duplicate = runner.run(
+        projectId,
+        serviceId,
+        { ...input, confirmationId: input.confirmationId.toUpperCase() },
+        signal
+      )
+      assert.equal(first, duplicate)
+      assert.equal(await first, session)
+      assert.equal(
+        await runner.run(projectId, serviceId, input, signal),
+        session
+      )
+      assert.throws(() => runner.run(projectId, randomUUID(), input, signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      await assert.rejects(
+        runner.run(randomUUID(), serviceId, next(), signal),
+        { code: "STALE_DISCOVERED_COMMAND" }
+      )
+      await assert.rejects(
+        runner.run(projectId, randomUUID(), next(), signal),
+        { code: "STALE_DISCOVERED_COMMAND" }
+      )
+      await assert.rejects(
+        runner.run(projectId, serviceId, next(), AbortSignal.abort()),
+        { code: "SCAN_CANCELLED" }
+      )
+
+      for (const code of [
+        "PROJECT_TERMINAL_LIMIT",
+        "DAEMON_SHUTTING_DOWN",
+        "TERMINAL_START_FAILED",
+      ]) {
+        rejectTerminal = new TerminalManagerError(code, "fixture")
+        await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+          code,
+        })
+      }
+      rejectTerminal = undefined
+      missingLauncher = true
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "NPM_LAUNCHER_UNAVAILABLE",
+      })
+      missingLauncher = false
+
+      target = { ...target, serviceRevision: "2026-12-02T00:00:01.000Z" }
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      target = targetFor(root, directory)
+      await writeFile(path.join(directory, "yarn.lock"), "")
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      await unlink(path.join(directory, "yarn.lock"))
+      await writeFile(manifest, packageJson("node changed.mjs"))
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      await writeFile(manifest, packageJson("node fixture.mjs"))
+      beforeSpawn = () =>
+        writeFile(manifest, packageJson("node changed-after-scan.mjs"))
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      await writeFile(manifest, packageJson("node fixture.mjs"))
+      beforeSpawn = async () => {
+        await rename(directory, path.join(root, "old-web"))
+        await mkdir(directory)
+        await writeFile(manifest, packageJson("node fixture.mjs"))
+      }
+      await assert.rejects(runner.run(projectId, serviceId, next(), signal), {
+        code: "STALE_DISCOVERED_COMMAND",
+      })
+      assert.equal(launches, 1)
+    }
+  )
+})
 
 const managerVersion120 = "1.0.0-preview.".padEnd(120, "a")
 const longestManagerDeclaration = "npm@11.1.0+".padEnd(160, "a")

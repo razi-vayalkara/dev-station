@@ -2,8 +2,10 @@ import type { z } from "zod"
 import { editorListResponseSchema, projectActionResponseSchema, type ProjectAction } from "../contracts/project-actions.ts"
 import {
   DISCOVERY_RESPONSE_BYTES,
+  DISCOVERED_RUN_STARTUP_MS,
   directoryDiscoveryResponseSchema,
   discoveryResponseSchema,
+  type DiscoveredRunInput,
 } from "../contracts/discovery.ts"
 import {
   environmentProfileResponseSchema,
@@ -272,6 +274,22 @@ export class DaemonClient {
       "POST",
       { workingDirectory },
       signal
+    )
+  }
+
+  runDiscoveredCommand(
+    projectId: string,
+    serviceId: string,
+    input: DiscoveredRunInput,
+    signal: AbortSignal
+  ) {
+    return this.request(
+      `/projects/${encodeURIComponent(projectId)}/services/${encodeURIComponent(serviceId)}/discovery/run`,
+      terminalResponseSchema,
+      "POST",
+      input,
+      signal,
+      this.config.requestTimeoutMs + DISCOVERED_RUN_STARTUP_MS + 500
     )
   }
 
