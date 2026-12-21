@@ -3,6 +3,7 @@ import type { z } from "zod"
 import { errorEnvelopeSchema } from "../contracts/api"
 import {
   developmentPortResponseSchema,
+  openPortBrowserResponseSchema,
   portInspectionResponseSchema,
   portInventoryResponseSchema,
   portTerminationResponseSchema,
@@ -89,6 +90,14 @@ export async function inspectPort(port: number, signal?: AbortSignal) {
       signal,
     })
   ).data
+}
+
+export async function openPortBrowser(listenerId: string) {
+  return request("/api/ports/open-browser", openPortBrowserResponseSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ listenerId }),
+  })
 }
 
 export async function terminatePort(confirmationId: string) {

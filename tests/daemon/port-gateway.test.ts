@@ -5,6 +5,10 @@ import type { Environment } from "../../daemon/src/config/environment.ts"
 import { createDaemonApp } from "../../daemon/src/app.ts"
 import { validateDaemonEnvironment } from "../../daemon/src/config/environment.ts"
 import type { DaemonFetch } from "../../lib/daemon/client.ts"
+import {
+  managedServiceBrowserUrl,
+  type DevelopmentPort,
+} from "../../lib/contracts/ports.ts"
 import { handlePortGateway } from "../../lib/daemon/port-gateway.ts"
 
 const token = "a".repeat(43)
@@ -297,4 +301,106 @@ test("development port gateway validates the fixed route and rejects unsanitized
     )
     assert.equal(result.status, expected)
   }
+})
+
+test("open browser accepts a listener identifier only and forwards it to the fixed desktop route", async () => {
+  const listenerId = "a".repeat(64)
+  const url = "http://127.0.0.1:7700/api/ports/open-browser"
+  const operation = { kind: "open-browser" } as const
+  const request = (body: object, csrf = "1") =>
+    local(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-DevStation-CSRF": csrf,
+      },
+      body: JSON.stringify(body),
+    })
+  let calls = 0
+  const fetcher: DaemonFetch = async (input, init) => {
+    calls++
+    assert.equal(String(input), "http://127.0.0.1:7701/ports/open-browser")
+    assert.equal(init?.method, "POST")
+    assert.deepEqual(JSON.parse(String(init?.body)), { listenerId })
+    return Response.json({ ok: true, data: { opened: true } })
+  }
+  assert.equal(
+    (
+      await handlePortGateway(
+        request({ listenerId }, "0"),
+        operation,
+        environment,
+        fetcher
+      )
+    ).status,
+    403
+  )
+  assert.equal(
+    (
+      await handlePortGateway(
+        request({ listenerId, url }),
+        operation,
+        environment,
+        fetcher
+      )
+    ).status,
+    400
+  )
+  const result = await handlePortGateway(
+    request({ listenerId }),
+    operation,
+    environment,
+    fetcher
+  )
+  assert.equal(result.status, 200)
+  assert.deepEqual(await result.json(), { ok: true, data: { opened: true } })
+  assert.equal(calls, 1)
+})
+
+test("managed browser addresses require a loopback-capable TCP listener", () => {
+  const endpoint = {
+    id: "b".repeat(64),
+    protocol: "TCP",
+    addressFamily: "IPV4",
+    localAddress: "0.0.0.0",
+    scopeId: null,
+  } as const
+  const listener: DevelopmentPort = {
+    id: "a".repeat(64),
+    port: 3000,
+    pid: 300,
+    processName: "node.exe",
+    ownership: {
+      kind: "MANAGED",
+      projectId: "11111111-1111-4111-8111-111111111111",
+      serviceId: "22222222-2222-4222-8222-222222222222",
+      executionId: "33333333-3333-4333-8333-333333333333",
+      projectName: "Fixture",
+      serviceName: "Application",
+      capturedLogs: true,
+    },
+    endpoints: [endpoint],
+    webUrl: null,
+  }
+  assert.equal(managedServiceBrowserUrl(listener), "http://127.0.0.1:3000/")
+  assert.equal(
+    managedServiceBrowserUrl({
+      ...listener,
+      endpoints: [
+        { ...endpoint, addressFamily: "IPV6", localAddress: "::1", scopeId: 0 },
+      ],
+    }),
+    "http://[::1]:3000/"
+  )
+  assert.equal(
+    managedServiceBrowserUrl({
+      ...listener,
+      endpoints: [{ ...endpoint, protocol: "UDP" }],
+    }),
+    null
+  )
+  assert.equal(
+    managedServiceBrowserUrl({ ...listener, ownership: { kind: "EXTERNAL" } }),
+    null
+  )
 })

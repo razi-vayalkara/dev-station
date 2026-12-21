@@ -372,6 +372,15 @@ try {
     arguments: ["-e", listenSource, String(port)],
   })
   await openBrowser(join(fixture, "edge-profile"))
+  const serviceRow = `[data-service-id="${serviceId}"]`
+  const browserAction = control("Open Fixture app in default browser", serviceRow)
+  const rowStatus = `document.querySelector(${literal(`${serviceRow} [role="status"]`)})`
+  await navigate(`/projects/${projectId}`)
+  await waitFor(
+    () => evaluate(`${rowStatus}?.textContent.trim() === "Stopped"`),
+    "stopped service row"
+  )
+  assert.equal(await evaluate(`Boolean(${browserAction})`), false)
   await navigate(`/projects/${projectId}/services/${serviceId}`)
   await see("Stopped")
   await waitFor(
@@ -394,6 +403,51 @@ try {
   assert.equal(first.status, "RUNNING")
   const firstListener = await listenerPid(port)
   assert.equal(firstListener, first.pid, "managed root owns the listener")
+  let browserListener
+  let inventoryResult
+  try {
+    await waitFor(async () => {
+      const { response, body } = await api("/api/ports/development")
+      inventoryResult = { status: response.status, code: body.error?.code }
+      browserListener = body.data?.listeners.find(
+        (listener) => listener.port === port &&
+          listener.ownership.executionId === first.executionId
+      )
+      return browserListener
+    }, "managed service web address")
+  } catch (error) {
+    console.error("Development port inventory result:", inventoryResult)
+    throw error
+  }
+  await navigate(`/projects/${projectId}`)
+  await waitFor(
+    () => evaluate(`${rowStatus}?.textContent.trim() === "Running" && Boolean(${browserAction})`),
+    "running service status and browser action"
+  )
+  assert.equal(await evaluate(`getComputedStyle(${rowStatus}).fontSize`), "12px")
+  const dot = `${rowStatus}.querySelector('[aria-hidden="true"]')`
+  assert.equal(await evaluate(`getComputedStyle(${dot}).animationName`), "pulse")
+  await command("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] })
+  assert.equal(await evaluate(`getComputedStyle(${dot}).animationName`), "none")
+  await command("Emulation.setEmulatedMedia", { features: [] })
+  // Observe the service-row request without opening a tab in the user's browser.
+  await evaluate(`(() => {
+    const fetch = window.fetch
+    window.fetch = (url, options) => {
+      if (url !== "/api/ports/open-browser") return fetch(url, options)
+      window.browserLaunch = { method: options.method, body: JSON.parse(options.body) }
+      window.fetch = fetch
+      return Promise.resolve(Response.json({ ok: true, data: { opened: true } }))
+    }
+  })()`)
+  await click(browserAction, "open running service in default browser")
+  await waitFor(() => evaluate("Boolean(window.browserLaunch)"), "browser launch request")
+  assert.deepEqual(await evaluate("window.browserLaunch"), {
+    method: "POST",
+    body: { listenerId: browserListener.id },
+  })
+  await navigate(`/projects/${projectId}/services/${serviceId}`)
+  await see("Running")
   await see(String(first.pid))
   await see("Uptime")
   assert.equal(await evaluate(`${control("Edit service")}?.disabled`), true)
@@ -444,6 +498,19 @@ try {
   assert.equal((await daemonRuntime()).pid, null)
   await waitFor(() => processGone(restarted.pid), "stopped service PID to exit")
   await assertReleased(port, restartedListener)
+  const staleBrowser = await api("/api/ports/open-browser", {
+    method: "POST",
+    body: JSON.stringify({ listenerId: browserListener.id }),
+  })
+  assert.equal(staleBrowser.response.status, 409)
+  assert.equal(staleBrowser.body.error.code, "LISTENER_CHANGED")
+  await navigate(`/projects/${projectId}`)
+  await waitFor(
+    () => evaluate(`${rowStatus}?.textContent.trim() === "Stopped"`),
+    "stopped service row after shutdown"
+  )
+  assert.equal(await evaluate(`Boolean(${browserAction})`), false)
+  console.log("Service row status, reduced motion, and default-browser action verified.")
   const secondPort = await freePort()
   assert.notEqual(secondPort, port)
   fixturePorts.push(secondPort)

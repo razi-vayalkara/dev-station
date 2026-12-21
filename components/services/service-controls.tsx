@@ -5,6 +5,7 @@ import {
   Braces,
   Eye,
   FileText,
+  Globe,
   LoaderCircle,
   Pencil,
   Play,
@@ -23,6 +24,13 @@ import {
 } from "@/components/ui/tooltip"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
 import type { ServiceSummary } from "@/lib/contracts/services"
+import type { DevelopmentPort } from "@/lib/contracts/ports"
+import {
+  openPortBrowser,
+  PortApiError,
+  portKeys,
+} from "@/lib/ports/browser-client"
+import { cn } from "@/lib/utils"
 import {
   operateService,
   RuntimeApiError,
@@ -54,35 +62,55 @@ export const statusStyle = {
 export function ServiceStatus({
   runtime,
   disconnected,
+  compact = false,
 }: {
   runtime?: ServiceRuntime
   disconnected: boolean
+  compact?: boolean
 }) {
   const status = runtime?.status
+  const animate =
+    !disconnected &&
+    (status === "RUNNING" ||
+      status === "PREPARING" ||
+      status === "STARTING" ||
+      status === "STOPPING")
   return (
     <span
-      className={
-        disconnected || !status ? "text-destructive" : statusStyle[status]
-      }
+      className={cn(
+        disconnected || !status ? "text-destructive" : statusStyle[status],
+        compact && "inline-flex items-center gap-1.5 text-xs"
+      )}
       role="status"
     >
-      {disconnected
-        ? "Daemon unavailable"
-        : status
-          ? status.charAt(0) + status.slice(1).toLowerCase()
-          : "Status unavailable"}
-      {!disconnected && status === "PREPARING" && runtime?.preparation && (
-        <>
-          {" "}
-          &middot; Pre-command{" "}
-          {Math.min(
-            runtime.preparation.completedSteps + 1,
-            runtime.preparation.totalSteps
-          )}{" "}
-          of {runtime.preparation.totalSteps} (
-          {runtime.preparation.completedSteps} complete)
-        </>
+      {compact && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full bg-current",
+            animate && "motion-safe:animate-pulse"
+          )}
+        />
       )}
+      <span>
+        {disconnected
+          ? "Daemon unavailable"
+          : status
+            ? status.charAt(0) + status.slice(1).toLowerCase()
+            : "Status unavailable"}
+        {!disconnected && status === "PREPARING" && runtime?.preparation && (
+          <>
+            {" "}
+            &middot; Pre-command{" "}
+            {Math.min(
+              runtime.preparation.completedSteps + 1,
+              runtime.preparation.totalSteps
+            )}{" "}
+            of {runtime.preparation.totalSteps} (
+            {runtime.preparation.completedSteps} complete)
+          </>
+        )}
+      </span>
     </span>
   )
 }
@@ -143,6 +171,7 @@ export function ServiceControls({
   presentation = "compact",
   onRemoved,
   launchEnvironment = "DEVELOPMENT",
+  browserListener,
 }: {
   projectName: string
   projectRoot: string
@@ -152,6 +181,7 @@ export function ServiceControls({
   presentation?: "compact" | "overview"
   onRemoved?: () => void
   launchEnvironment?: ServiceEnvironment
+  browserListener?: DevelopmentPort
 }) {
   const [editing, setEditing] = useState(false)
   const [editingEnvironment, setEditingEnvironment] = useState(false)
@@ -182,6 +212,20 @@ export function ServiceControls({
       client.invalidateQueries({
         queryKey: runtimeKeys.project(service.projectId),
       }),
+  })
+  const browser = useMutation({
+    mutationFn: openPortBrowser,
+    retry: false,
+    onMutate: () => setError(""),
+    onError: (cause) => {
+      setError(
+        cause instanceof PortApiError
+          ? cause.message
+          : "The default browser could not be opened."
+      )
+      if (cause instanceof PortApiError && cause.code === "LISTENER_CHANGED")
+        void client.invalidateQueries({ queryKey: portKeys.development() })
+    },
   })
   const busy =
     !runtime ||
@@ -225,6 +269,18 @@ export function ServiceControls({
         >
           <RotateCw />
         </ServiceAction>
+        {compact &&
+          browserListener &&
+          !disconnected &&
+          status === "RUNNING" && (
+            <ServiceAction
+              compactLabel={`Open ${service.name} in default browser`}
+              disabled={browser.isPending}
+              onClick={() => browser.mutate(browserListener.id)}
+            >
+              <Globe />
+            </ServiceAction>
+          )}
         {compact && (
           <Tooltip>
             <TooltipTrigger asChild>
