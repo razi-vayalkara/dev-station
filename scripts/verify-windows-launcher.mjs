@@ -854,12 +854,40 @@ async function smoke() {
   await gone([secondState.web.pid, secondState.daemon.pid])
   const instancePath = join(config.path, "State", "instance.json")
   assert.deepEqual(await readState(config), secondState)
-  const protectedPid = Number(await run(
+  const protectedProcess = JSON.parse(await run(
     powershell,
-    ["-NoProfile", "-NonInteractive", "-Command", "(Get-Process -Name System).Id"],
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class FixtureProcessQuery
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
+
+    public static bool IsQueryDenied(int pid)
+    {
+        using (var process = OpenProcess(0x1000, false, pid))
+            return process.IsInvalid && Marshal.GetLastWin32Error() == 5;
+    }
+}
+'@
+$peer = Get-Process -Name svchost,csrss,System | Where-Object {
+    [FixtureProcessQuery]::IsQueryDenied($_.Id)
+} | Select-Object -First 1
+if (!$peer) { throw 'No process denied limited identity queries in this fixture session.' }
+@{ pid = $peer.Id; name = $peer.ProcessName } | ConvertTo-Json -Compress
+`, "utf16le").toString("base64"),
+    ],
     { capture: true }
   ))
-  assert(Number.isInteger(protectedPid) && protectedPid > 0)
+  assert(Number.isInteger(protectedProcess.pid) && protectedProcess.pid > 0)
+  assert.match(protectedProcess.name, /^(?:svchost|csrss|System)$/i)
   async function replaceStale(changes) {
     const record = JSON.stringify({ ...secondState, ...changes })
     // Write through the existing file to retain its private ACL.
@@ -874,10 +902,10 @@ async function smoke() {
   assert(secondState.browser && live(secondState.browser.pid))
   await expectBlocked(await replaceStale({ owner: secondState.browser }), "OWNERSHIP_UNCERTAIN")
   await expectBlocked(await replaceStale({
-    web: { ...secondState.web, pid: protectedPid, image: join(system32, "System.exe") },
+    web: { ...secondState.web, pid: protectedProcess.pid, image: join(system32, protectedProcess.name + ".exe") },
   }), "OWNERSHIP_UNCERTAIN")
 
-  const reused = await replaceStale({ web: { ...secondState.web, pid: protectedPid } })
+  const reused = await replaceStale({ web: { ...secondState.web, pid: protectedProcess.pid } })
   const occupied = createServer((socket) => socket.destroy())
   occupied.listen(secondState.webPort, "127.0.0.1")
   await once(occupied, "listening")
