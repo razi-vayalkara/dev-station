@@ -1755,6 +1755,19 @@ async function verifyBrowser() {
     true
   )
   await press("Remove browser_marker", dialog)
+  await press("Import variables", dialog)
+  const pastedEnvironment =
+    '# Import a quoted value\nBROWSER_PASTED="one=two # three"'
+  await fill("#environment-import textarea", pastedEnvironment)
+  await press("Add pasted variables", dialog)
+  await press("Reveal BROWSER_PASTED", dialog)
+  await waitForValue(2, "one=two # three")
+  await fill("#environment-import textarea", "browser_marker=duplicate")
+  await press("Add pasted variables", dialog)
+  await see("already exists in this environment", "[role=alert]")
+  assert.equal(await evaluate(selector(variableKey(3)) + " === null"), true)
+  await press("Remove BROWSER_PASTED", dialog)
+  await press("Import variables", dialog)
   await chooseProfile("Testing")
   await press("Add variable", dialog)
   await fill(variableKey(1), "PATH")
@@ -1776,7 +1789,22 @@ async function verifyBrowser() {
   await chooseProfile("Testing")
   await waitForValue(1, "testing")
   await see("This variable name is reserved.", "[role=alert]")
-  await fill(variableKey(1), "BROWSER_MARKER")
+  await press("Remove PATH", dialog)
+  await press("Import variables", dialog)
+  const environmentFile = join(fixture, ".env.testing")
+  await writeFile(
+    environmentFile,
+    "\uFEFF# Test profile\r\nexport BROWSER_MARKER=testing\r\n"
+  )
+  const { result: fileInput } = await command("Runtime.evaluate", {
+    expression: selector('#environment-import input[type="file"]'),
+  })
+  await command("DOM.setFileInputFiles", {
+    files: [environmentFile],
+    objectId: fileInput.objectId,
+  })
+  await press("Reveal BROWSER_MARKER", dialog)
+  await waitForValue(1, "testing")
   await press("Save Changes", dialog)
   await waitFor(
     () => evaluate("!document.querySelector('[role=dialog]')"),
