@@ -852,7 +852,42 @@ async function smoke() {
   second.child.kill()
   await second.exit
   await gone([secondState.web.pid, secondState.daemon.pid])
-  console.log("Start launcher and verify stale controller ownership recovery")
+  const instancePath = join(config.path, "State", "instance.json")
+  assert.deepEqual(await readState(config), secondState)
+  const protectedPid = Number(await run(
+    powershell,
+    ["-NoProfile", "-NonInteractive", "-Command", "(Get-Process -Name System).Id"],
+    { capture: true }
+  ))
+  assert(Number.isInteger(protectedPid) && protectedPid > 0)
+  async function replaceStale(changes) {
+    const record = JSON.stringify({ ...secondState, ...changes })
+    // Write through the existing file to retain its private ACL.
+    await writeFile(instancePath, record, { flag: "w" })
+    return record
+  }
+  async function expectBlocked(record, status) {
+    await expectStartupStatus(launch(config), status)
+    assert.equal(await readFile(instancePath, "utf8"), record)
+  }
+
+  assert(secondState.browser && live(secondState.browser.pid))
+  await expectBlocked(await replaceStale({ owner: secondState.browser }), "OWNERSHIP_UNCERTAIN")
+  await expectBlocked(await replaceStale({
+    web: { ...secondState.web, pid: protectedPid, image: join(system32, "System.exe") },
+  }), "OWNERSHIP_UNCERTAIN")
+
+  const reused = await replaceStale({ web: { ...secondState.web, pid: protectedPid } })
+  const occupied = await reserve(secondState.webPort)
+  try {
+    await expectBlocked(reused, "STALE_OWNERSHIP")
+    assert(occupied.listening)
+  } finally {
+    await new Promise((done) => occupied.close(done))
+  }
+  console.log("PASS verified owner, unverified process identity, and occupied stale port preserve state")
+
+  console.log("Start launcher with a reused web PID and missing owner and daemon PIDs")
   const recovered = launch(config)
   const recoveredState = await running(config, recovered)
   assert.notEqual(recoveredState.generation, secondState.generation)
