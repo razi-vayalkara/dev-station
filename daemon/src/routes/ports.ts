@@ -1,8 +1,14 @@
 import type { Hono } from "hono"
 
-import { terminationConfirmationSchema } from "../../../lib/contracts/ports.ts"
+import {
+  developmentPortSchema,
+  managedServiceBrowserUrl,
+  openPortBrowserSchema,
+  terminationConfirmationSchema,
+} from "../../../lib/contracts/ports.ts"
 import { PortManagementError, type PortManager } from "../ports/manager.ts"
 import { ProcessControlError } from "../process/errors.ts"
+import { launchOnDesktop } from "../services/desktop-launch.ts"
 
 function errorBody(
   code: string,
@@ -54,6 +60,7 @@ export function registerPortRoutes(
     "/ports",
     "/ports/development",
     "/ports/development/:port",
+    "/ports/open-browser",
     "/ports/inspect/:port",
     "/ports/terminate",
   ]) {
@@ -113,6 +120,72 @@ export function registerPortRoutes(
       )
     )
   }
+
+  app.post("/ports/open-browser", async (context) => {
+    if (
+      context.req.header("content-type")?.split(";", 1)[0] !==
+      "application/json"
+    )
+      return context.json(
+        errorBody("INVALID_REQUEST", "Content-Type must be application/json."),
+        400
+      )
+    const input = openPortBrowserSchema.safeParse(
+      await context.req.json().catch(() => null)
+    )
+    if (!input.success)
+      return context.json(
+        errorBody(
+          "INVALID_REQUEST",
+          "A valid listener identifier is required."
+        ),
+        400
+      )
+    const signal = AbortSignal.any([
+      context.req.raw.signal,
+      AbortSignal.timeout(requestTimeoutMs),
+    ])
+    try {
+      const { listeners } = await ports.developmentInventory()
+      const listener = developmentPortSchema.safeParse(
+        listeners.find((item) => item.id === input.data.listenerId)
+      )
+      const url = listener.success
+        ? managedServiceBrowserUrl(listener.data)
+        : null
+      if (!url)
+        return context.json(
+          errorBody(
+            "LISTENER_CHANGED",
+            "The service web address is no longer available."
+          ),
+          409
+        )
+      signal.throwIfAborted()
+      await launchOnDesktop(url)
+      return context.json({
+        ok: true as const,
+        data: { opened: true as const },
+      })
+    } catch (error) {
+      if (error instanceof PortManagementError)
+        return context.json(errorBody(error.code, error.message), status(error))
+      return context.json(
+        errorBody(
+          "DESKTOP_LAUNCH_FAILED",
+          "Windows could not open the service in the default browser."
+        ),
+        503
+      )
+    }
+  })
+  app.all("/ports/open-browser", (context) =>
+    context.json(
+      errorBody("METHOD_NOT_ALLOWED", "The HTTP method is not supported."),
+      405,
+      { Allow: "POST" }
+    )
+  )
 
   app.get("/ports/inspect/:port", async (context) => {
     const port = portValue(context.req.param("port"))

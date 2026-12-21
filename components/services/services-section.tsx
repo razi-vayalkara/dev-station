@@ -15,8 +15,13 @@ import Link from "next/link"
 import { useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import {
+  managedServiceBrowserUrl,
+  type DevelopmentPort,
+} from "@/lib/contracts/ports"
 import type { ServiceRuntime } from "@/lib/contracts/runtime"
 import type { ServiceCategory, ServiceSummary } from "@/lib/contracts/services"
+import { fetchDevelopmentPorts, portKeys } from "@/lib/ports/browser-client"
 import {
   fetchServices,
   ServiceApiError,
@@ -60,6 +65,7 @@ function ServiceRow({
   runtime,
   disconnected,
   launchEnvironment,
+  browserListener,
 }: {
   projectName: string
   projectRoot: string
@@ -67,6 +73,7 @@ function ServiceRow({
   runtime?: ServiceRuntime
   disconnected: boolean
   launchEnvironment: ServiceEnvironment
+  browserListener?: DevelopmentPort
 }) {
   const presentation = category[service.category]
   const Icon = presentation.icon
@@ -95,7 +102,7 @@ function ServiceRow({
         </div>
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <ServiceStatus runtime={runtime} disconnected={disconnected} />
+        <ServiceStatus runtime={runtime} disconnected={disconnected} compact />
         {runtime?.status === "RUNNING" && runtime.launchEnvironment && (
           <span className="text-xs text-muted-foreground">
             {runtime.launchEnvironment === "TESTING"
@@ -110,6 +117,7 @@ function ServiceRow({
           runtime={runtime}
           disconnected={disconnected}
           launchEnvironment={launchEnvironment}
+          browserListener={browserListener}
         />
       </div>
       {runtime?.lastError && (
@@ -154,6 +162,17 @@ export function ServicesSection({
         ? 2_000
         : false,
   })
+  const hasRunningServices =
+    !runtimeQuery.isError &&
+    !runtimeQuery.isPaused &&
+    runtimeQuery.data?.services.some((runtime) => runtime.status === "RUNNING")
+  const ports = useQuery({
+    queryKey: portKeys.development(),
+    queryFn: ({ signal }) => fetchDevelopmentPorts(undefined, signal),
+    enabled: !!hasRunningServices,
+    retry: false,
+    refetchInterval: hasRunningServices ? 5_000 : false,
+  })
   const projectMutation = useMutation({
     mutationFn: (operation: "start" | "stop") =>
       operateProject(projectId, operation, launchEnvironment),
@@ -186,6 +205,34 @@ export function ServicesSection({
   const runtimes = new Map(
     runtimeQuery.data?.services.map((runtime) => [runtime.serviceId, runtime])
   )
+  const browserListeners = new Map<string, DevelopmentPort>()
+  if (
+    hasRunningServices &&
+    !ports.isError &&
+    !ports.isPaused &&
+    ports.isFetchedAfterMount
+  ) {
+    for (const listener of ports.data?.listeners ?? []) {
+      const owner = listener.ownership
+      if (
+        owner.kind !== "MANAGED" ||
+        owner.projectId !== projectId ||
+        !managedServiceBrowserUrl(listener)
+      )
+        continue
+      const runtime = runtimes.get(owner.serviceId)
+      if (
+        runtime?.status !== "RUNNING" ||
+        runtime.executionId !== owner.executionId
+      )
+        continue
+      if (
+        !browserListeners.has(owner.serviceId) ||
+        listener.port === runtime.configuredPort
+      )
+        browserListeners.set(owner.serviceId, listener)
+    }
+  }
   const summary = runtimeQuery.data?.summary
   return (
     <section
@@ -310,6 +357,7 @@ export function ServicesSection({
               runtime={runtimes.get(service.id)}
               disconnected={runtimeQuery.isError}
               launchEnvironment={launchEnvironment}
+              browserListener={browserListeners.get(service.id)}
             />
           ))}
         </div>

@@ -7,6 +7,8 @@ import type { TerminalSession } from "@/lib/contracts/terminals"
 import { attachmentTicket } from "@/lib/terminals/browser-client"
 import { usePreferences } from "@/lib/preferences"
 
+const restoringMessage = "Terminal display is restoring. Wait before typing."
+
 function base64(bytes: Uint8Array) {
   let text = ""
   for (let index = 0; index < bytes.length; index += 0x8000)
@@ -51,7 +53,6 @@ export function TerminalSurface({
     let resizeTimer: ReturnType<typeof setTimeout> | undefined
     let retries = 0
     let replayThrough = 0
-    let replayed = 0
     const cancellation = new AbortController()
     const disposables: Array<{ dispose(): void }> = []
     const observer = new ResizeObserver(() => {
@@ -68,6 +69,7 @@ export function TerminalSurface({
       ([xterm, addon]) => {
         if (disposed || !container.current) return
         terminal = new xterm.Terminal({
+          disableStdin: true,
           cursorBlink: terminalCursorBlink,
           cursorStyle: terminalCursorStyle,
           convertEol: false,
@@ -121,9 +123,14 @@ export function TerminalSurface({
             void navigator.clipboard
               .readText()
               .then((value) => {
-                if (!disposed && allowPaste(value) && attachmentId) {
-                  terminal?.paste(value)
-                  terminal?.focus()
+                if (
+                  !disposed &&
+                  terminal &&
+                  !terminal.options.disableStdin &&
+                  allowPaste(value)
+                ) {
+                  terminal.paste(value)
+                  terminal.focus()
                 }
               })
               .catch(() => setError("Clipboard access was denied."))
@@ -173,10 +180,6 @@ export function TerminalSurface({
         disposables.push(
           terminal.onData((data) => {
             if (socket?.readyState !== WebSocket.OPEN || !attachmentId) return
-            if (replayed < replayThrough) {
-              setError("Terminal display is restoring. Wait before typing.")
-              return
-            }
             if (socket.bufferedAmount > 128 * 1024) {
               setError("Terminal input queue is full. Input was not sent.")
               return
@@ -236,10 +239,12 @@ export function TerminalSurface({
                 replayThrough = message.restoration?.gap
                   ? 0
                   : (message.restoration?.latestSequence ?? 0)
-                replayed = 0
-                setError(undefined)
-                terminal?.reset()
-                terminal?.clear()
+                if (!terminal) return
+                // Historical output can contain queries that make xterm emit replies.
+                terminal.options.disableStdin = replayThrough > 0
+                setError(replayThrough > 0 ? restoringMessage : undefined)
+                terminal.reset()
+                terminal.clear()
                 resize()
                 if (message.restoration?.gap)
                   terminal?.writeln(
@@ -257,7 +262,6 @@ export function TerminalSurface({
                     connection.readyState !== WebSocket.OPEN
                   )
                     return
-                  replayed = message.sequence ?? 0
                   connection.send(
                     JSON.stringify({
                       v: 1,
@@ -266,6 +270,17 @@ export function TerminalSurface({
                       sequence: message.sequence,
                     })
                   )
+                  if (
+                    replayThrough > 0 &&
+                    message.sequence === replayThrough &&
+                    terminal
+                  ) {
+                    replayThrough = 0
+                    terminal.options.disableStdin = false
+                    setError((current) =>
+                      current === restoringMessage ? undefined : current
+                    )
+                  }
                 })
               } else if (message.type === "exit") {
                 terminal?.writeln("\r\n\x1b[90m[Terminal exited]\x1b[0m")
@@ -274,6 +289,7 @@ export function TerminalSurface({
             })
             connection.addEventListener("close", (event) => {
               attachmentId = undefined
+              if (terminal) terminal.options.disableStdin = true
               if (disposed || event.code === 1000) return
               if (event.reason === "TERMINAL_ALREADY_ATTACHED")
                 setError(

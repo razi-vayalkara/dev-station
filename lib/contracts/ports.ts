@@ -123,6 +123,13 @@ const portEndpointSchema = localListenerSchema
 
 export const portSelectionIdSchema = z.string().regex(/^[a-f0-9]{64}$/)
 
+export const openPortBrowserSchema = z.strictObject({
+  listenerId: portSelectionIdSchema,
+})
+export const openPortBrowserResponseSchema = successEnvelopeSchema(
+  z.object({ opened: z.literal(true) })
+)
+
 export const developmentPortSchema = z
   .object({
     id: portSelectionIdSchema,
@@ -180,3 +187,29 @@ export const developmentPortResponseSchema = successEnvelopeSchema(
 )
 
 export type DevelopmentPort = z.infer<typeof developmentPortSchema>
+
+export function managedServiceBrowserUrl(listener: DevelopmentPort) {
+  if (listener.ownership.kind !== "MANAGED") return null
+  if (listener.webUrl) return listener.webUrl
+  const tcp = listener.endpoints.filter(
+    (endpoint) => endpoint.protocol === "TCP"
+  )
+  if (
+    tcp.some(
+      (endpoint) =>
+        endpoint.addressFamily === "IPV4" &&
+        ["127.0.0.1", "0.0.0.0"].includes(endpoint.localAddress)
+    )
+  )
+    return `http://127.0.0.1:${listener.port}/`
+  if (
+    tcp.some(
+      (endpoint) =>
+        endpoint.addressFamily === "IPV6" &&
+        endpoint.scopeId === 0 &&
+        ["::1", "::"].includes(endpoint.localAddress)
+    )
+  )
+    return `http://[::1]:${listener.port}/`
+  return null
+}

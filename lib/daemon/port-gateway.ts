@@ -2,6 +2,8 @@ import type { z } from "zod"
 
 import {
   developmentPortResponseSchema,
+  openPortBrowserResponseSchema,
+  openPortBrowserSchema,
   portInspectionResponseSchema,
   portInventoryResponseSchema,
   portNumberSchema,
@@ -19,6 +21,7 @@ export type PortGatewayOperation =
   | { kind: "inventory" }
   | { kind: "development"; port?: string }
   | { kind: "inspection"; port: string }
+  | { kind: "open-browser" }
   | { kind: "termination" }
 
 function failure(code: string, message: string, status: number) {
@@ -63,7 +66,8 @@ export async function handlePortGateway(
   environment: Environment = process.env,
   fetchImplementation: DaemonFetch = fetch
 ): Promise<Response> {
-  const mutation = operation.kind === "termination"
+  const mutation =
+    operation.kind === "termination" || operation.kind === "open-browser"
   if (request.method !== (mutation ? "POST" : "GET"))
     return failure(
       "METHOD_NOT_ALLOWED",
@@ -92,7 +96,7 @@ export async function handlePortGateway(
       )
     port = parsed.data
   }
-  let confirmationId: string | undefined
+  let mutationId: string | undefined
   if (mutation) {
     if (
       request.headers.get("content-type")?.split(";", 1)[0] !==
@@ -103,10 +107,10 @@ export async function handlePortGateway(
         "Content-Type must be application/json.",
         400
       )
-    const parsed = await parseBoundedJson(
-      request,
-      terminationConfirmationSchema
-    )
+    const parsed =
+      operation.kind === "open-browser"
+        ? await parseBoundedJson(request, openPortBrowserSchema)
+        : await parseBoundedJson(request, terminationConfirmationSchema)
     if (!parsed) {
       return failure(
         "INVALID_REQUEST",
@@ -117,10 +121,15 @@ export async function handlePortGateway(
     if (!parsed.success)
       return failure(
         "VALIDATION_ERROR",
-        "The termination confirmation is invalid.",
+        operation.kind === "open-browser"
+          ? "A valid listener identifier is required."
+          : "The termination confirmation is invalid.",
         400
       )
-    confirmationId = parsed.data.confirmationId
+    mutationId =
+      "listenerId" in parsed.data
+        ? parsed.data.listenerId
+        : parsed.data.confirmationId
   }
   let client: DaemonClient
   try {
@@ -152,8 +161,11 @@ export async function handlePortGateway(
     } else if (operation.kind === "inspection") {
       result = await client.inspectPort(port!, request.signal)
       schema = portInspectionResponseSchema
+    } else if (operation.kind === "open-browser") {
+      result = await client.openPortBrowser(mutationId!, request.signal)
+      schema = openPortBrowserResponseSchema
     } else {
-      result = await client.terminatePort(confirmationId!, request.signal)
+      result = await client.terminatePort(mutationId!, request.signal)
       schema = portTerminationResponseSchema
     }
     const parsed = schema.safeParse(result)
@@ -196,6 +208,7 @@ export async function handlePortGateway(
         ? 403
         : [
               "PORT_INSPECTION_FAILED",
+              "DESKTOP_LAUNCH_FAILED",
               "TERMINATION_TIMEOUT",
               "TERMINATION_UNVERIFIED",
             ].includes(code)
@@ -204,6 +217,8 @@ export async function handlePortGateway(
     const messages: Record<string, string> = {
       INVALID_PORT: "Port must be an integer from 1 through 65535.",
       PORT_INSPECTION_FAILED: "Local listener inspection failed.",
+      DESKTOP_LAUNCH_FAILED:
+        "Windows could not open the service in the default browser.",
       CONFIRMATION_INVALID:
         "The confirmation is invalid. Inspect the port again.",
       CONFIRMATION_EXPIRED: "The confirmation expired. Inspect the port again.",
@@ -222,7 +237,10 @@ export async function handlePortGateway(
     }
     return failure(
       code,
-      messages[code] ?? "The daemon could not complete the port operation.",
+      (code === "LISTENER_CHANGED" && operation.kind === "open-browser"
+        ? "The service web address is no longer available."
+        : messages[code]) ??
+        "The daemon could not complete the port operation.",
       status
     )
   }
