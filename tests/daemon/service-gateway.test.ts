@@ -39,3 +39,30 @@ test("service gateway validates upstream contracts and preserves safe statuses",
   assert.equal(missing.status, 404)
   assert.doesNotMatch(JSON.stringify(await missing.json()), /internal/)
 })
+
+test("discovered run accepts only a reviewed command at the fixed same-origin mutation route", async () => {
+  const route = `/projects/${projectId}/services/${serviceId}/discovery/run`
+  const input = { commandId: "b".repeat(64), review: "c".repeat(64), confirmationId: serviceId }
+  const operation = { kind: "discovered-run", projectId, serviceId } as const
+  const headers = { "X-DevStation-CSRF": "1", "Content-Type": "application/json", Origin: "http://127.0.0.1:7700" }
+  let requests = 0
+  const upstream: DaemonFetch = async (url, init) => {
+    requests++
+    assert.equal(String(url), `http://127.0.0.1:7701${route}`)
+    assert.equal(init?.method, "POST")
+    assert.deepEqual(JSON.parse(String(init?.body)), input)
+    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${token}`)
+    return Response.json({ ok: false, error: { code: "STALE_DISCOVERED_COMMAND", message: "internal" } }, { status: 409 })
+  }
+  const post = (body: unknown, requestHeaders: HeadersInit = headers) => handleServiceGateway(
+    localRequest(`http://127.0.0.1:7700/api${route}`, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) }),
+    operation, environment, upstream
+  )
+  assert.equal((await post({ ...input, cwd: "C:\\Work" })).status, 400)
+  assert.equal((await post(input, { ...headers, Origin: "http://localhost:7700" })).status, 403)
+  assert.equal((await post(input, { "Content-Type": "application/json" })).status, 403)
+  const stale = await post(input)
+  assert.equal(stale.status, 409)
+  assert.equal((await stale.json()).error.code, "STALE_DISCOVERED_COMMAND")
+  assert.equal(requests, 1)
+})

@@ -4,6 +4,7 @@ import { projectIdSchema, windowsAbsolutePathSchema } from "./projects.ts"
 import { serviceIdSchema } from "./services.ts"
 
 export const DISCOVERY_RESPONSE_BYTES = 256 * 1024
+export const DISCOVERED_RUN_STARTUP_MS = 4_000
 export const discoveryLimits = {
   technologies: 80,
   files: 100,
@@ -91,6 +92,7 @@ const command = z
     invocation: invocation.nullable(),
     preview: text(1024).nullable(),
     reason: text(180).nullable(),
+    powerShellReview: digest.optional(),
   })
   .superRefine((value, context) => {
     if (
@@ -152,6 +154,13 @@ export const discoveryResponseSchema = successEnvelopeSchema(
 )
 export type DiscoveryResult = z.infer<typeof discoveryResultSchema>
 export type DiscoveryCommand = z.infer<typeof command>
+
+export const discoveredRunInputSchema = z.strictObject({
+  commandId: digest,
+  review: digest,
+  confirmationId: z.uuid(),
+})
+export type DiscoveredRunInput = z.infer<typeof discoveredRunInputSchema>
 
 export const directoryDiscoveryInputSchema = z.strictObject({
   workingDirectory: windowsAbsolutePathSchema,

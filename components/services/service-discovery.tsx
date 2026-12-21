@@ -1,10 +1,22 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
-import { Code2, Copy, FileCode2, RefreshCw } from "lucide-react"
-import { useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { Code2, Copy, FileCode2, Play, RefreshCw } from "lucide-react"
+import { useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog"
+import { useTerminalPanel } from "@/components/terminals/terminal-panel-provider"
 import type {
   DiscoveryCommand,
   DiscoveryResult,
@@ -12,8 +24,11 @@ import type {
 import {
   discoveryKey,
   fetchDiscovery,
+  runDiscoveredCommand,
 } from "@/lib/services/discovery-browser-client"
 import { ServiceApiError } from "@/lib/services/browser-client"
+import { terminalKeys } from "@/lib/terminals/browser-client"
+import type { TerminalSession } from "@/lib/contracts/terminals"
 
 const categories = ["all", "configured", "declared", "suggested"] as const
 const categoryLabels: Record<string, string> = {
@@ -57,7 +72,19 @@ const label = (value: string) => value.charAt(0).toUpperCase() + value.slice(1)
 const scopeLabel = (value: "service" | "workspace") =>
   value === "service" ? "Service" : "Workspace"
 
-function CommandList({ commands }: { commands: DiscoveryCommand[] }) {
+function CommandList({
+  commands,
+  workingDirectory,
+  onRun,
+  launchDisabled,
+  launchError,
+}: {
+  commands: DiscoveryCommand[]
+  workingDirectory: string
+  onRun: (command: DiscoveryCommand) => void
+  launchDisabled: boolean
+  launchError: string
+}) {
   const [filter, setFilter] = useState<(typeof categories)[number]>("all")
   const [search, setSearch] = useState("")
   const [copyStatus, setCopyStatus] = useState("")
@@ -123,6 +150,11 @@ function CommandList({ commands }: { commands: DiscoveryCommand[] }) {
       {filtered.length === 0 && (
         <p className="text-sm text-muted-foreground">No matching commands.</p>
       )}
+      {launchError && (
+        <p role="alert" className="text-sm text-destructive">
+          {launchError}
+        </p>
+      )}
       <ul className="min-w-0 divide-y">
         {filtered.map((command) => (
           <li
@@ -158,6 +190,68 @@ function CommandList({ commands }: { commands: DiscoveryCommand[] }) {
                 </p>
               )}
             </div>
+            {command.powerShellReview && (
+              <AlertDialog key={command.powerShellReview}>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    disabled={launchDisabled}
+                    aria-label={`Run ${command.name} in PowerShell`}
+                    title="Run in PowerShell"
+                  >
+                    <Play aria-hidden="true" />
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Run this npm script?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      npm runs code from this project, including any applicable
+                      lifecycle scripts.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <dl className="grid gap-1 text-sm [overflow-wrap:anywhere]">
+                    <dt className="text-muted-foreground">Command</dt>
+                    <dd>
+                      <code>
+                        <bdi>npm run {command.task}</bdi>
+                      </code>
+                    </dd>
+                    <dt className="text-muted-foreground">Working directory</dt>
+                    <dd>
+                      <code>
+                        <bdi>{workingDirectory}</bdi>
+                      </code>
+                    </dd>
+                    <dt className="text-muted-foreground">Source</dt>
+                    <dd>
+                      <code>
+                        <bdi>{command.source}</bdi>
+                      </code>
+                    </dd>
+                  </dl>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel asChild>
+                      <Button type="button" variant="outline">
+                        Cancel
+                      </Button>
+                    </AlertDialogCancel>
+                    <AlertDialogAction asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={launchDisabled}
+                        onClick={() => onRun(command)}
+                      >
+                        Run in PowerShell
+                      </Button>
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
             {command.preview && (
               <Button
                 type="button"
@@ -280,17 +374,26 @@ function TechnologyEvidence({ result }: { result: DiscoveryResult }) {
 
 export function ServiceDiscovery({
   projectId,
+  projectName,
   serviceId,
+  workingDirectory,
   projectRevision,
   serviceRevision,
   refreshConfiguration,
 }: {
   projectId: string
+  projectName: string
   serviceId: string
+  workingDirectory: string
   projectRevision: string
   serviceRevision: string
   refreshConfiguration: () => Promise<unknown>
 }) {
+  const client = useQueryClient()
+  const panel = useTerminalPanel()
+  const submitting = useRef(false)
+  const [running, setRunning] = useState(false)
+  const [launchError, setLaunchError] = useState("")
   const [rescanning, setRescanning] = useState(false)
   const query = useQuery({
     queryKey: discoveryKey(
@@ -328,6 +431,57 @@ export function ServiceDiscovery({
     }
   }
   const pending = rescanning || query.isFetching
+  async function run(command: DiscoveryCommand) {
+    if (!command.powerShellReview || submitting.current || pending) return
+    submitting.current = true
+    setRunning(true)
+    setLaunchError("")
+    try {
+      const session = await runDiscoveredCommand(projectId, serviceId, {
+        commandId: command.id,
+        review: command.powerShellReview,
+        confirmationId: crypto.randomUUID(),
+      })
+      await client.cancelQueries({ queryKey: terminalKeys.all })
+      client.setQueryData<TerminalSession[]>(terminalKeys.all, (previous) => [
+        session,
+        ...(previous ?? []).filter(({ id }) => id !== session.id),
+      ])
+      panel.setSelected(session.id)
+      panel.openPanel({ id: projectId, name: projectName })
+    } catch (error) {
+      const code = error instanceof ServiceApiError ? error.code : undefined
+      if (
+        !code ||
+        [
+          "INVALID_RESPONSE",
+          "INVALID_UPSTREAM_RESPONSE",
+          "DAEMON_UNAVAILABLE",
+          "INTERNAL_ERROR",
+        ].includes(code)
+      )
+        setLaunchError(
+          "The launch result is unavailable. Check the terminal list before trying again."
+        )
+      else if (error instanceof Error) setLaunchError(error.message)
+      if (
+        code &&
+        [
+          "STALE_DISCOVERED_COMMAND",
+          "PROJECT_ROOT_CHANGED",
+          "DIRECTORY_NOT_FOUND",
+          "INVALID_SERVICE_DIRECTORY",
+          "SERVICE_NOT_FOUND",
+        ].includes(code)
+      ) {
+        await Promise.all([refreshConfiguration(), query.refetch()])
+      }
+    } finally {
+      void client.invalidateQueries({ queryKey: terminalKeys.all })
+      submitting.current = false
+      setRunning(false)
+    }
+  }
   return (
     <>
       <section
@@ -377,7 +531,13 @@ export function ServiceDiscovery({
       </section>
       {result && (
         <>
-          <CommandList commands={result.commands} />
+          <CommandList
+            commands={result.commands}
+            workingDirectory={workingDirectory}
+            onRun={(command) => void run(command)}
+            launchDisabled={running || pending}
+            launchError={launchError}
+          />
           <section
             className="grid min-w-0 gap-3 border-t pt-5"
             aria-labelledby="discovery-files"

@@ -91,7 +91,8 @@ export class ManifestReader {
 
   async verifyServiceDirectory() {
     try {
-      await this.verifyPath(this.service, true)
+      const info = await this.verifyPath(this.service, true)
+      return `${info.dev}:${info.ino}`
     } catch (error) {
       this.check()
       if (error instanceof FilesystemError) throw error
