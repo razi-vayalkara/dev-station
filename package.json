@@ -1,6 +1,6 @@
 {
-  "name": "next",
-  "version": "0.1.0",
+  "name": "local-station",
+  "version": "0.1.1",
   "license": "MIT",
   "type": "module",
   "private": true,

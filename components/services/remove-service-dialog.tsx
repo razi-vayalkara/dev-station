@@ -87,7 +87,7 @@ export function RemoveServiceDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {service.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            This removes only the DevStation service configuration. It does not
+            This removes only the Local Station service configuration. It does not
             delete source files, the working directory, or the project
             registration.
           </AlertDialogDescription>

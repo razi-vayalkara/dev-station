@@ -70,7 +70,7 @@ export function MainWorkspaceHeader({
           ? (projectName ?? "Project")
           : activeModule === "projects"
             ? "Home"
-            : "DevStation"
+            : "Local Station"
 
   return (
     <header

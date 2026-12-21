@@ -1,4 +1,4 @@
-# DevStation Design System
+# Local Station Design System
 
 ## Service command editors
 
@@ -28,7 +28,7 @@ The flat service details workspace places Technology Stack, Available Commands a
 
 ## Home welcome presentation
 
-The Home route centers the full, left-aligned welcome column in the available main scroll area, whose height changes with the bottom workspace. Auto margins consume free space when the welcome group fits and collapse when space is short, allowing scrolling from the heading. Its DevStation introduction, Start links, and Recent rows use semantic foreground and muted colors, compact Lucide icons, and visible focus rings. The Create Project and Add Existing Project controls are buttons with lightweight text-action styling. Recent links show the current project name and a truncated monospace root path. The rail begins with a House icon labeled Home; DevStation branding remains in the contextual sidebar. Home adds no dashboard cards, decorative illustration, or second project listing.
+The Home route centers the full, left-aligned welcome column in the available main scroll area, whose height changes with the bottom workspace. Auto margins consume free space when the welcome group fits and collapse when space is short, allowing scrolling from the heading. Its Local Station introduction, Start links, and Recent rows use semantic foreground and muted colors, compact Lucide icons, and visible focus rings. The Create Project and Add Existing Project controls are buttons with lightweight text-action styling. Recent links show the current project name and a truncated monospace root path. The rail begins with a House icon labeled Home; Local Station branding remains in the contextual sidebar. Home adds no dashboard cards, decorative illustration, or second project listing.
 
 ## Application shell
 

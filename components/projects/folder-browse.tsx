@@ -87,7 +87,7 @@ export function FolderBrowse({ value, projectRoot, projectId, onSelect, disabled
       </div>}
       {error && <div className="col-span-2 flex flex-wrap items-center gap-2">
         <p role="alert" className="text-xs text-destructive">{error}</p>
-        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { setError(""); setExplorer(true) }}>Use DevStation Explorer</Button>
+        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={() => { setError(""); setExplorer(true) }}>Use Local Station Explorer</Button>
       </div>}
       {explorer && <DirectorySelector open initialPath={value || projectRoot || ""} onOpenChange={setExplorer} onSelect={onSelect} restoreFocus={restoreFocus} />}
     </>

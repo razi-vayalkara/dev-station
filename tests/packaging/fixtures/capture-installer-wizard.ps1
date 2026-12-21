@@ -7,10 +7,10 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'Capture the production wizard on a disposable hosted Windows runner.'
 }
-$installer = Join-Path $ArtifactDirectory 'DevStation-Setup-x64.exe'
+$installer = Join-Path $ArtifactDirectory 'LocalStation-Setup-x64.exe'
 $inventory = Get-Content -LiteralPath (Join-Path $ArtifactDirectory 'SHA256SUMS.txt') -Raw
 $digest = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($inventory -cnotmatch "(?m)^$digest  DevStation-Setup-x64\.exe\r?$") {
+if ($inventory -cnotmatch "(?m)^$digest  LocalStation-Setup-x64\.exe\r?$") {
     throw 'The wizard capture input failed its installer hash check.'
 }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
@@ -127,7 +127,7 @@ try {
     if (-not $parent.WaitForExit(3000)) {
         $children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($parent.Id)")
         foreach ($child in $children) {
-            if ($child.Name -like 'DevStation-Setup-x64*.tmp') {
+            if ($child.Name -like 'LocalStation-Setup-x64*.tmp') {
                 $process = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
                 if ($process -and $process.StartTime -ge $parent.StartTime) { $process.Kill() }
             }

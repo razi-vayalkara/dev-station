@@ -87,7 +87,7 @@ export function RuntimeShutdown() {
       if (response.status !== 202) throw new Error()
       setStopping(true)
       setOpen(false)
-      setStatus("DevStation is shutting down.")
+      setStatus("Local Station is shutting down.")
     } catch {
       setPreview(undefined)
       setStatus(
@@ -116,7 +116,7 @@ export function RuntimeShutdown() {
         disabled={busy || stopping}
         onClick={() => void loadPreview()}
       >
-        Shut down DevStation
+        Shut down Local Station
       </Button>
       {!open && status && (
         <p className="text-sm text-muted-foreground" role="status">
@@ -126,7 +126,7 @@ export function RuntimeShutdown() {
       <AlertDialog open={open} onOpenChange={closeDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Shut down DevStation?</AlertDialogTitle>
+            <AlertDialogTitle>Shut down Local Station?</AlertDialogTitle>
             <AlertDialogDescription>
               Shutdown stops managed services and closes PowerShell sessions.
             </AlertDialogDescription>

@@ -79,7 +79,7 @@ export function RemoveProjectDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {project.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            Removing this project from DevStation does not delete its source
+            Removing this project from Local Station does not delete its source
             files or local project directory.
           </AlertDialogDescription>
         </AlertDialogHeader>

@@ -29,7 +29,7 @@ test("Home is the first rail action and stays active on project routes", async (
   ])
   assert.match(rail, /label: "Home"/)
   assert.match(rail, /icon: House/)
-  assert.doesNotMatch(rail, /Terminal|FolderOpen|DevStation Projects/)
+  assert.doesNotMatch(rail, /Terminal|FolderOpen|Local Station Projects/)
   assert.match(routes, /pathname\.startsWith\("\/projects\/"\)/)
   assert.match(header, /\? "Home"/)
 })

@@ -1,4 +1,4 @@
-# DevStation Architecture
+# Local Station Architecture
 
 ## Smart service configuration
 
@@ -72,7 +72,7 @@ The baseline versions and conventions are intentionally preserved:
 
 ## Target system boundaries
 
-DevStation has three primary runtime boundaries:
+Local Station has three primary runtime boundaries:
 
 1. **Web application:** Next.js renders the UI, exposes local application HTTP endpoints where appropriate, reads and writes durable product data, and connects to the daemon.
 2. **PostgreSQL:** Prisma-backed durable configuration for projects, services, and preferences. It does not own live process or terminal handles.

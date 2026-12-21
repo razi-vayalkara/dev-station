@@ -38,7 +38,7 @@ async function request<T>(
   } catch {
     throw new RuntimeApiError(
       "INVALID_RESPONSE",
-      "DevStation returned an invalid response."
+      "Local Station returned an invalid response."
     )
   }
   if (!response.ok) {
@@ -52,7 +52,7 @@ async function request<T>(
   if (!parsed.success)
     throw new RuntimeApiError(
       "INVALID_RESPONSE",
-      "DevStation returned an invalid response."
+      "Local Station returned an invalid response."
     )
   return parsed.data
 }

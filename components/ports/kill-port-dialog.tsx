@@ -207,7 +207,7 @@ export function KillPortDialog({ initialPort }: { initialPort?: number }) {
         <DialogHeader>
           <DialogTitle>Inspect and stop a port owner</DialogTitle>
           <DialogDescription>
-            Inspecting is read-only. DevStation terminates only the exact
+            Inspecting is read-only. Local Station terminates only the exact
             process identity you confirm.
           </DialogDescription>
         </DialogHeader>
@@ -389,7 +389,7 @@ export function KillPortDialog({ initialPort }: { initialPort?: number }) {
               <AlertDialogDescription>
                 {choice?.ownership.kind === "MANAGED"
                   ? `${choice.ownership.projectName} / ${choice.ownership.serviceName} and every process in its owned Job will stop. Other ports from that execution may close.`
-                  : `${choice?.process.name ?? "The process"} (PID ${choice?.process.pid ?? "unknown"}) is not managed by DevStation. Forced termination may close its other listeners and lose unsaved state.`}
+                  : `${choice?.process.name ?? "The process"} (PID ${choice?.process.pid ?? "unknown"}) is not managed by Local Station. Forced termination may close its other listeners and lose unsaved state.`}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

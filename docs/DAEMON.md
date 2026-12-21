@@ -44,7 +44,7 @@ The x64 .NET Framework 4.x build produces `dist/daemon/windows/DevStation.Folder
 
 One request is admitted globally before project lookup, path inspection or helper launch. There is no queue. The 120-second deadline includes lookup, dialog and selection validation. Browser disconnect, explicit cancellation, and daemon shutdown cancel the operation. The daemon closes the helper's control pipe and requests termination. The helper also exits on control-pipe EOF if its daemon disappears. Admission stays occupied until child close and any in-flight validation settle. The browser can cancel immediately and ignores results from obsolete requests. No project or service lifecycle lock is held while browsing.
 
-DevStation's independent Node.js daemon provides authenticated health, readiness, project registration, bounded directory browsing, managed service lifecycle control, and local listener inspection and termination.
+Local Station's independent Node.js daemon provides authenticated health, readiness, project registration, bounded directory browsing, managed service lifecycle control, and local listener inspection and termination.
 
 ## Local configuration
 
@@ -192,7 +192,7 @@ The viewer loads the JSON snapshot and opens the fixed `/logs/stream` gateway wi
 
 Hono's generic finite request timeout remains enabled for ordinary routes. Log snapshots and SSE use the dedicated establishment deadline. Snapshots finish as bounded JSON responses. An established SSE response uses bounded subscribers, heartbeat, abort handling, and shutdown cleanup. The web gateway applies its establishment deadline through upstream response headers for SSE and through bounded JSON reads for snapshots. The HTTP owner then forwards SSE incrementally and propagates browser cancellation.
 
-The service log viewer is read-only. Pause and Clear View are local presentation controls and do not pause the process, stop pipe consumption, delete daemon history, reset sequences, or affect another tab. Copy operates only after an explicit action. Managed applications can print secrets or personal data; DevStation filters its own known credentials from child environments and internal diagnostics but does not claim comprehensive redaction of application output. Review copied logs before sharing.
+The service log viewer is read-only. Pause and Clear View are local presentation controls and do not pause the process, stop pipe consumption, delete daemon history, reset sequences, or affect another tab. Copy operates only after an explicit action. Managed applications can print secrets or personal data; Local Station filters its own known credentials from child environments and internal diagnostics but does not claim comprehensive redaction of application output. Review copied logs before sharing.
 
 ## Windows listener inspection and termination
 

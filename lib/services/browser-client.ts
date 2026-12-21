@@ -41,7 +41,7 @@ export async function requestService<T>(
   } catch {
     throw new ServiceApiError(
       "INVALID_RESPONSE",
-      "DevStation returned an invalid response."
+      "Local Station returned an invalid response."
     )
   }
   if (!response.ok) {
@@ -55,7 +55,7 @@ export async function requestService<T>(
   if (!parsed.success)
     throw new ServiceApiError(
       "INVALID_RESPONSE",
-      "DevStation returned an invalid response."
+      "Local Station returned an invalid response."
     )
   return parsed.data
 }

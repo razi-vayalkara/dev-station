@@ -99,7 +99,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             LogFailure("FAILURE", error);
             if (error is IOException or UnauthorizedAccessException or OperationCanceledException or
                 System.ComponentModel.Win32Exception or JsonException or HttpRequestException or InvalidOperationException)
-                throw new LauncherException("STARTUP_FAILED", "DevStation could not start its verified web and daemon processes.", error);
+                throw new LauncherException("STARTUP_FAILED", "Local Station could not start its verified web and daemon processes.", error);
             throw;
         }
         finally
@@ -130,12 +130,12 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         }
 
         if (unexpected)
-            throw new LauncherException("RUNTIME_EXIT", "A DevStation runtime process exited unexpectedly.");
+            throw new LauncherException("RUNTIME_EXIT", "A Local Station runtime process exited unexpectedly.");
 
         void CheckMaintenance()
         {
             if (!probe && MaintenanceChannel.BlocksActivation(configuration, identity))
-                throw new LauncherException("MAINTENANCE_PENDING", "DevStation maintenance is in progress. Complete Setup before launching.");
+                throw new LauncherException("MAINTENANCE_PENDING", "Local Station maintenance is in progress. Complete Setup before launching.");
             configuration.LoadSqlite(identity);
         }
     }
@@ -300,13 +300,13 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                 Text(data.GetProperty("diagnostics"), "instanceId") != daemonInstance ||
                 !package.MatchesBuild(data.GetProperty("diagnostics").GetProperty("build")) ||
                 !package.MatchesBuild(data.GetProperty("webRuntime").GetProperty("build")))
-                throw new LauncherException("WEB_STATUS", "DevStation web did not report the current daemon and build.");
+                throw new LauncherException("WEB_STATUS", "Local Station web did not report the current daemon and build.");
             EnterStage("WEB_HOME");
             await RequireHomeAsync(budget.Token);
             EnterStage("WEB_ASSET");
             using var asset = await web.Http.GetAsync(package.Asset, budget.Token);
             if (!asset.IsSuccessStatusCode || asset.Content.Headers.ContentLength == 0)
-                throw new LauncherException("WEB_UNAVAILABLE", "DevStation could not load its packaged web assets.");
+                throw new LauncherException("WEB_UNAVAILABLE", "Local Station could not load its packaged web assets.");
         }
     }
 
@@ -314,7 +314,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
     {
         using var home = await web!.Http.GetAsync("/projects", stop);
         if (!home.IsSuccessStatusCode || home.Content.Headers.ContentType?.MediaType != "text/html")
-            throw new LauncherException("WEB_UNAVAILABLE", "DevStation could not load its packaged web application.");
+            throw new LauncherException("WEB_UNAVAILABLE", "Local Station could not load its packaged web application.");
     }
 
     private async Task<Child> StartChildAsync(string role, int port, string[] arguments, CancellationToken stop)
@@ -369,7 +369,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             if (child.Process.Exited || child.Rpc?.Completion.IsCompleted == true)
             {
                 CheckPort(port);
-                throw new LauncherException("CHILD_EXIT", $"DevStation runtime exited before completing startup on port {port}.");
+                throw new LauncherException("CHILD_EXIT", $"Local Station runtime exited before completing startup on port {port}.");
             }
             await Task.WhenAny(pending, Task.Delay(100, stop));
             stop.ThrowIfCancellationRequested();
@@ -385,7 +385,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         var diagnostics = await ReadHttpAsync(child, "system/diagnostics", token, stop);
         if (Text(live, "status") != "live" || Text(diagnostics, "nodeVersion") != "v" + RuntimePackage.NodeVersion ||
             Text(diagnostics, "instanceId") != daemonInstance || !package.MatchesBuild(diagnostics.GetProperty("build")))
-            throw new LauncherException("DAEMON_IDENTITY", "DevStation daemon readiness did not match this runtime generation.");
+            throw new LauncherException("DAEMON_IDENTITY", "Local Station daemon readiness did not match this runtime generation.");
 
         EnterStage("DATABASE_READY");
         try
@@ -405,7 +405,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-        throw new LauncherException("DATABASE_NOT_READY", "DevStation could not reach its configured PostgreSQL database within the readiness deadline.");
+        throw new LauncherException("DATABASE_NOT_READY", "Local Station could not reach its configured PostgreSQL database within the readiness deadline.");
     }
 
     private static async Task<JsonElement> ReadHttpAsync(Child child, string path, string? token, CancellationToken stop)
@@ -532,7 +532,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         {
             TrySetPhase("uncertain");
             store.Log("CLEANUP_UNCERTAIN", daemon?.Process.Pid ?? 0, web?.Process.Pid ?? 0);
-            _ = Task.Run(() => notify("DevStation could not verify process cleanup. Restart is blocked until its owned jobs are empty."));
+            _ = Task.Run(() => notify("Local Station could not verify process cleanup. Restart is blocked until its owned jobs are empty."));
             while (!empty)
             {
                 ForceIfOwned(web);
@@ -551,7 +551,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
         }
         catch (System.ComponentModel.Win32Exception) { store.Log("LISTENER_CHECK_FAILED"); }
         if (maintenanceShutdownAccepted && result != "GRACEFUL_CLEANUP_VERIFIED")
-            throw new LauncherException("SHUTDOWN_NOT_CLEAN", "DevStation could not shut down cleanly for Setup.");
+            throw new LauncherException("SHUTDOWN_NOT_CLEAN", "Local Station could not shut down cleanly for Setup.");
         store.Clear();
         if (probe && (forced || !webGraceful || !daemonGraceful ||
             TcpOwnership.PortOccupied(record.WebPort) || TcpOwnership.PortOccupied(record.DaemonPort)))
@@ -678,9 +678,9 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
                 if (target is null) await Task.Delay(75, start.Token);
             } while (target is null);
             if (target.Session != identity.Session)
-                throw new LauncherException("OTHER_SESSION", "DevStation is open in another Windows session for this account.");
+                throw new LauncherException("OTHER_SESSION", "Local Station is open in another Windows session for this account.");
             if (target.Phase is "stopping" or "uncertain")
-                throw new LauncherException("SHUTDOWN_IN_PROGRESS", "DevStation is still cleaning up. Open it again after shutdown completes.");
+                throw new LauncherException("SHUTDOWN_IN_PROGRESS", "Local Station is still cleaning up. Open it again after shutdown completes.");
             failure = "ACTIVATION_CONNECT_FAILED";
             using var pipe = new NamedPipeClientStream(".", target.ActivationPipe, PipeDirection.InOut, PipeOptions.Asynchronous);
             await pipe.ConnectAsync(start.Token);
@@ -695,13 +695,13 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
             await ControlChannel.WriteFrameAsync(pipe, new ReopenRequest(target.Generation, ProcessStamp.From(current)), responseDeadline.Token);
             var result = await ControlChannel.ReadFrameAsync<ReopenResponse>(pipe, responseDeadline.Token);
             if (result.Generation == target.Generation && result.Status == "opened") return;
-            throw new LauncherException("REOPEN_UNAVAILABLE", "DevStation is starting, stopping, or temporarily unavailable. Existing workloads are preserved.");
+            throw new LauncherException("REOPEN_UNAVAILABLE", "Local Station is starting, stopping, or temporarily unavailable. Existing workloads are preserved.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or
             System.ComponentModel.Win32Exception or JsonException)
         {
             store.Log(failure);
-            throw new LauncherException("REOPEN_FAILED", "DevStation could not verify the active controller. Try opening it again shortly.");
+            throw new LauncherException("REOPEN_FAILED", "Local Station could not verify the active controller. Try opening it again shortly.");
         }
     }
 
@@ -730,7 +730,7 @@ internal sealed class RuntimeController(LauncherConfiguration configuration, Run
     private static void CheckPort(int port)
     {
         if (TcpOwnership.PortOccupied(port))
-            throw new LauncherException("PORT_OCCUPIED", $"DevStation port {port} is occupied. Close the application using it and try again.");
+            throw new LauncherException("PORT_OCCUPIED", $"Local Station port {port} is occupied. Close the application using it and try again.");
     }
 
     private static string? Text(JsonElement item, string property) => item.ValueKind == JsonValueKind.Object &&

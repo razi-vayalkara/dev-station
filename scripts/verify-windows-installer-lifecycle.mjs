@@ -1413,7 +1413,7 @@ export async function verifyInstallerLifecycle({
             const response = await request(path)
             assert.equal(response.status, 200, `Installed route failed: ${path}`)
             const html = await response.text()
-            const source = html.match(/<img\b[^>]*\balt="DevStation"[^>]*\bsrc="([^"]+)"/)?.[1]
+            const source = html.match(/<img\b[^>]*\balt="Local Station"[^>]*\bsrc="([^"]+)"/)?.[1]
             assert.match(source ?? "", /^\/_next\/static\/media\/[^/?]+\.png$/)
             assert(!html.includes("/_next/image?"), `Optimizer used by installed route: ${path}`)
             logo ??= source
