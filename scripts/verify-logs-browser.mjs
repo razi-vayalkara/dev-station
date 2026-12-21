@@ -4212,7 +4212,7 @@ try {
     await waitFor(
       () =>
         evaluate(
-          "document.querySelector('#file-picker')?.textContent.includes('DevStation Explorer')"
+          "document.querySelector('#file-picker')?.textContent.includes('Local Station Explorer')"
         ),
       "default picker"
     )
@@ -4357,7 +4357,7 @@ try {
     await waitFor(
       () =>
         evaluate(
-          `${registrationText}.includes('Waiting for Windows') || ${registrationText}.includes('Use DevStation Explorer')`
+          `${registrationText}.includes('Waiting for Windows') || ${registrationText}.includes('Use Local Station Explorer')`
         ),
       "native picker request"
     )
@@ -4386,7 +4386,7 @@ try {
       } else {
         await waitFor(
           () =>
-            evaluate(`${registrationText}.includes('Use DevStation Explorer')`),
+            evaluate(`${registrationText}.includes('Use Local Station Explorer')`),
           "native picker fallback"
         )
       }
@@ -4398,7 +4398,7 @@ try {
     await navigate("/settings")
     await choose(
       "document.querySelector('#file-picker')",
-      "DevStation Explorer"
+      "Local Station Explorer"
     )
     await openRegistration()
     await press("Browse", registrationDialog)

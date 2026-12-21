@@ -339,7 +339,7 @@ async function connectChrome(origin) {
   await eventually(
     () =>
       evaluate(
-        "location.pathname === '/settings' && document.body?.innerText.includes('Shut down DevStation')"
+        "location.pathname === '/settings' && document.body?.innerText.includes('Shut down Local Station')"
       ),
     "packaged Settings control"
   )

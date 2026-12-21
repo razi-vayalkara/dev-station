@@ -287,8 +287,8 @@ function sandboxApi() {
 
 test("sandbox staging resumes approved bytes and rejects conflicting drafts, assets, and publication", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "devstation-release-test-"))
-  const exe = "DevStation-Setup-x64.exe"
-  const metadata = "DevStation-Setup-x64.build.json"
+  const exe = "LocalStation-Setup-x64.exe"
+  const metadata = "LocalStation-Setup-x64.build.json"
   context.after(async () => {
     await Promise.all(
       [exe, metadata, "SHA256SUMS.txt"].map((file) =>

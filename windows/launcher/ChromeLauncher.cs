@@ -36,7 +36,7 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
                 // Continue through verified registration and the fixed stable installation locations.
             }
         }
-        throw new LauncherException("CHROME_UNAVAILABLE", "Install a supported, Google-signed copy of Chrome and open DevStation again.");
+        throw new LauncherException("CHROME_UNAVAILABLE", "Install a supported, Google-signed copy of Chrome and open Local Station again.");
     }
 
     private static void CheckProfilePolicy()
@@ -47,7 +47,7 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
             using var registry = RegistryKey.OpenBaseKey(hive, view);
             using var policy = registry.OpenSubKey(PolicyPath);
             if (policy?.GetValue("UserDataDir") is not null)
-                throw new LauncherException("CHROME_PROFILE_POLICY", "Chrome policy redirects its user data directory. DevStation needs a dedicated Chrome profile.");
+                throw new LauncherException("CHROME_PROFILE_POLICY", "Chrome policy redirects its user data directory. Local Station needs a dedicated Chrome profile.");
         }
 
     }
@@ -77,7 +77,7 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
         SafePaths.Verify(Profile, directory: true);
         SafePaths.Verify(Executable);
         if (!GoogleSignature(Executable))
-            throw new LauncherException("CHROME_CHANGED", "Chrome changed during startup. Open DevStation again after Chrome finishes updating.");
+            throw new LauncherException("CHROME_CHANGED", "Chrome changed during startup. Open Local Station again after Chrome finishes updating.");
         var start = new ProcessStartInfo(Executable)
         {
             WorkingDirectory = Path.GetDirectoryName(Executable)!,
@@ -91,7 +91,7 @@ internal sealed class ChromeLauncher(string executable, string profile, int webP
         foreach (var pair in LauncherConfiguration.StandardEnvironment())
             start.Environment.Add(pair.Key, pair.Value);
         using var child = Process.Start(start) ??
-            throw new LauncherException("CHROME_LAUNCH", "Windows could not open the DevStation Chrome window.");
+            throw new LauncherException("CHROME_LAUNCH", "Windows could not open the Local Station Chrome window.");
         try
         {
             return new ProcessStamp(child.Id, child.StartTime.ToUniversalTime().ToFileTimeUtc(), Executable);

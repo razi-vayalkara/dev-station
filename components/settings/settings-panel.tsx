@@ -128,8 +128,8 @@ export function SettingsPanel({
       <section className="space-y-3 rounded-xl border bg-card p-5 text-card-foreground">
         <h2 className="text-sm font-semibold">File &amp; Folder Selection</h2>
         <div className="sm:max-w-sm">
-          <PreferenceSelect id="file-picker" label="File picker" preference="filePickerMode" description="Choose how files and folders are selected in DevStation.">
-            <SelectItem value="custom">DevStation Explorer</SelectItem>
+          <PreferenceSelect id="file-picker" label="File picker" preference="filePickerMode" description="Choose how files and folders are selected in Local Station.">
+            <SelectItem value="custom">Local Station Explorer</SelectItem>
             <SelectItem value="native">System Default</SelectItem>
           </PreferenceSelect>
         </div>
@@ -161,7 +161,7 @@ export function SettingsPanel({
       </section>
 
       <section className="space-y-3 rounded-xl border bg-card p-5 text-card-foreground">
-        <div><h2 className="text-sm font-semibold">About DevStation</h2><p className="mt-1 text-sm text-muted-foreground">Local Windows development control plane. This build is not a remotely hosted or sandboxed environment.</p></div>
+        <div><h2 className="text-sm font-semibold">About Local Station</h2><p className="mt-1 text-sm text-muted-foreground">Local Windows development control plane. This build is not a remotely hosted or sandboxed environment.</p></div>
         <dl>
           <Row label="Application version" value={applicationVersion} />
           <Row label="Web runtime" value={`${status?.webRuntime.nodeVersion ?? "Unavailable"} · ${status?.webRuntime.platform ?? "unknown"}/${status?.webRuntime.architecture ?? "unknown"}`} />

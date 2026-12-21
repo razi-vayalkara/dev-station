@@ -1,4 +1,4 @@
-# DevStation Product Specification
+# Local Station Product Specification
 
 ## Smart service configuration
 
@@ -34,7 +34,7 @@ Every registered service supports separate Development and Testing variables. Th
 
 ## Product summary
 
-DevStation is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
+Local Station is a local, Windows-first workspace for registering development projects, running their services, inspecting ports and logs, and working in PowerShell without moving between unrelated tools. It is a local control plane rather than a hosted deployment platform.
 
 The default landing page is Home at `/projects`. It provides compact Create Project and Add Existing Project actions and up to five recently opened projects. The contextual Projects sidebar remains the complete registered-project navigation. A first-time user can select an existing local directory, register it as a project, configure services, and return to it later without re-entering its configuration.
 
@@ -95,7 +95,7 @@ Project detail and Settings use the full padded main workspace width. Ports keep
 
 The default Services list is a compact control center with name, category, runtime status, running profile, and accessible icon actions. The section header contains the project-scoped execution-environment selector, Start All, and Stop All. The Eye action opens `/projects/[projectId]/services/[serviceId]`, where configuration, runtime diagnostics, environment management, lifecycle actions, logs, and removal remain accessible. Removing a service from its details page returns to its owning project. The nested page follows project selection and recent-project navigation; it does not create a separate service history.
 
-Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes DevStation registration data only; deleting source files is outside product scope.
+Each project has a stable route such as `/projects/[projectId]`. The page shows project metadata, services, runtime status, service controls, recent logs, and entry points to project terminals. Project metadata is edited in a shared dialog that can target a project from the contextual sidebar or detail page without changing the current selection. Project deletion removes Local Station registration data only; deleting source files is outside product scope.
 
 ### Service configuration and control
 

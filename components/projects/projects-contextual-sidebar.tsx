@@ -303,7 +303,7 @@ export function ProjectsContextualSidebar({
     >
       <div className="flex h-13 shrink-0 items-center gap-2 border-b px-2">
         <span className="min-w-0 flex-1 truncate px-1 text-sm font-semibold">
-          DevStation
+          Local Station
         </span>
         <Tooltip>
           <TooltipTrigger asChild>

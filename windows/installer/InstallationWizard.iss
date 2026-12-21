@@ -81,8 +81,8 @@ begin
     1: Status := 'Checking the installation package';
     2: Status := 'Unpacking installation files';
     3: Status := 'Verifying installation files';
-    4: Status := 'Preparing DevStation settings';
-    5: Status := 'Checking that DevStation is ready to start';
+    4: Status := 'Preparing Local Station settings';
+    5: Status := 'Checking that Local Station is ready to start';
     6: Status := 'Cleaning up installation files';
   end;
   if (Percent = 0) or (Percent = 100) then
@@ -150,17 +150,17 @@ begin
     Result := 'Chrome policy redirects its profile. Ask your Windows administrator to allow a dedicated app profile.'
   else if (Code = 'EXISTING_INSTALLATION') or (Code = 'INSTALLATION_RECOVERY_REQUIRED') or
     (Code = 'CONFIGURATION_CONFLICT') or (Code = 'JOURNAL_BINDING_MISMATCH') then
-    Result := 'Setup found existing or interrupted installation state. Use the original build and folder to resume, or contact your DevStation administrator for maintenance.'
+    Result := 'Setup found existing or interrupted installation state. Use the original build and folder to resume, or contact your Local Station administrator for maintenance.'
   else if (Code = 'OWNERSHIP_UNCERTAIN') or (Code = 'STALE_OWNERSHIP') or (Code = 'PROBE_CLEANUP') then
-    Result := 'Setup cannot verify that the DevStation processes stopped. Contact your DevStation administrator before making further changes.'
+    Result := 'Setup cannot verify that the Local Station processes stopped. Contact your Local Station administrator before making further changes.'
   else if Code = 'WORKLOAD_CHANGED' then
     Result := 'The previous shutdown confirmation is no longer valid. Reopen maintenance to review current services and terminals.'
   else if Code = 'MAINTENANCE_UNAVAILABLE' then
-    Result := 'DevStation is starting or shutting down. Wait for it to finish, then try maintenance again.'
+    Result := 'Local Station is starting or shutting down. Wait for it to finish, then try maintenance again.'
   else if Code = 'SHUTDOWN_IN_DEVSTATION' then
-    Result := 'Use DevStation to review and confirm shutdown, then reopen Setup.'
+    Result := 'Use Local Station to review and confirm shutdown, then reopen Setup.'
   else if Code = 'SHUTDOWN_NOT_CLEAN' then
-    Result := 'DevStation did not close cleanly. Setup left your installation in place. Check the DevStation log before trying again.'
+    Result := 'Local Station did not close cleanly. Setup left your installation in place. Check the Local Station log before trying again.'
   else if Code = 'DOWNGRADE_UNSUPPORTED' then
     Result := 'This installer is older than the installed version. Use the installed version or a newer compatible installer.'
   else if (Code = 'SQLITE_INCOMPATIBLE_RUNTIME') or (Code = 'VERIFIED_BACKUP_REQUIRED') then
@@ -176,9 +176,9 @@ begin
   else if Code = 'BACKUP_PASSPHRASE_REQUIRED' then
     Result := 'Use a recovery passphrase of at least 16 characters.'
   else if Code = 'SHORTCUT_CONFLICT' then
-    Result := 'A shortcut with this name already exists. Preserve it and unselect the shortcut in Setup, or ask your DevStation administrator to review the conflict.'
+    Result := 'A shortcut with this name already exists. Preserve it and unselect the shortcut in Setup, or ask your Local Station administrator to review the conflict.'
   else if (Code = 'SHORTCUT_PUBLICATION_FAILED') or (Code = 'REGISTRATION_FAILED') then
-    Result := 'Windows could not publish the installation entry or shortcut. Use this build and installation folder to resume, or ask your DevStation administrator to review the recovery journal.'
+    Result := 'Windows could not publish the installation entry or shortcut. Use this build and installation folder to resume, or ask your Local Station administrator to review the recovery journal.'
   else if (Code = 'PACKAGE_INTEGRITY') or (Code = 'PACKAGE_EXTRACTION') then
     Result := 'Setup could not verify or unpack the installation files. Check available disk space and obtain a verified installer.'
   else if Code = 'SETUP_TIMEOUT' then
@@ -236,7 +236,7 @@ begin
     MsgBox(ErrorMessage(Reply), mbError, MB_OK);
     Exit;
   end;
-  Summary := 'Authorize DevStation to ' + Action + '?' + #13#10#13#10 +
+  Summary := 'Authorize Local Station to ' + Action + '?' + #13#10#13#10 +
     'Active services ' + JsonValue(Reply, 'services') + #13#10 +
     'Preparing services ' + JsonValue(Reply, 'preparing') + #13#10 +
     'Terminals ' + JsonValue(Reply, 'terminals') + #13#10#13#10 +
@@ -366,20 +366,20 @@ end;
 procedure InitializeWizard;
 begin
   WizardForm.WelcomeLabel2.Caption :=
-    'Setup will install the unsigned DevStation application for your Windows account. ' +
-    'DevStation requires Google Chrome.';
-  MaintenancePage := CreateInputOptionPage(wpInfoBefore, 'Maintain DevStation', 'Choose a maintenance operation',
+    'Setup will install the unsigned Local Station application for your Windows account. ' +
+    'Local Station requires Google Chrome.';
+  MaintenancePage := CreateInputOptionPage(wpInfoBefore, 'Maintain Local Station', 'Choose a maintenance operation',
     'Your settings and saved data will be kept.', True, False);
   BackupPage := CreateInputQueryPage(MaintenancePage.ID, 'Back up the environment key', 'Choose a recovery passphrase',
     'The backup contains the encrypted key. Store the backup and passphrase separately.');
   BackupPage.Add('Recovery passphrase', True);
   BackupPage.Add('Confirm recovery passphrase', True);
   UpgradeDatabasePage := CreateInputQueryPage(BackupPage.ID, 'Move data from an older version',
-    'Sign in to the existing DevStation database',
+    'Sign in to the existing Local Station database',
     'Ask your database administrator to stop other connections before continuing. After the move, the previous version can no longer use this database.');
   UpgradeDatabasePage.Add('PostgreSQL username', False);
   UpgradeDatabasePage.Add('PostgreSQL password', True);
-  WorkPage := CreateOutputProgressPage('DevStation setup', 'Please wait');
+  WorkPage := CreateOutputProgressPage('Local Station setup', 'Please wait');
   PreviewCancelButton := TNewButton.Create(WizardForm);
   PreviewCancelButton.Parent := WorkPage.Surface;
   PreviewCancelButton.Caption := 'Cancel';
@@ -475,7 +475,7 @@ begin
         MaintenancePage.Add('Resume interrupted maintenance');
         if MaintenanceCanRollback then MaintenancePage.Add('Restore the previous version');
       end
-      else if Detected = 'upgrade' then MaintenancePage.Add('Upgrade DevStation')
+      else if Detected = 'upgrade' then MaintenancePage.Add('Upgrade Local Station')
       else if Detected = 'retained' then MaintenancePage.Add('Reinstall using retained settings')
       else begin
         MaintenancePage.Add('Repair damaged or missing files');
@@ -483,7 +483,7 @@ begin
       end;
       if (MaintenanceCommand <> '') and (Detected <> 'recover') and (Detected <> 'recover-uninstall') then begin
         UninstallIndex := MaintenancePage.CheckListBox.Items.Count;
-        MaintenancePage.Add('Uninstall DevStation');
+        MaintenancePage.Add('Uninstall Local Station');
       end;
       if (Detected <> 'recover') and (Detected <> 'recover-uninstall') then begin
         BackupIndex := MaintenancePage.CheckListBox.Items.Count;
@@ -542,9 +542,9 @@ begin
     end else if MaintenanceAction = 'uninstall' then begin
       Result := False;
       Location := Copy(MaintenanceCommand, 2, Length(MaintenanceCommand) - 2);
-      if not FileExists(Location) then MsgBox('The registered uninstaller is missing. Use a matching DevStation installer to recover it.', mbError, MB_OK)
+      if not FileExists(Location) then MsgBox('The registered uninstaller is missing. Use a matching Local Station installer to recover it.', mbError, MB_OK)
       else if not Exec(Location, '', ExtractFileDir(Location), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
-        MsgBox('Windows could not open the DevStation uninstaller.', mbError, MB_OK)
+        MsgBox('Windows could not open the Local Station uninstaller.', mbError, MB_OK)
       else if Code = 0 then WizardForm.Close;
     end;
   end else if PageID = BackupPage.ID then begin
@@ -609,7 +609,7 @@ begin
     if (MaintenanceConfirmation = '') or not AllowedLocation(WizardDirValue) then Exit;
     WorkPage.Show;
     try
-      WorkPage.SetText('Preparing DevStation', 'Please wait while Setup checks that DevStation is ready to use.');
+      WorkPage.SetText('Preparing Local Station', 'Please wait while Setup checks that Local Station is ready to use.');
       WorkPage.SetProgress(0, 0);
       if not FileExists(ExpandConstant('{tmp}\DevStation-runtime.tar')) then ExtractTemporaryFile('DevStation-runtime.tar');
       Request := BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":' + JsonQuote(MaintenanceAction) +
@@ -649,7 +649,7 @@ begin
   WorkPage.Show;
   PackagePageVisible := True;
   try
-    WorkPage.SetText('Installing DevStation', 'Please wait while Setup checks that DevStation is ready to use.');
+    WorkPage.SetText('Installing Local Station', 'Please wait while Setup checks that Local Station is ready to use.');
     WorkPage.SetProgress(0, 0);
     Reply := Exchange(BaseRequest('install-configure') + PreviewInput +
       ',"desktop":' + BoolJson(WizardIsTaskSelected('desktop')) + ',"startMenu":' +

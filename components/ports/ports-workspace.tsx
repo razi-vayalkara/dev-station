@@ -437,7 +437,7 @@ export function PortWorkspaceContent() {
     return (
       <PortMessage title="Logs unavailable">
         {ownership.kind === "EXTERNAL"
-          ? "This listener was started outside a captured DevStation service execution."
+          ? "This listener was started outside a captured Local Station service execution."
           : "There is no captured output for this listener."}
       </PortMessage>
     )

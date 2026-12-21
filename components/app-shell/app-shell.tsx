@@ -144,7 +144,7 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
             <DialogDescription className="sr-only">
               {isPorts
                 ? "Search active development listeners."
-                : "Search and open registered DevStation projects."}
+                : "Search and open registered Local Station projects."}
             </DialogDescription>
             {isPorts ? (
               <PortsContextualSidebar

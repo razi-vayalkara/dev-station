@@ -11,7 +11,8 @@ internal static partial class SetupHost
     private const string UninstallParent = @"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     private const string UninstallName = "{F38C34E1-67D9-471D-B659-4BBA88712C91}_is1";
     private const string PreviewName = "DevStation (Development Preview)";
-    private const string ProductName = "DevStation";
+    private const string ProductName = "Local Station";
+    private const string LegacyProductName = "DevStation";
     private const string JournalName = "installation-transaction.json";
 
     private sealed record InstallJournal(Guid Id, string Destination, string Manifest, string Phase,
@@ -556,7 +557,7 @@ internal static partial class SetupHost
         var values = new Dictionary<string, object>
         {
             ["DevStationInstallationId"] = id, ["DisplayName"] = displayName, ["DisplayVersion"] = version,
-            ["Publisher"] = "DevStation", ["InstallLocation"] = journal.Destination, ["DisplayIcon"] = executable,
+            ["Publisher"] = displayName == ProductName ? ProductName : LegacyProductName, ["InstallLocation"] = journal.Destination, ["DisplayIcon"] = executable,
             ["UninstallString"] = "\"" + uninstaller + "\"", ["NoModify"] = 1, ["NoRepair"] = 1
         };
         using var existing = parent.OpenSubKey(uninstallName);

@@ -39,8 +39,9 @@ internal static partial class SetupHost
         using var machineKey = machine.OpenSubKey(registryPath);
         if (machineKey is not null || store.HasLegacy) throw new SetupFailure("EXISTING_INSTALLATION");
         using var existing = registry.OpenSubKey(registryPath);
-        // Existing preview registrations and owned shortcuts keep their name during an in-place upgrade.
-        string displayName = fixture ? scope : existing?.GetValue("DisplayName") as string == PreviewName ? PreviewName : ProductName;
+        // Existing DevStation registrations and owned shortcuts keep their name during an in-place upgrade.
+        string? registeredName = existing?.GetValue("DisplayName") as string;
+        string displayName = fixture ? scope : registeredName is PreviewName or LegacyProductName ? registeredName : ProductName;
         if (!store.HasCurrent && detect) return new SafeResult(true, "fresh");
         if (!store.HasCurrent) throw new SetupFailure("EXISTING_INSTALLATION");
         string journalPath = Path.Combine(store.JournalRoot, MaintenanceChannel.JournalName);
@@ -478,7 +479,7 @@ internal static partial class SetupHost
             current.GetValue("DevStationInstallationId") as string != id.ToString("N") ||
             current.GetValue("DisplayName") as string != displayName ||
             current.GetValue("InstallLocation") as string != root || current.GetValue("DisplayIcon") as string != executable ||
-            current.GetValue("Publisher") as string != "DevStation" ||
+            current.GetValue("Publisher") as string != (displayName == ProductName ? ProductName : LegacyProductName) ||
             !Equals(current.GetValue("NoModify"), 1) || !Equals(current.GetValue("NoRepair"), 1) ||
             current.GetValue("DisplayVersion") as string is not { } version || version != oldVersion && version != newVersion ||
             command is null || !command.StartsWith('"') || !command.EndsWith('"') ||

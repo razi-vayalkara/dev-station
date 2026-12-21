@@ -119,7 +119,7 @@ export async function handleLogGateway(
   if (!request.headers.get("host")?.endsWith(`:${config.webPort}`)) {
     return failure(
       "INVALID_HOST",
-      "The log gateway requires the configured DevStation web address.",
+      "The log gateway requires the configured Local Station web address.",
       400
     )
   }
