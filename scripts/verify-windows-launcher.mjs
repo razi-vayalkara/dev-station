@@ -878,7 +878,9 @@ async function smoke() {
   }), "OWNERSHIP_UNCERTAIN")
 
   const reused = await replaceStale({ web: { ...secondState.web, pid: protectedPid } })
-  const occupied = await reserve(secondState.webPort)
+  const occupied = createServer((socket) => socket.destroy())
+  occupied.listen(secondState.webPort, "127.0.0.1")
+  await once(occupied, "listening")
   try {
     await expectBlocked(reused, "STALE_OWNERSHIP")
     assert(occupied.listening)
