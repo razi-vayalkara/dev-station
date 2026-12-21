@@ -15,6 +15,7 @@ import {
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { createInterface } from "node:readline"
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseArgs } from "node:util"
@@ -854,7 +855,8 @@ async function smoke() {
   await gone([secondState.web.pid, secondState.daemon.pid])
   const instancePath = join(config.path, "State", "instance.json")
   assert.deepEqual(await readState(config), secondState)
-  const protectedProcess = JSON.parse(await run(
+  // Restrict a fixture process so the test can exercise access denied on any Windows runner.
+  const protectedProcess = spawn(
     powershell,
     [
       "-NoProfile",
@@ -862,32 +864,51 @@ async function smoke() {
       "-EncodedCommand",
       Buffer.from(String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
-public static class FixtureProcessQuery
+public static class FixtureProcessSecurity
 {
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool SetKernelObjectSecurity(IntPtr process, uint information, byte[] descriptor);
 
-    public static bool IsQueryDenied(int pid)
+    public static void DenyLimitedQuery(int pid, byte[] descriptor)
     {
+        if (!SetKernelObjectSecurity(GetCurrentProcess(), 4, descriptor))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
         using (var process = OpenProcess(0x1000, false, pid))
-            return process.IsInvalid && Marshal.GetLastWin32Error() == 5;
+            if (!process.IsInvalid || Marshal.GetLastWin32Error() != 5)
+                throw new InvalidOperationException("Expected access denied for the fixture process.");
     }
 }
 '@
-$peer = Get-Process -Name svchost,csrss,System | Where-Object {
-    [FixtureProcessQuery]::IsQueryDenied($_.Id)
-} | Select-Object -First 1
-if (!$peer) { throw 'No process denied limited identity queries in this fixture session.' }
-@{ pid = $peer.Id; name = $peer.ProcessName } | ConvertTo-Json -Compress
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$dacl = [Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, "D:P(D;;0x1000;;;WD)(A;;GA;;;$sid)(A;;GA;;;SY)")
+$bytes = [byte[]]::new($dacl.BinaryLength)
+$dacl.GetBinaryForm($bytes, 0)
+[FixtureProcessSecurity]::DenyLimitedQuery($PID, $bytes)
+[Console]::WriteLine('QUERY_DENIED')
+Start-Sleep -Seconds 120
 `, "utf16le").toString("base64"),
     ],
-    { capture: true }
-  ))
-  assert(Number.isInteger(protectedProcess.pid) && protectedProcess.pid > 0)
-  assert.match(protectedProcess.name, /^(?:svchost|csrss|System)$/i)
+    { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] }
+  )
+  controllers.add(protectedProcess)
+  await once(protectedProcess, "spawn")
+  const output = createInterface({ input: protectedProcess.stdout })
+  try {
+    const [status] = await once(output, "line", { signal: AbortSignal.timeout(12_000) })
+    assert.equal(status, "QUERY_DENIED")
+  } finally {
+    output.close()
+  }
   async function replaceStale(changes) {
     const record = JSON.stringify({ ...secondState, ...changes })
     // Write through the existing file to retain its private ACL.
@@ -902,7 +923,7 @@ if (!$peer) { throw 'No process denied limited identity queries in this fixture 
   assert(secondState.browser && live(secondState.browser.pid))
   await expectBlocked(await replaceStale({ owner: secondState.browser }), "OWNERSHIP_UNCERTAIN")
   await expectBlocked(await replaceStale({
-    web: { ...secondState.web, pid: protectedProcess.pid, image: join(system32, protectedProcess.name + ".exe") },
+    web: { ...secondState.web, pid: protectedProcess.pid, image: powershell },
   }), "OWNERSHIP_UNCERTAIN")
 
   const reused = await replaceStale({ web: { ...secondState.web, pid: protectedProcess.pid } })
@@ -921,6 +942,7 @@ if (!$peer) { throw 'No process denied limited identity queries in this fixture 
   const recovered = launch(config)
   const recoveredState = await running(config, recovered)
   assert.notEqual(recoveredState.generation, secondState.generation)
+  assert.equal(protectedProcess.exitCode, null)
   const killer = (stamp) =>
     run(
       powershell,
