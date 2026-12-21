@@ -1,6 +1,6 @@
-DevStation Windows x64 third-party notices
+Local Station Windows x64 third-party notices
 
-DevStation's first-party terms are in LICENSE in the installation directory.
+Local Station's first-party terms are in LICENSE in the installation directory.
 This file, THIRD-PARTY-LICENSES.txt and NEXT-VENDOR-NOTICES.txt supplement
 the vendor notices shipped with Next.js 16.4.6, Node.js 22.23.5 and .NET 10.0.15.
 third-party.json lists locked npm packages and their adjacent notices.
@@ -14,7 +14,7 @@ Inno Setup
 
 The installer and uninstaller use Inno Setup 7.1.1 by Jordan Russell and
 Martijn Laan. https://jrsoftware.org/isinfo.php
-See Inno-Setup-7.1.1.txt. DevStation supplies its own installer script and
+See Inno-Setup-7.1.1.txt. Local Station supplies its own installer script and
 Setup bridge. The Inno Setup compiler is a build dependency.
 https://github.com/jrsoftware/issrc/tree/is-7_1_1
 
@@ -36,9 +36,9 @@ https://github.com/vercel/next.js/blob/54b876b6b161b0ecda19562eb264bec637e60d6d/
 
 For a distributed installer, obtain the MPL 2.0 source without charge as
 DevStation-Windows-MPL-Source.zip alongside the installer on the same
-DevStation release page. MPL-SOURCE.json identifies the covered binary,
+Local Station release page. MPL-SOURCE.json identifies the covered binary,
 exact upstream sources and SHA-256 of the companion archive.
-https://github.com/razi-vayalkara/dev-station/releases
+https://github.com/razi-vayalkara/local-station/releases
 
 THIRD-PARTY-LICENSES.txt provides supplemental notices for
 Babel, css.escape, constants-browserify, data-uri-to-buffer, the Edge Runtime
@@ -62,7 +62,7 @@ https://github.com/nodejs/llhttp
 
 The application uses caniuse-lite 1.0.30001828, by Ben Briggs and contributors,
 a compact representation of Can I Use data by Alexis Deveria and contributors.
-DevStation redistributes the package as received. CC BY 4.0 applies.
+Local Station redistributes the package as received. CC BY 4.0 applies.
 https://github.com/browserslist/caniuse-lite
 https://github.com/Fyrd/caniuse
 See node_modules/caniuse-lite/LICENSE and https://creativecommons.org/licenses/by/4.0/.
@@ -74,7 +74,7 @@ https://sqlite.org/copyright.html
 
 The browser build ships Inter and Geist Mono WOFF2 subsets supplied by
 Google Fonts. Next.js ships Geist and Geist Mono WOFF2 subsets. See the
-three SIL Open Font License notices in THIRD-PARTY-LICENSES.txt. DevStation
+three SIL Open Font License notices in THIRD-PARTY-LICENSES.txt. Local Station
 uses the supplied subsets as build inputs and does not rename the fonts.
 https://github.com/google/fonts/tree/b0928647ba26c8d55548aa19feb2f7aeba622d4a/ofl/inter
 https://github.com/google/fonts/tree/1d9058a0342c5900d6088cdf81a518291edb45e3/ofl/geist

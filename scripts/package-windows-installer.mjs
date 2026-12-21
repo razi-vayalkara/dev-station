@@ -45,7 +45,7 @@ import {
 } from "./windows-package-runtime.mjs"
 
 export const installerRoot = fileURLToPath(new URL("../", import.meta.url))
-export const artifactName = "DevStation-Setup-x64"
+export const artifactName = "LocalStation-Setup-x64"
 export const artifactDirectory = join(installerRoot, "dist", "installer")
 const toolCache = join(installerRoot, "dist", "installer-tools")
 const script = join(installerRoot, "windows", "installer", "DevStation.iss")
@@ -716,7 +716,7 @@ export async function compileLifecycleInstaller(
   )
   await writeFile(
     notice,
-    "\uFEFFDevStation bundled software notices\r\n\r\n" +
+    "\uFEFFLocal Station bundled software notices\r\n\r\n" +
       notices.join("\r\n\r\n")
   )
   return compileInstaller(compiler, workspace, {

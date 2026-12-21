@@ -43,7 +43,7 @@ export function HomeWorkspace() {
     <div className="flex min-h-full flex-col">
       <div data-home-workspace className="mx-auto my-auto w-full max-w-2xl">
         <div className="mb-10">
-          <h2 className="text-2xl font-semibold tracking-tight">DevStation</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">Local Station</h2>
           <p className="mt-2 text-sm text-muted-foreground">
             Your local development workspace.
           </p>

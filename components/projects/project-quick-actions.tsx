@@ -20,7 +20,7 @@ import { setPreference, usePreferences } from "@/lib/preferences"
 import { fetchProjectEditors, openProjectRoot, ProjectApiError } from "@/lib/projects/browser-client"
 
 function errorMessage(error: unknown) {
-  return error instanceof ProjectApiError ? error.message : "DevStation could not reach the local daemon."
+  return error instanceof ProjectApiError ? error.message : "Local Station could not reach the local daemon."
 }
 
 export function ProjectQuickActions({ projectId }: { projectId: string }) {

@@ -1,4 +1,4 @@
-# DevStation Development Workflow
+# Local Station Development Workflow
 
 ## Service environment setup
 
@@ -110,7 +110,7 @@ Reuse a recorded result when the commit, check scope, and environment match. Rer
 
 PR CI checks both the PR diff and the tree GitHub will test. Recognized Markdown edits and additions use a whitespace check. The [routing policy](../.github/scripts/ci-routing.mjs) defines the presentation and discovery paths eligible for focused checks. Mixed changes combine applicable checks. Unrecognized paths, deletions and renames, workflow and dependency changes, and security-sensitive changes select the full suite. The first run uses full coverage when the base has no routing policy.
 
-The `Windows installer CI gate` runs for each profile and requires every selected job to succeed. Main and release pushes keep full verification. Use the approximately 35-minute docs-only run on [PR #36](https://github.com/razi-vayalkara/dev-station/actions/runs/48752726269) as the baseline for measuring the docs profile after rollout.
+The `Windows installer CI gate` runs for each profile and requires every selected job to succeed. Main and release pushes keep full verification. Use the approximately 35-minute docs-only run on [PR #36](https://github.com/razi-vayalkara/local-station/actions/runs/48752726269) as the baseline for measuring the docs profile after rollout.
 
 For a docs-only PR, confirm `CI profile docs` in **Select CI verification**. Both that job and **Windows installer CI gate** should succeed. The focused implementation and Windows jobs should show as skipped. If a documentation edit selects `full`, check the complete diff for another changed path, a rename or deletion, or a base branch without the routing policy.
 
@@ -120,7 +120,7 @@ Build the Windows runtime and point the installer builder at its verified manife
 
 Run npm.cmd run package:windows:installer:verify with audit and the manifest digest to verify the embedded archive. Use foundation for the isolated installer foundation checks. Run the lifecycle profiles fresh, compatible, recovery, and consent with disposable installations. Use --upgrade-runtime for compatible and recovery. Use legacy with --major 17 or 18 only for the disposable PostgreSQL migration tests.
 
-For interactive acceptance, use the hash-verified unsigned Setup artifact. Start DevStation through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.
+For interactive acceptance, use the hash-verified unsigned Setup artifact. Start Local Station through its Windows shortcut and use Windows Apps & Features for the registered uninstaller. Follow [application database operations](DATABASE.md) for backup, retained reinstall, or a verified legacy migration.
 
 Use the [Windows distribution qualification checklist](WINDOWS_DISTRIBUTION_QUALIFICATION.md) for release-candidate manual checks and the hosted packaging benchmarks.
 

@@ -259,7 +259,7 @@ export function useServiceLogs(
               signal: streamSignal,
             })
             if (!response.ok) throw await errorFor(response)
-            if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new LogRequestError("INVALID_RESPONSE", "DevStation returned an invalid log stream.")
+            if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) throw new LogRequestError("INVALID_RESPONSE", "Local Station returned an invalid log stream.")
             for await (const event of parseLogSse(response.body, streamSignal)) {
               if (replay.receive(event, streamSignal)) {
                 if (event.type === "metadata") { connection = "live"; flush() }

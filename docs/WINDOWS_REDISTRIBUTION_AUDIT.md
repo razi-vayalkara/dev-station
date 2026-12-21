@@ -9,7 +9,7 @@ The audit covers the actual Windows x64 CI installer for `9b3603fb9b267ec83a9565
 | CI artifact | ID | GitHub archive SHA-256 |
 | --- | ---: | --- |
 | `installer-runtime-3` | 16630633577 | `ab3a1c862b4b1c7b835935c2d860ce59372be4f5235284a2f3ed8e4d575b00f2` |
-| `DevStation-Setup-x64-development-3` | 16630309897 | `74ba7227e1d85b2b3426c4a4519fa73f3786b8140e52b464dcc971e2f4ef747f` |
+| `LocalStation-Setup-x64-development-3` | 16630309897 | `74ba7227e1d85b2b3426c4a4519fa73f3786b8140e52b464dcc971e2f4ef747f` |
 
 Verified both archive digests and the checksums of Setup and its build JSON. Setup SHA-256 is `f890bf29511628326f00db97c73388e95e1c4cb09b1264a7e505d7d4f6da3e4f`. Applying the installer filter to the sealed CI runtime reproduced the recorded embedded manifest SHA-256 `0ef53415d60ab3365973715d24da75a99ba4a4182a039a42cebd7cad533e0ca3`. Every one of the 19,983 selected runtime files matched its recorded size and hash. The hosted installer audit separately verified the actual embedded archive. The Setup bridge, the installer stub and generated uninstaller are outside the runtime manifest and were assessed using the build metadata and installer definition. [Installer filter](../scripts/package-windows-installer.mjs) · [Installer definition](../windows/installer/DevStation.iss)
 

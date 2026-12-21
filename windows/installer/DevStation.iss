@@ -11,7 +11,7 @@
     #define ProductId ProductName
     #define DefaultPath "{localappdata}\" + ProductName + "\Programs\DevStation"
   #else
-    #define ProductName "DevStation"
+    #define ProductName "Local Station"
     #define ProductId "{{F38C34E1-67D9-471D-B659-4BBA88712C91}"
     #define DefaultPath "{localappdata}\Programs\DevStation"
   #endif
@@ -24,7 +24,7 @@
 AppId={#ProductId}
 AppName={#ProductName}
 AppVersion={#ProductVersion}
-AppPublisher=DevStation
+AppPublisher=Local Station
 VersionInfoVersion={#WindowsFileVersion}
 VersionInfoProductTextVersion={#ProductVersion}
 VersionInfoDescription={#ProductName}
@@ -261,7 +261,7 @@ begin
 #else
   WizardForm.WelcomeLabel2.Caption :=
     'Development preview. This build contains the verified runtime for inspection. ' +
-    'Database provisioning and protected configuration are required before DevStation can be installed or launched.';
+    'Database provisioning and protected configuration are required before Local Station can be installed or launched.';
 #endif
 end;
 
@@ -294,7 +294,7 @@ begin
   else if ExpandConstant('{param:FOUNDATIONCANCEL}') = '1' then
     Result := 'The disposable cancellation event did not run.';
 #else
-  Result := 'This development preview cannot install DevStation. Database provisioning and protected configuration are pending.';
+  Result := 'This development preview cannot install Local Station. Database provisioning and protected configuration are pending.';
   Log('Stage A: development preview blocked before installation');
 #endif
 end;

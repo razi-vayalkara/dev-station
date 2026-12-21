@@ -12,7 +12,7 @@ internal static class Program
         bool interactive = arguments.Length == 0;
         void Notify(string message)
         {
-            if (interactive) MessageBoxW(IntPtr.Zero, message, "DevStation", 0x10);
+            if (interactive) MessageBoxW(IntPtr.Zero, message, "Local Station", 0x10);
         }
 
         InstanceStore? store = null;
@@ -45,7 +45,7 @@ internal static class Program
                 catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
                     System.Text.Json.JsonException or System.ComponentModel.Win32Exception)
                 {
-                    return Fail("INSTALLATION_PENDING", "DevStation installation has not been verified. Complete setup or use maintenance before launching.");
+                    return Fail("INSTALLATION_PENDING", "Local Station installation has not been verified. Complete setup or use maintenance before launching.");
                 }
             }
             store = new InstanceStore(config, identity);
@@ -60,7 +60,7 @@ internal static class Program
         catch (Exception)
         {
             return Fail("INTERNAL_STARTUP_ERROR",
-                "DevStation could not open its packaged runtime. Check the installation and try again.");
+                "Local Station could not open its packaged runtime. Check the installation and try again.");
         }
     }
 

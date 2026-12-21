@@ -28,13 +28,13 @@ async function request<T>(url: string, schema: z.ZodType<T>, init: RequestInit =
     },
   })
   let body: unknown
-  try { body = await response.json() } catch { throw new ProjectApiError("INVALID_RESPONSE", "DevStation returned an invalid response.") }
+  try { body = await response.json() } catch { throw new ProjectApiError("INVALID_RESPONSE", "Local Station returned an invalid response.") }
   if (!response.ok) {
     const parsed = errorEnvelopeSchema.safeParse(body)
     throw new ProjectApiError(parsed.success ? parsed.data.error.code : "REQUEST_FAILED", parsed.success ? parsed.data.error.message : "The request failed.")
   }
   const parsed = schema.safeParse(body)
-  if (!parsed.success) throw new ProjectApiError("INVALID_RESPONSE", "DevStation returned an invalid response.")
+  if (!parsed.success) throw new ProjectApiError("INVALID_RESPONSE", "Local Station returned an invalid response.")
   return parsed.data
 }
 

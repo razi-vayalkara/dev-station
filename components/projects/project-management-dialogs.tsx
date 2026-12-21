@@ -280,7 +280,7 @@ function ProjectManagementDialog({
             <DialogTitle>{title}</DialogTitle>
             <DialogDescription>
               {creating
-                ? "Register an existing local directory with DevStation. Its contents will not be modified."
+                ? "Register an existing local directory with Local Station. Its contents will not be modified."
                 : "Update the project metadata or choose another existing directory."}
             </DialogDescription>
           </DialogHeader>

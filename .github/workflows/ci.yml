@@ -521,10 +521,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         timeout-minutes: 4
         with:
-          name: DevStation-Setup-x64-unsigned-${{ github.run_attempt }}
+          name: LocalStation-Setup-x64-unsigned-${{ github.run_attempt }}
           path: |
-            dist/installer/DevStation-Setup-x64.exe
-            dist/installer/DevStation-Setup-x64.build.json
+            dist/installer/LocalStation-Setup-x64.exe
+            dist/installer/LocalStation-Setup-x64.build.json
             dist/installer/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0

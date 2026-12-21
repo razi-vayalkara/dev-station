@@ -125,8 +125,8 @@ jobs:
         with:
           name: signed-windows-release-${{ github.run_attempt }}
           path: |
-            source/dist/installer/DevStation-Setup-x64.exe
-            source/dist/installer/DevStation-Setup-x64.build.json
+            source/dist/installer/LocalStation-Setup-x64.exe
+            source/dist/installer/LocalStation-Setup-x64.build.json
             source/dist/installer/SHA256SUMS.txt
           if-no-files-found: error
           compression-level: 0

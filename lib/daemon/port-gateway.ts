@@ -129,7 +129,7 @@ export async function handlePortGateway(
     if (!host.endsWith(`:${config.webPort}`))
       return failure(
         "INVALID_HOST",
-        "The port gateway requires the configured DevStation web address.",
+        "The port gateway requires the configured Local Station web address.",
         400
       )
     client = new DaemonClient(config, fetchImplementation)

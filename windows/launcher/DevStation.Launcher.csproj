@@ -10,7 +10,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../assets/devstation.ico</ApplicationIcon>
     <AssemblyName>DevStation</AssemblyName>
-    <AssemblyTitle>DevStation Windows Launcher</AssemblyTitle>
+    <AssemblyTitle>Local Station Windows Launcher</AssemblyTitle>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

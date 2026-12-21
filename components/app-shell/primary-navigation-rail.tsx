@@ -75,7 +75,7 @@ export function PrimaryNavigationRail() {
     >
       <Image
         src={devStationIcon}
-        alt="DevStation"
+        alt="Local Station"
         width={36}
         height={36}
         className="mb-2 size-9 object-contain"

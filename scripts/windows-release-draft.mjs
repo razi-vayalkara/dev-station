@@ -15,8 +15,8 @@ import {
   windowsReleaseVersion,
 } from "./windows-release-version.mjs"
 
-const installer = "DevStation-Setup-x64.exe"
-const metadata = "DevStation-Setup-x64.build.json"
+const installer = "LocalStation-Setup-x64.exe"
+const metadata = "LocalStation-Setup-x64.build.json"
 const checksums = "SHA256SUMS.txt"
 const assetNames = [installer, metadata, checksums]
 
@@ -27,6 +27,7 @@ export function sandboxDestination(source, destination) {
   )
   assert.notEqual(destination.toLowerCase(), source.toLowerCase())
   assert.notEqual(destination.toLowerCase(), "razi-vayalkara/dev-station")
+  assert.notEqual(destination.toLowerCase(), "razi-vayalkara/local-station")
   return destination
 }
 
@@ -75,7 +76,7 @@ function tagFor(candidate) {
 function draftBody(candidate, anchor, assets) {
   const provenance = { candidate, anchor, assets }
   return [
-    "DevStation Windows x64 sandbox build. Windows 11 build 26100 or later and supported Chrome Stable.",
+    "Local Station Windows x64 sandbox build. Windows 11 build 26100 or later and supported Chrome Stable.",
     "Source: " + candidate.sourceRepository + "@" + candidate.sourceSha,
     "Promotion PR: #" +
       candidate.promotionPr +
@@ -96,7 +97,7 @@ function bodyDigest(body) {
 async function tagState(api, tag, anchor, candidate, create) {
   const path = "/git/ref/tags/" + tag
   const message =
-    "DevStation sandbox release " +
+    "Local Station sandbox release " +
     tag +
     "\n\nSource: " +
     candidate.sourceRepository +
@@ -183,7 +184,7 @@ export async function stageDraft(api, candidate, anchor, directory) {
   assert.match(anchor, commitPattern)
   const assets = await assetInventory(directory, candidate)
   const tag = tagFor(candidate)
-  const title = "DevStation sandbox " + tag
+  const title = "Local Station sandbox " + tag
   const body = draftBody(candidate, anchor, assets)
   const matching = matchingReleases(await api.pages("/releases"), candidate)
   assert(matching.length <= 1, "Multiple releases for " + tag)
