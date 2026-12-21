@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react"
 import {
   Eye,
   EyeOff,
+  FileUp,
   Lock,
   LockOpen,
   Plus,
@@ -19,6 +20,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import {
   Tooltip,
   TooltipContent,
@@ -34,6 +37,7 @@ import {
   revealEnvironmentValue,
   saveEnvironment,
 } from "@/lib/services/environment-browser-client"
+import { parseEnvironmentImport } from "@/lib/services/parse-environment-import"
 
 type Row = {
   clientId: string
@@ -47,6 +51,7 @@ type Row = {
 }
 type Draft = { revision: number; rows: Row[]; dirty: boolean }
 const profiles: ServiceEnvironment[] = ["DEVELOPMENT", "TESTING"]
+const maxImportSize = 1024 * 1024
 const empty = (): Draft => ({ revision: 0, rows: [], dirty: false })
 const cellInputClass =
   "block h-9 w-full min-w-0 bg-transparent px-2 font-mono text-xs outline-none placeholder:text-muted-foreground focus-visible:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-invalid:text-destructive disabled:text-muted-foreground"
@@ -92,6 +97,8 @@ export function EnvironmentVariablesDialog({
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState("")
+  const [importOpen, setImportOpen] = useState(false)
+  const [importText, setImportText] = useState("")
   const [validation, setValidation] = useState<{
     profile: ServiceEnvironment
     message: string
@@ -140,6 +147,75 @@ export function EnvironmentVariablesDialog({
         position === index ? { ...row, ...patch } : row
       )
     )
+  }
+  function importVariables(text: string) {
+    try {
+      if (
+        text.length > maxImportSize ||
+        new TextEncoder().encode(text).length > maxImportSize
+      ) {
+        throw new Error("Import up to 1 MiB of environment text.")
+      }
+      const entries = parseEnvironmentImport(text)
+      if (!entries.length)
+        throw new Error("Enter at least one KEY=value assignment.")
+      if (draft.rows.length + entries.length > 64) {
+        throw new Error("An environment can contain up to 64 variables.")
+      }
+
+      const rows = entries.map((entry) => ({
+        ...entry,
+        locked: false,
+        sensitive: true,
+      }))
+      const result = environmentProfileSaveSchema.safeParse({
+        revision: draft.revision,
+        rows,
+      })
+      if (!result.success) throw new Error(result.error.issues[0].message)
+
+      const existing = new Set(draft.rows.map((row) => row.key.toUpperCase()))
+      if (rows.some((row) => existing.has(row.key.toUpperCase()))) {
+        throw new Error(
+          "The import contains a variable that already exists in this environment."
+        )
+      }
+
+      update(selected, [
+        ...draft.rows,
+        ...rows.map((row) => ({
+          ...row,
+          clientId: crypto.randomUUID(),
+          changedValue: true,
+          visible: false,
+        })),
+      ])
+      return true
+    } catch (cause) {
+      setValidation(null)
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Variables could not be imported."
+      )
+      return false
+    }
+  }
+  async function importFile(file: File) {
+    setValidation(null)
+    if (file.size > maxImportSize) {
+      setError("Choose an environment file up to 1 MiB.")
+      return
+    }
+    setPending(true)
+    setError("")
+    try {
+      importVariables(await file.text())
+    } catch {
+      setError("The environment file could not be read.")
+    } finally {
+      setPending(false)
+    }
   }
   function dismiss() {
     if (pending) return
@@ -342,6 +418,7 @@ export function EnvironmentVariablesDialog({
               aria-selected={selected === profile}
               variant={selected === profile ? "secondary" : "ghost"}
               size="sm"
+              disabled={pending}
               onClick={() => setSelected(profile)}
             >
               {profile === "DEVELOPMENT" ? "Development" : "Testing"}
@@ -350,6 +427,66 @@ export function EnvironmentVariablesDialog({
           ))}
         </div>
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" role="tabpanel">
+          {!loading && (
+            <div className="mb-2 space-y-2">
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                aria-expanded={importOpen}
+                aria-controls="environment-import"
+                disabled={pending}
+                onClick={() => {
+                  setImportOpen(!importOpen)
+                  if (importOpen) setImportText("")
+                }}
+              >
+                <FileUp /> Import variables
+              </Button>
+              {importOpen && (
+                <div
+                  id="environment-import"
+                  className="space-y-3 rounded-lg border p-3"
+                >
+                  <label className="block space-y-1 text-sm">
+                    <span>Choose an environment file</span>
+                    <Input
+                      type="file"
+                      disabled={pending}
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0]
+                        event.currentTarget.value = ""
+                        if (file) void importFile(file)
+                      }}
+                    />
+                  </label>
+                  <label className="block space-y-1 text-sm">
+                    <span>Paste environment variables</span>
+                    <Textarea
+                      className="max-h-36 font-mono"
+                      placeholder="KEY=value"
+                      autoComplete="off"
+                      spellCheck={false}
+                      disabled={pending}
+                      value={importText}
+                      onChange={(event) => setImportText(event.target.value)}
+                    />
+                  </label>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    disabled={pending || !importText.trim()}
+                    onClick={() => {
+                      if (importVariables(importText)) setImportText("")
+                    }}
+                  >
+                    Add pasted variables
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
           {loading ? (
             <p role="status" className="py-6 text-muted-foreground">
               Loading variables…
@@ -389,6 +526,8 @@ export function EnvironmentVariablesDialog({
                         : null
                     const duplicate = duplicates.has(row.clientId)
                     const name = row.key || "variable"
+                    const multiline = row.visible && /[\r\n]/.test(row.value)
+                    const ValueInput = multiline ? "textarea" : "input"
                     const masked =
                       row.sensitive &&
                       row.id &&
@@ -461,8 +600,12 @@ export function EnvironmentVariablesDialog({
                           />
                         </td>
                         <td className={row.locked ? "bg-muted/30" : undefined}>
-                          <input
-                            className={cellInputClass}
+                          <ValueInput
+                            className={
+                              multiline
+                                ? `${cellInputClass} h-20 resize-y py-1`
+                                : cellInputClass
+                            }
                             aria-label={`Variable value ${index + 1}`}
                             aria-invalid={field === "value"}
                             aria-describedby={
@@ -470,7 +613,13 @@ export function EnvironmentVariablesDialog({
                                 ? "environment-editor-error"
                                 : undefined
                             }
-                            type={row.visible ? "text" : "password"}
+                            type={
+                              multiline
+                                ? undefined
+                                : row.visible
+                                  ? "text"
+                                  : "password"
+                            }
                             autoComplete="off"
                             placeholder={masked ? "Stored secret" : "Value"}
                             disabled={row.locked || pending}

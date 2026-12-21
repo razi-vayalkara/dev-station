@@ -2828,8 +2828,44 @@ try {
     await command("Input.insertText", { text: "Global fixture" })
     await press("Save", "[data-terminal-panel]")
     await see("Global fixture", "[data-terminal-panel]")
+    // Add a device-status query to the first replayed frame after reload.
+    const { identifier: replayProbe } = await command(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        source: `(() => {
+          const NativeWebSocket = window.WebSocket
+          window.replayQueryInjected = false
+          window.WebSocket = class extends NativeWebSocket {
+            constructor(url, protocols) {
+              super(url, protocols)
+              if (new URL(url, location.href).pathname !== "/api/terminals/connect") return
+              window.WebSocket = NativeWebSocket
+              this.addEventListener("message", (event) => {
+                const frame = JSON.parse(event.data)
+                if (window.replayQueryInjected || frame.type !== "output" || frame.sequence !== 1) return
+                window.replayQueryInjected = true
+                event.stopImmediatePropagation()
+                frame.data = btoa(String.fromCharCode(27) + "[5n" + atob(frame.data))
+                this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }))
+              })
+            }
+          }
+        })()`,
+      }
+    )
     await command("Page.reload")
     await see("AFTER_INTERRUPT", ".xterm-rows")
+    await command("Page.removeScriptToEvaluateOnNewDocument", { identifier: replayProbe })
+    await typeCommand("Write-Output ('AFTER_'+'REPLAY_OK')")
+    await see("AFTER_REPLAY_OK", ".xterm-rows")
+    assert.equal(await evaluate("window.replayQueryInjected"), true)
+    assert.equal(
+      await evaluate(
+        'document.querySelector("[data-terminal-panel]").textContent.includes("Terminal display is restoring.")'
+      ),
+      false
+    )
+    console.log("Terminal replay cleared the restoring message and accepted input.")
     const current = (await api("/api/terminals")).body.data.terminals[0]
     await press("Delete terminal", "[data-terminal-panel]")
     await waitFor(

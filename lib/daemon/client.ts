@@ -50,6 +50,7 @@ import {
 import {
   portInspectionResponseSchema,
   developmentPortResponseSchema,
+  openPortBrowserResponseSchema,
   portInventoryResponseSchema,
   portTerminationResponseSchema,
 } from "../contracts/ports.ts"
@@ -495,6 +496,16 @@ export class DaemonClient {
       portInspectionResponseSchema,
       "GET",
       undefined,
+      signal
+    )
+  }
+
+  openPortBrowser(listenerId: string, signal?: AbortSignal) {
+    return this.request(
+      "/ports/open-browser",
+      openPortBrowserResponseSchema,
+      "POST",
+      { listenerId },
       signal
     )
   }

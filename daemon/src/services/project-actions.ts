@@ -5,7 +5,7 @@ import { promisify } from "node:util"
 
 import type { EditorId, ProjectAction } from "../../../lib/contracts/project-actions.ts"
 import { normalizeWindowsProjectPath } from "../../../lib/persistence/paths.ts"
-import { powershell } from "../terminals/powershell.ts"
+import { launchOnDesktop } from "./desktop-launch.ts"
 import { inspectRegisteredProjectRoot } from "./filesystem.ts"
 import { folderPickerExecutable } from "./folder-picker.ts"
 
@@ -184,17 +184,6 @@ export async function listEditors(environment = process.env) {
   }
 }
 
-// Ask the interactive desktop to launch the editor so it belongs to the user
-// session and survives shutdown of the launcher's daemon job.
-const openOnDesktop = Buffer.from(`
-$ErrorActionPreference = 'Stop'
-$shell = New-Object -ComObject Shell.Application
-$hwnd = 0
-$desktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$hwnd, 1)
-if ($null -eq $desktop.Document.Application) { throw 'No interactive Windows desktop is available.' }
-$desktop.Document.Application.ShellExecute($env:DEVSTATION_DESKTOP_TARGET, $env:DEVSTATION_DESKTOP_ARGUMENT, $env:SystemRoot, 'open', 1)
-`, "utf16le").toString("base64")
-
 export async function openProjectRoot(savedRoot: string, input: ProjectAction) {
   requireWindows()
   const executable = input.action === "editor"
@@ -207,19 +196,7 @@ export async function openProjectRoot(savedRoot: string, input: ProjectAction) {
   try {
     const root = localPath(registeredRoot)
     const argument = root.endsWith("\\") ? `"${root}\\"` : `"${root}"`
-    await promisify(execFile)(powershell, [
-      "-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", openOnDesktop,
-    ], {
-      timeout: 3_000,
-      maxBuffer: 32 * 1024,
-      windowsHide: true,
-      env: {
-        SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
-        NODE_ENV: "production",
-        DEVSTATION_DESKTOP_TARGET: executable ?? root,
-        DEVSTATION_DESKTOP_ARGUMENT: executable ? argument : "",
-      },
-    })
+    await launchOnDesktop(executable ?? root, executable ? argument : "")
   } catch {
     throw new ProjectActionError("DESKTOP_LAUNCH_FAILED", "Windows could not open the project.")
   }
