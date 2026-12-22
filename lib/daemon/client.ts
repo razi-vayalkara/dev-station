@@ -538,7 +538,8 @@ export class DaemonClient {
       openPortBrowserResponseSchema,
       "POST",
       { listenerId },
-      signal
+      signal,
+      15_000
     )
   }
 
