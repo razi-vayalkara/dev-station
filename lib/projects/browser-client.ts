@@ -12,6 +12,15 @@ import {
   type ProjectUpdateInput,
 } from "../contracts/projects"
 import type { z } from "zod"
+import { workspacePreviewResponseSchema, type WorkspaceImport } from "../contracts/workspace-import"
+
+export async function scanWorkspace(rootPath: string, signal: AbortSignal) {
+  return (await request("/api/workspace-scans", workspacePreviewResponseSchema, { method: "POST", body: JSON.stringify({ rootPath }), signal })).data
+}
+
+export async function importWorkspace(input: WorkspaceImport) {
+  return (await request("/api/workspace-imports", projectResponseSchema, { method: "POST", body: JSON.stringify(input) })).data
+}
 
 export class ProjectApiError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "ProjectApiError" }

@@ -2,6 +2,16 @@
 
 import { useEffect, useRef, useState } from "react"
 import { AlertCircle, ClipboardPaste, Copy, Eraser } from "lucide-react"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import type { TerminalSession } from "@/lib/contracts/terminals"
 import { attachmentTicket } from "@/lib/terminals/browser-client"
@@ -32,6 +42,7 @@ export function TerminalSurface({
 }) {
   const container = useRef<HTMLDivElement>(null)
   const [error, setError] = useState<string>()
+  const [pendingPaste, setPendingPaste] = useState<{ confirm(): void }>()
   const {
     preferences: {
       terminalCursorBlink,
@@ -40,9 +51,12 @@ export function TerminalSurface({
       terminalFontSize,
     },
   } = usePreferences()
-  const actions = useRef<{ copy(): void; paste(): void; clear(): void }>(
-    undefined
-  )
+  const actions = useRef<{
+    copy(): void
+    paste(): void
+    clear(): void
+    focus(): void
+  }>(undefined)
   const live = ["RUNNING", "DETACHED"].includes(session.status)
   const id = session.id
   useEffect(() => {
@@ -94,15 +108,29 @@ export function TerminalSurface({
         fit.fit()
         observer.observe(container.current)
         const surface = container.current
-        const allowPaste = (text: string) =>
-          text.length <= 65_536 &&
-          new TextEncoder().encode(text).length <= 65_536 &&
-          (!/[\r\n]/.test(text) ||
-            window.confirm(
-              "Paste multiple lines into PowerShell? This can run commands."
-            ))
+        const allowImmediatePaste = (text: string) => {
+          if (
+            !attachmentId ||
+            terminal?.options.disableStdin ||
+            text.length > 65_536 ||
+            new TextEncoder().encode(text).length > 65_536
+          )
+            return false
+          if (!/[\r\n]/.test(text)) return true
+
+          // Keep the original clipboard text tied to this attachment.
+          const target = attachmentId
+          setPendingPaste({
+            confirm() {
+              if (!disposed && attachmentId === target) terminal?.paste(text)
+            },
+          })
+          return false
+        }
         const onPaste = (event: ClipboardEvent) => {
-          if (!allowPaste(event.clipboardData?.getData("text") ?? "")) {
+          if (
+            !allowImmediatePaste(event.clipboardData?.getData("text") ?? "")
+          ) {
             event.preventDefault()
             event.stopImmediatePropagation()
           }
@@ -112,6 +140,9 @@ export function TerminalSurface({
           dispose: () => surface.removeEventListener("paste", onPaste, true),
         })
         actions.current = {
+          focus() {
+            terminal?.focus()
+          },
           copy() {
             const selected = terminal?.getSelection()
             if (selected)
@@ -123,12 +154,7 @@ export function TerminalSurface({
             void navigator.clipboard
               .readText()
               .then((value) => {
-                if (
-                  !disposed &&
-                  terminal &&
-                  !terminal.options.disableStdin &&
-                  allowPaste(value)
-                ) {
+                if (!disposed && terminal && allowImmediatePaste(value)) {
                   terminal.paste(value)
                   terminal.focus()
                 }
@@ -290,6 +316,7 @@ export function TerminalSurface({
             connection.addEventListener("close", (event) => {
               attachmentId = undefined
               if (terminal) terminal.options.disableStdin = true
+              setPendingPaste(undefined)
               if (disposed || event.code === 1000) return
               if (event.reason === "TERMINAL_ALREADY_ATTACHED")
                 setError(
@@ -306,6 +333,7 @@ export function TerminalSurface({
     )
     return () => {
       disposed = true
+      setPendingPaste(undefined)
       actions.current = undefined
       cancellation.abort()
       clearTimeout(retry)
@@ -326,6 +354,37 @@ export function TerminalSurface({
   ])
   return (
     <>
+      <AlertDialog
+        open={!!pendingPaste}
+        onOpenChange={(open) => {
+          if (!open) setPendingPaste(undefined)
+        }}
+      >
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            actions.current?.focus()
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Paste multiple lines into PowerShell?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              PowerShell may run commands immediately. Only paste text you
+              trust.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild>
+              <Button variant="outline">Cancel</Button>
+            </AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button onClick={() => pendingPaste?.confirm()}>Paste</Button>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <div className="flex flex-wrap gap-1">
         <Button
           size="sm"

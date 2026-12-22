@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import { join } from "node:path"
+import { readFileSync } from "node:fs"
+import { initializeDevelopmentSqlite } from "../../../lib/persistence/sqlite-development.mjs"
 import test from "node:test"
 import Database from "better-sqlite3"
 import { createDaemonApp } from "../../../daemon/src/app.ts"
@@ -11,11 +13,38 @@ import {
 } from "../../../lib/persistence/application-database.ts"
 import {
   makeSqliteBackup,
+  migrateSqliteSchema,
   publishSqliteGeneration,
   restoreSqliteBackup,
   stageSqliteGeneration,
 } from "../../../lib/persistence/sqlite-cutover.mjs"
 import { createPrivateFixture, verifyPrivateFixture } from "./fixture.mjs"
+
+test("version 1 development upgrade preserves manual registrations and is repeatable", (t) => {
+  const { root } = createPrivateFixture(t)
+  const file = join(root, "upgrade.sqlite")
+  const projectId = randomUUID()
+  const before = new Database(file)
+  try {
+    before.exec(readFileSync("prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "utf8"))
+    before.prepare("INSERT INTO Project(id,name,rootPath,normalizedRootPath,updatedAt) VALUES (?, 'Manual', ?, ?, CURRENT_TIMESTAMP)").run(projectId, root, root.toLowerCase())
+    before.prepare("INSERT INTO Service(id,projectId,name,category,workingDirectory,executable,updatedAt) VALUES (?, ?, 'Web', 'FRONTEND', ?, 'npm', CURRENT_TIMESTAMP)").run(randomUUID(),projectId,root)
+    before.pragma("user_version = 1")
+  } finally {
+    before.close()
+  }
+  initializeDevelopmentSqlite(file)
+  initializeDevelopmentSqlite(file)
+  const after = new Database(file, { readonly: true })
+  try {
+    assert.equal(after.pragma("user_version", { simple: true }), 2)
+    assert.equal(after.prepare("SELECT name FROM Service WHERE projectId=?").pluck().get(projectId), "Web")
+    assert.equal(after.prepare("SELECT count(*) FROM WorkspaceImport").pluck().get(), 0)
+    assert.deepEqual(after.pragma("foreign_key_check"), [])
+  } finally {
+    after.close()
+  }
+})
 
 test("authenticated daemon owns CRUD, ordered commands, revisions and restart of the selected SQLite generation", async (t) => {
   const live = createPrivateFixture(t)
@@ -50,6 +79,7 @@ test("authenticated daemon owns CRUD, ordered commands, revisions and restart of
     ServiceEnvironmentVariable: [],
   })
   publishSqliteGeneration(options)
+  migrateSqliteSchema(options)
   const environment = {
     DEVSTATION_DATABASE_MODE: "sqlite",
     DEVSTATION_LAUNCHER_MODE: "1",

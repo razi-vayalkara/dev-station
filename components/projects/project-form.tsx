@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
   createProject,
+  importWorkspace,
   projectKeys,
   ProjectApiError,
   updateProject,
@@ -15,6 +16,8 @@ import {
 } from "@/lib/projects/browser-client"
 import type { ProjectDetails } from "@/lib/contracts/projects"
 import { FolderBrowse } from "./folder-browse"
+import { WorkspaceReview, useWorkspaceReview } from "./workspace-review"
+import { workspaceImportSchema } from "@/lib/contracts/workspace-import"
 import { Textarea } from "@/components/ui/textarea"
 
 export function ProjectForm({
@@ -39,6 +42,11 @@ export function ProjectForm({
   const [rootPath, setRootPath] = useState(project?.rootPath ?? "")
   const [description, setDescription] = useState(project?.description ?? "")
   const [error, setError] = useState("")
+  const workspace = useWorkspaceReview(project ? "" : rootPath.trim())
+  const review = workspace.current?.review
+  const importing =
+    review &&
+    (review.applications.length > 0 || review.manualServices.length > 0)
   const dirty =
     name !== (project?.name ?? "") ||
     rootPath !== (project?.rootPath ?? "") ||
@@ -50,6 +58,19 @@ export function ProjectForm({
         description: string | null
         rootPath?: string
       } = { name: name.trim(), description: description.trim() || null }
+      if (review && importing) {
+        const { rootPath, ...selection } = review
+        const parsed = workspaceImportSchema.safeParse({
+          ...selection,
+          project: { ...input, rootPath },
+        })
+        if (!parsed.success)
+          throw new ProjectApiError(
+            "INVALID_REQUEST",
+            "Check for duplicate names, invalid folders, commands or ports."
+          )
+        return importWorkspace(parsed.data)
+      }
       if (!project || rootPath !== project.rootPath)
         input.rootPath = (await validateDirectory(rootPath)).displayPath
       return project
@@ -76,7 +97,10 @@ export function ProjectForm({
     () => onPendingChange?.(mutation.isPending),
     [mutation.isPending, onPendingChange]
   )
-  const disabled = !name.trim() || !rootPath.trim() || mutation.isPending
+  const scanning =
+    workspace.valid && !workspace.skip && !workspace.failed && !review
+  const disabled =
+    !name.trim() || !rootPath.trim() || mutation.isPending || scanning
   function selectRoot(selected: string) {
     setRootPath(selected)
     if (!nameEdited && !name.trim())
@@ -147,6 +171,9 @@ export function ProjectForm({
             className="min-h-24"
           />
         </div>
+        {!project && (
+          <WorkspaceReview state={workspace} disabled={mutation.isPending} />
+        )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
@@ -167,7 +194,11 @@ export function ProjectForm({
           </Button>
           <Button type="submit" disabled={disabled}>
             {mutation.isPending && <LoaderCircle className="animate-spin" />}
-            {project ? "Save changes" : "Create Project"}
+            {project
+              ? "Save changes"
+              : importing
+                ? "Import project"
+                : "Create Project"}
           </Button>
         </div>
       </form>

@@ -200,6 +200,7 @@ async function run(operation, input, checkpoint) {
         input.backupRoot,
         input.receipt
       )
+      migrateSqliteSchema(options)
       await checkpoint("verify-rollback")
       return { ok: true }
     default:
