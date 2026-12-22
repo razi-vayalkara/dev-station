@@ -107,7 +107,17 @@ async function readBoundedResponse(
   return JSON.parse(json) as unknown
 }
 
+import { workspacePreviewResponseSchema, type WorkspaceScan, type WorkspaceImport } from "../contracts/workspace-import.ts"
+
 export class DaemonClient {
+  scanWorkspace(input: WorkspaceScan, signal: AbortSignal) {
+    return this.request("/workspace-scans", workspacePreviewResponseSchema, "POST", input, signal, 42000)
+  }
+
+  importWorkspace(input: WorkspaceImport, signal: AbortSignal) {
+    return this.request("/workspace-imports", projectResponseSchema, "POST", input, signal, 42000)
+  }
+
   constructor(
     private readonly config: DaemonConfig,
     private readonly fetchImplementation: DaemonFetch = fetch
@@ -166,7 +176,7 @@ export class DaemonClient {
     try {
       body = path.startsWith("/ports/development")
         ? await readBoundedResponse(response, 8 * 1024 * 1024)
-        : path.includes("/environments/") || path.endsWith("/discovery")
+        : path.includes("/environments/") || path.endsWith("/discovery") || path.startsWith("/workspace-")
           ? await readBoundedResponse(response, DISCOVERY_RESPONSE_BYTES)
           : await response.json()
     } catch {
