@@ -1,3 +1,4 @@
+import { workspaceEnvironmentSchema } from "./workspace-environment.ts"
 import { z } from "zod"
 import { successEnvelopeSchema } from "./api.ts"
 import { discoveryLimits, discoveryResultSchema } from "./discovery.ts"
@@ -48,6 +49,8 @@ const application = z.strictObject({
     "uncertain",
   ]),
   confidence: z.enum(["declared", "inferred", "ambiguous"]),
+  environment: workspaceEnvironmentSchema.optional(),
+  configurationRevision: revision.optional(),
   technologies: evidence.technologies,
   packageManagers: evidence.packageManagers,
   commands: z
@@ -92,6 +95,14 @@ function unique(values: string[]) {
 export const workspacePreviewSchema = z
   .strictObject({
     ...review,
+    rescan: z
+      .strictObject({
+        projectId: id,
+        revision,
+        changes: z.array(z.string().max(4096)).max(256),
+        eligible: z.array(id).max(4096),
+      })
+      .optional(),
     rootPath: windowsAbsolutePathSchema,
     name: label,
     structure: z.enum([
@@ -180,6 +191,28 @@ export const workspaceImportSchema = z
     )
   }, "Duplicate application, suggestion or service name.")
 
+export const scanRequestSchema = z.union([
+  workspaceScanSchema,
+  z.strictObject({ projectId: id }),
+])
+export const workspaceApplySchema = z.strictObject({
+  ...review,
+  projectId: id,
+  baselineRevision: revision,
+  suggestions: z.array(id).max(128).refine(unique),
+})
+export const saveRequestSchema = z.union([
+  workspaceImportSchema,
+  workspaceApplySchema,
+])
+export const installRequestSchema = z.strictObject({
+  ...review,
+  projectId: id,
+  applicationId: id,
+  commandId: revision,
+})
+export type WorkspaceApply = z.infer<typeof workspaceApplySchema>
+export type InstallRequest = z.infer<typeof installRequestSchema>
 export type WorkspaceScan = z.infer<typeof workspaceScanSchema>
 export type WorkspacePreview = z.infer<typeof workspacePreviewSchema>
 export type WorkspaceImport = z.infer<typeof workspaceImportSchema>

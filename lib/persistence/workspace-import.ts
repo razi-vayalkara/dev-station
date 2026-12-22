@@ -7,6 +7,22 @@ import { getApplicationDatabase } from "./application-database.ts"
 import { normalizeWindowsProjectPath } from "./paths.ts"
 import { ProjectPersistenceError } from "./projects.ts"
 
+export function snapshot(app: WorkspacePreview["applications"][number]) {
+  return {
+    id: app.id,
+    directory: app.directory,
+    repositoryId: app.repositoryId,
+    kind: app.kind,
+    technologies: app.technologies.map((t) => t.id),
+    configuration: app.configurationRevision,
+    commands: app.commands.map(({ id, fingerprint, name }) => ({
+      id,
+      fingerprint,
+      name,
+    })),
+  }
+}
+
 export class ImportConflict extends Error {}
 
 export async function previousImport(requestId: string, requestDigest: string) {
@@ -46,15 +62,7 @@ export async function saveWorkspace(
       }
     )
     return {
-      id: app.id,
-      directory: app.directory,
-      repositoryId: app.repositoryId,
-      kind: app.kind,
-      technologies: app.technologies.map((t) => t.id),
-      commands: app.commands.map((c) => ({
-        id: c.id,
-        fingerprint: c.fingerprint,
-      })),
+      ...snapshot(app),
       services,
     }
   })

@@ -1,5 +1,6 @@
 "use client"
 
+import { EnvironmentSummary } from "./workspace-environment"
 import { useEffect, useState, useId } from "react"
 import { FolderTree, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -377,6 +378,7 @@ export function WorkspaceReview({
                     </select>
                   </label>
                 )}
+                <EnvironmentSummary app={a} />
                 {a.commands.length > 0 && (
                   <details>
                     <summary className="cursor-pointer text-xs">

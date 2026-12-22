@@ -18,9 +18,11 @@ import {
 import { validateDaemonEnvironment, type Environment } from "../../daemon/src/config/environment.ts"
 import { DaemonClient, DaemonClientError, type DaemonFetch } from "./client.ts"
 import { parseBoundedJson } from "./request-body.ts"
-import { workspacePreviewResponseSchema, workspaceScanSchema, workspaceImportSchema } from "../contracts/workspace-import.ts"
+import { terminalResponseSchema } from "../contracts/terminals.ts"
+import { workspacePreviewResponseSchema, scanRequestSchema, saveRequestSchema, installRequestSchema } from "../contracts/workspace-import.ts"
 
 type Operation =
+  | { kind: "workspace-install" }
   | { kind: "workspace-scan" }
   | { kind: "workspace-import" }
   | { kind: "project-list" }
@@ -60,7 +62,7 @@ export async function handleProjectGateway(
 ): Promise<Response> {
   const nativePicker = operation.kind === "filesystem-select-folder"
   const nativeLaunch = operation.kind === "project-open"
-  const workspace = operation.kind === "workspace-scan" || operation.kind === "workspace-import"
+  const workspace = operation.kind === "workspace-install" || operation.kind === "workspace-scan" || operation.kind === "workspace-import"
   const mutation = workspace || nativePicker || nativeLaunch || ["project-create", "project-update", "project-remove", "filesystem-validate"].includes(operation.kind)
   if (workspace && (request.method !== "POST" || new URL(request.url).search || !request.headers.get("origin"))) return failure("INVALID_REQUEST", "Invalid workspace request.", 400)
   if (nativePicker || nativeLaunch) {
@@ -95,12 +97,17 @@ export async function handleProjectGateway(
       result = await client.openProject(id.data, input.data, request.signal)
       schema = projectActionResponseSchema
     } else if (operation.kind === "workspace-scan") {
-      const input = await parseBoundedJson(request, workspaceScanSchema)
+      const input = await parseBoundedJson(request, scanRequestSchema)
       if (!input?.success) return failure("INVALID_REQUEST", "Choose a local project directory.", 400)
       result = await client.scanWorkspace(input.data, request.signal)
       schema = workspacePreviewResponseSchema
+    } else if (operation.kind === "workspace-install") {
+      const input = await parseBoundedJson(request, installRequestSchema)
+      if (!input?.success) return failure("INVALID_REQUEST", "Review the installation command.", 400)
+      result = await client.installDependencies(input.data, request.signal)
+      schema = terminalResponseSchema
     } else if (operation.kind === "workspace-import") {
-      const input = await parseBoundedJson(request, workspaceImportSchema)
+      const input = await parseBoundedJson(request, saveRequestSchema)
       if (!input?.success) return failure("INVALID_REQUEST", "Check service names, paths, commands and the number of selected services.", 400)
       result = await client.importWorkspace(input.data, request.signal)
       schema = projectResponseSchema

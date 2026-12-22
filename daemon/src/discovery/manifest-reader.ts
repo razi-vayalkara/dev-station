@@ -203,11 +203,24 @@ export class ManifestReader {
   async readWorkspaceFile(name: string) {
     this.check()
     if (
-      !/^(?:main\.go|manage\.py|main\.py|app\.py|streamlit_app\.py|Gemfile|config\/application\.rb|Makefile|pom\.xml|build\.gradle(?:\.kts)?|[\w.-]+\.[cf]sproj)$/i.test(
+      !/^(?:\.env(?:\.(?:local|development(?:\.local)?|production|example|sample))?|\.tool-versions|\.sdkmanrc|Properties\/launchSettings\.json|application\.properties|(?:vite|nuxt|astro|next)\.config\.(?:js|mjs|cjs|ts|mts)|main\.go|manage\.py|main\.py|app\.py|streamlit_app\.py|Gemfile|config\/application\.rb|Makefile|pom\.xml|build\.gradle(?:\.kts)?|[\w.-]+\.[cf]sproj)$/i.test(
         name
       )
     )
       throw new Error("Unsupported workspace file.")
+    const cached = this.cache.get(
+      process.platform === "win32"
+        ? this.relative(path.join(this.service, name)).toLowerCase()
+        : this.relative(path.join(this.service, name))
+    )
+    if (cached?.file.status === "presence" && cached.content === undefined) {
+      this.cache.delete(
+        process.platform === "win32"
+          ? cached.file.path.toLowerCase()
+          : cached.file.path
+      )
+      this.files.splice(this.files.indexOf(cached.file), 1)
+    }
     return this.inspect(this.service, name, "Workspace evidence", true)
   }
 

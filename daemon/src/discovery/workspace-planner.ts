@@ -13,6 +13,11 @@ import { detectors } from "./detector-registry.ts"
 import { Evidence } from "./evidence.ts"
 import { digest, inside, ManifestReader } from "./manifest-reader.ts"
 import { workspaceCommands } from "./workspace-commands.ts"
+import {
+  inspectEnvironment,
+  markConflicts,
+  toolCache,
+} from "./workspace-environment.ts"
 import { scanWorkspace } from "./workspace-scanner.ts"
 import { FilesystemError } from "../services/filesystem.ts"
 
@@ -99,6 +104,7 @@ export async function planWorkspace(
       )
         warnings.push({ code, source })
     }
+    const lookup = toolCache(stop)
     const names = new Set<string>()
     let size = Buffer.byteLength(JSON.stringify(preview))
     for (const candidate of inventory.candidates) {
@@ -217,8 +223,30 @@ export async function planWorkspace(
           commands,
           suggestions,
         }
+        if (!documentation) {
+          app.environment = await inspectEnvironment(local, app, lookup)
+          for (const warning of local.warnings)
+            warn(warning.code, warning.source ?? directory)
+          if (before !== (await local.verifyServiceDirectory()))
+            throw new Error("Directory changed")
+          app.configurationRevision = digest(
+            JSON.stringify([
+              local.files.filter((f) => !f.path.endsWith("package.json")),
+              technologies,
+              app.environment,
+            ])
+          )
+        }
         fingerprints.push(
-          digest(JSON.stringify([directory, before, local.files, commands]))
+          digest(
+            JSON.stringify([
+              directory,
+              before,
+              local.files,
+              commands,
+              app.configurationRevision,
+            ])
+          )
         )
         size += Buffer.byteLength(JSON.stringify(app)) + 1
         if (size > DISCOVERY_RESPONSE_BYTES - 1024) {
@@ -257,6 +285,7 @@ export async function planWorkspace(
       else if (warnings.length > 1) warnings.pop()
       else throw new Error("Workspace exceeds preview limit")
     }
+    markConflicts(preview.applications)
     return workspacePreviewSchema.parse(preview)
   } finally {
     active--
