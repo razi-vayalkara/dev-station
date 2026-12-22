@@ -186,7 +186,11 @@ async function walk(
               continue
             }
             children.push(child)
-          } else if (entry.isFile() && manifest.test(entry.name)) {
+          } else if (
+            entry.isFile() &&
+            (manifest.test(entry.name) ||
+              /^(?:app|main|streamlit_app)\.py$/i.test(entry.name))
+          ) {
             if (markers.length < limits.markers) markers.push(entry.name)
             else warn("MARKER_LIMIT", relative)
           }

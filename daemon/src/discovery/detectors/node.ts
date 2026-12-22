@@ -17,6 +17,8 @@ const bun: Mapping = ["Bun", "runtime"]
 const dependencies: Record<string, Mapping> = {
   typescript: ts,
   react: ["React", "library"],
+  "react-native": ["React Native", "framework"],
+  expo: ["Expo", "framework"],
   next: ["Next.js", "framework", "nextjs"],
   vue: ["Vue", "framework"],
   nuxt: ["Nuxt", "framework"],
@@ -322,7 +324,9 @@ export const detectNode: Detector = async (evidence) => {
   let directory = reader.service
   for (
     let depth = 0;
-    depth < MAX_PARENTS && directory !== reader.root;
+    depth < MAX_PARENTS &&
+    directory !== reader.root &&
+    directory !== reader.workspaceRoot;
     depth++
   ) {
     directory = path.dirname(directory)
@@ -338,7 +342,8 @@ export const detectNode: Detector = async (evidence) => {
     }
     reader.discardWorkspace(directory, warningStart)
   }
-  if (!owner && directory !== reader.root) reader.warn("ANCESTOR_LIMIT")
+  if (!owner && directory !== reader.root && directory !== reader.workspaceRoot)
+    reader.warn("ANCESTOR_LIMIT")
   if (local.manifest || local.evidence.length)
     reportPackage(evidence, local, resolve(evidence, local, owner))
   if (owner) reportPackage(evidence, owner, resolve(evidence, owner, null))
