@@ -7,6 +7,8 @@ const frameworks: Record<string, string> = {
   django: "Django",
   flask: "Flask",
   fastapi: "FastAPI",
+  streamlit: "Streamlit",
+  uvicorn: "Uvicorn",
 }
 
 function framework(

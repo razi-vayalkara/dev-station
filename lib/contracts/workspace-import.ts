@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { successEnvelopeSchema } from "./api.ts"
-import { discoveryResultSchema } from "./discovery.ts"
+import { discoveryLimits, discoveryResultSchema } from "./discovery.ts"
 import { projectCreateSchema, windowsAbsolutePathSchema } from "./projects.ts"
 import { serviceCreateSchema } from "./services.ts"
 
@@ -50,7 +50,25 @@ const application = z.strictObject({
   confidence: z.enum(["declared", "inferred", "ambiguous"]),
   technologies: evidence.technologies,
   packageManagers: evidence.packageManagers,
-  commands: evidence.commands,
+  commands: z
+    .array(
+      evidence.commands.element.safeExtend({
+        purpose: z.enum([
+          "development",
+          "production",
+          "build",
+          "test",
+          "lint",
+          "format",
+          "migration",
+          "seed",
+          "install",
+          "custom",
+        ]),
+        mode: z.enum(["service", "task"]),
+      })
+    )
+    .max(discoveryLimits.commands),
   suggestions: z
     .array(
       z.strictObject({
@@ -108,7 +126,14 @@ export const workspacePreviewSchema = z
                 a.commands.some(
                   (c) =>
                     c.id === s.commandId &&
+                    c.mode === "service" &&
                     c.invocation &&
+                    c.invocation.executable === s.configuration.executable &&
+                    c.invocation.args.length ===
+                      s.configuration.arguments.length &&
+                    c.invocation.args.every(
+                      (arg, index) => arg === s.configuration.arguments[index]
+                    ) &&
                     c.confidence !== "ambiguous"
                 )
               )))
