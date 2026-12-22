@@ -269,6 +269,9 @@ jobs:
       - name: Verify packaging failure detection
         run: npm.cmd run test:package
 
+      - name: Verify runtime placement recovery
+        run: dotnet run --project tests/installer/runtime-placement/RuntimePlacementProbe.csproj --configuration Release --artifacts-path dist/runtime-placement-probe
+
       - name: Build and stage the Windows x64 production package
         timeout-minutes: 20
         run: npm.cmd run package:windows
@@ -301,7 +304,7 @@ jobs:
       - name: Verify packaged launcher and Chrome authorization
         timeout-minutes: 3
         run: |
-          node scripts/verify-windows-launcher.mjs
+          & ./scripts/invoke-installer-standard-user.ps1 scripts/verify-windows-launcher.mjs
 
       - name: Remove native comparison files
         if: ${{ always() && steps.tested_helper.outputs.directory != '' }}

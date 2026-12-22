@@ -253,10 +253,13 @@ internal static partial class SetupHost
             using var pins = new DirectoryPins(root);
             store.Files.RequireDirectory(stage);
             VerifyInventory(root, digest, installed: true, stage, stop);
-            foreach (string entry in Directory.GetFileSystemEntries(stage))
+            using (var stagePins = new DirectoryPins(stage))
             {
-                string target = Path.Combine(root, Path.GetFileName(entry));
-                if (!MoveFileEx(entry, target, 8)) throw new SetupFailure("RUNTIME_PLACEMENT_FAILED");
+                foreach (string entry in Directory.GetFileSystemEntries(stage))
+                {
+                    string target = Path.Combine(root, Path.GetFileName(entry));
+                    await RuntimePlacement.MoveAsync(entry, target, stop);
+                }
             }
             Directory.Delete(stage);
         }

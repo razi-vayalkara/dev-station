@@ -126,13 +126,13 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
         stop.ThrowIfCancellationRequested();
         var previous = Read();
         if (previous is null) return;
-        if (previous.Phase == "uncertain" || Live(previous.Owner))
+        if (previous.Phase == "uncertain" || Live(previous.Owner, "launcher"))
             throw new LauncherException("OWNERSHIP_UNCERTAIN", "A previous DevStation instance still has unresolved ownership.");
         // Kernel job handle rundown can lag behind release of the controller's file lock.
         for (int attempt = 0; attempt < 40; attempt++)
         {
             stop.ThrowIfCancellationRequested();
-            if (!Live(previous.Daemon) && !Live(previous.Web) && !TcpOwnership.PortOccupied(previous.WebPort) &&
+            if (!Live(previous.Daemon, "daemon") && !Live(previous.Web, "web") && !TcpOwnership.PortOccupied(previous.WebPort) &&
                 !TcpOwnership.PortOccupied(previous.DaemonPort))
             {
                 Clear();
@@ -143,17 +143,14 @@ internal sealed class InstanceStore(LauncherConfiguration config, LogonIdentity 
         throw new LauncherException("STALE_OWNERSHIP", "A previous DevStation process or listener has not cleared.");
     }
 
-    private static bool Live(ProcessStamp? stamp)
+    private static bool Live(ProcessStamp? stamp, string role)
     {
         if (stamp is null) return false;
-        try
+        try { return WindowsPeer.IsRecordedProcessLive(stamp); }
+        catch (Exception error) when (error is Win32Exception or InvalidDataException)
         {
-            using var peer = new WindowsPeer(stamp.Pid);
-            return stamp.Matches(peer);
-        }
-        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode is 87 or 1168)
-        {
-            return false;
+            throw new LauncherException("OWNERSHIP_UNCERTAIN",
+                $"Local Station could not verify the previous {role} process (PID {stamp.Pid}). Startup was blocked to protect the existing runtime.", error);
         }
     }
 
