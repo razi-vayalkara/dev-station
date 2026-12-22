@@ -136,6 +136,10 @@ begin
     else Result := '{"ok":false,"code":"SETUP_BRIDGE_FAILED"}';
   end
   else Result := Copy(Buffer, 1, Pos(#0, Buffer) - 1);
+#ifdef InstallFixtureId
+  if JsonValue(Result, 'code') = 'RUNTIME_PLACEMENT_FAILED' then
+    Log('Setup runtime placement Windows error ' + IntToStr(StrToIntDef(JsonValue(Result, 'errorNumber'), -1)) + '.');
+#endif
   Request := '';
 end;
 
