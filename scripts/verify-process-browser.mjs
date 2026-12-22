@@ -446,6 +446,23 @@ try {
     method: "POST",
     body: { listenerId: browserListener.id },
   })
+  await evaluate(`(() => {
+    const fetch = window.fetch
+    window.fetch = (url, options) => {
+      if (url !== "/api/ports/open-browser") return fetch(url, options)
+      window.fetch = fetch
+      return Promise.resolve(Response.json({
+        ok: false,
+        error: { code: "DESKTOP_LAUNCH_FAILED", message: "Browser launch failed." },
+      }, { status: 503 }))
+    }
+  })()`)
+  await click(browserAction, "show service browser launch error")
+  await waitFor(
+    () => evaluate(`document.querySelector('[data-slot="toast"]')?.textContent.includes("Browser launch failed.")`),
+    "browser launch error toast"
+  )
+  await evaluate(`document.querySelector('[data-slot="toast"] button')?.click()`)
   await navigate(`/projects/${projectId}/services/${serviceId}`)
   await see("Running")
   await see(String(first.pid))

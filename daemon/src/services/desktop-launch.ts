@@ -12,6 +12,7 @@ $hwnd = 0
 $desktop = $shell.Windows().FindWindowSW(0, 0, 8, [ref]$hwnd, 1)
 if ($null -eq $desktop.Document.Application) { throw 'No interactive Windows desktop is available.' }
 $desktop.Document.Application.ShellExecute($env:DEVSTATION_DESKTOP_TARGET, $env:DEVSTATION_DESKTOP_ARGUMENT, $env:SystemRoot, 'open', 1)
+[Environment]::Exit(0)
 `,
   "utf16le"
 ).toString("base64")
@@ -30,7 +31,7 @@ export async function launchOnDesktop(target: string, argument = "") {
       openOnDesktop,
     ],
     {
-      timeout: 3_000,
+      timeout: 10_000,
       maxBuffer: 32 * 1024,
       windowsHide: true,
       env: {
