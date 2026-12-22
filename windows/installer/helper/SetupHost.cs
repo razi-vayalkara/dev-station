@@ -68,6 +68,7 @@ internal static partial class SetupHost
             string code = error switch
             {
                 SetupFailure known => known.Code,
+                RuntimePlacementFailure => "RUNTIME_PLACEMENT_FAILED",
                 LauncherException launcher => launcher.Code,
                 OperationCanceledException => "SETUP_TIMEOUT",
                 UnauthorizedAccessException => "UNSAFE_CONFIG_PATH",
@@ -79,7 +80,7 @@ internal static partial class SetupHost
             {
                 using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 await new JsonPipe(Stream.Null, Console.OpenStandardOutput(), budget.Token)
-                    .SendAsync(lifecycleFixture ? new { ok = false, code, errorType = error.GetType().Name, errorNumber = error.HResult } :
+                    .SendAsync(lifecycleFixture ? new { ok = false, code, errorType = error.GetType().Name, errorNumber = error is RuntimePlacementFailure placement ? placement.NativeError : error.HResult } :
                         (object)new { ok = false, code });
             }
             catch (Exception) { }

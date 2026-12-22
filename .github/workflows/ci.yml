@@ -269,6 +269,9 @@ jobs:
       - name: Verify packaging failure detection
         run: npm.cmd run test:package
 
+      - name: Verify runtime placement recovery
+        run: dotnet run --project tests/installer/runtime-placement/RuntimePlacementProbe.csproj --configuration Release --artifacts-path dist/runtime-placement-probe
+
       - name: Build and stage the Windows x64 production package
         timeout-minutes: 20
         run: npm.cmd run package:windows
