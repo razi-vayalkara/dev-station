@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -53,6 +55,9 @@ internal readonly record struct LogonIdentity(string UserSid, string? LogonSid, 
 
 internal sealed class WindowsPeer : IDisposable
 {
+    private const uint QueryLimitedInformation = 0x1000;
+    private const uint Synchronize = 0x100000;
+    private const uint StillActive = 259;
     private readonly SafeFileHandle handle;
     internal int Pid { get; }
     internal long CreationTime { get; }
@@ -63,18 +68,14 @@ internal sealed class WindowsPeer : IDisposable
     internal WindowsPeer(int pid)
     {
         Pid = pid;
-        // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE.
-        handle = OpenProcess(0x101000, false, pid);
+        handle = OpenProcess(QueryLimitedInformation | Synchronize, false, pid);
         try
         {
             OwnedProcess.Check(!handle.IsInvalid);
             if (!IsLive)
-                throw new System.ComponentModel.Win32Exception(1168);
+                throw new Win32Exception(1168);
             CreationTime = OwnedProcess.Created(handle);
-            var path = new StringBuilder(32768);
-            int length = path.Capacity;
-            OwnedProcess.Check(QueryFullProcessImageNameW(handle, 0, path, ref length));
-            Image = path.ToString();
+            Image = ReadImage(handle);
             OwnedProcess.Check(OpenProcessToken(handle, 8, out var token));
             using (token)
                 Identity = LogonIdentity.Read(token);
@@ -86,12 +87,71 @@ internal sealed class WindowsPeer : IDisposable
         }
     }
 
+    // Recovery checks a saved process stamp. Authenticated peers still require a logon token.
+    internal static bool IsRecordedProcessLive(ProcessStamp stamp)
+    {
+        if (stamp.Pid <= 0 || stamp.Created <= 0 || string.IsNullOrEmpty(stamp.Image) ||
+            !Path.IsPathFullyQualified(stamp.Image))
+            throw new InvalidDataException("Invalid recorded process identity.");
+
+        try
+        {
+            using var process = OpenProcess(QueryLimitedInformation, false, stamp.Pid);
+            if (process.IsInvalid)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error is 87 or 1168) return false; // The PID no longer exists.
+                throw new Win32Exception(error);
+            }
+
+            if (OwnedProcess.Created(process) != stamp.Created ||
+                !ReadImage(process).Equals(stamp.Image, StringComparison.OrdinalIgnoreCase))
+                return false;
+            OwnedProcess.Check(GetExitCodeProcess(process, out uint exitCode));
+            return exitCode == StillActive;
+        }
+        catch (Win32Exception error) when (error.NativeErrorCode == 5)
+        {
+            // The Windows process list can independently provide an executable name even
+            // when opening the process is denied. A name match cannot establish identity.
+            if (HasDifferentProcessName(stamp)) return false;
+            throw;
+        }
+    }
+
+    private static bool HasDifferentProcessName(ProcessStamp stamp)
+    {
+        // ProcessName omits the .exe suffix on Windows.
+        if (!Path.GetExtension(stamp.Image).Equals(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+        string expectedName = Path.GetFileNameWithoutExtension(stamp.Image);
+        try
+        {
+            using var process = Process.GetProcessById(stamp.Pid);
+            string name = process.ProcessName;
+            return !string.IsNullOrEmpty(name) && !name.Equals(expectedName, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    private static string ReadImage(SafeFileHandle process)
+    {
+        var path = new StringBuilder(32768);
+        int length = path.Capacity;
+        OwnedProcess.Check(QueryFullProcessImageNameW(process, 0, path, ref length));
+        return path.ToString();
+    }
+
     public void Dispose() => handle.Dispose();
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern SafeFileHandle OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForSingleObject(SafeFileHandle handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exitCode);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool QueryFullProcessImageNameW(SafeFileHandle process, uint flags, StringBuilder path, ref int length);
     [DllImport("advapi32.dll", SetLastError = true)]

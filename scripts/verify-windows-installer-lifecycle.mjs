@@ -1522,6 +1522,30 @@ export async function verifyInstallerLifecycle({
             (await call("PATCH", item, { preCommands: reversed })).preCommands,
             reversed
           )
+          const configurationPath = join(original.root, "Config", "current.json")
+          const configurationDigest = await sha256(configurationPath)
+          const beforeRestart = JSON.parse(await readFile(instance, "utf8"))
+          assert.equal(beforeRestart.owner.pid, liveLauncher.child.pid)
+          assert.equal(beforeRestart.phase, "running")
+          // Leave the installed launcher's record behind as an abrupt restart would.
+          liveLauncher.child.kill()
+          await liveLauncher.exit
+          await closeOwnedBrowser()
+          assert.deepEqual(JSON.parse(await readFile(instance, "utf8")), beforeRestart)
+          assert.equal(unrelated.exitCode, null)
+          await writeFile(instance, JSON.stringify({
+            ...beforeRestart,
+            web: { ...beforeRestart.web, pid: unrelated.pid },
+          }), { flag: "w" })
+          origin = await startRuntime()
+          const afterRestart = JSON.parse(await readFile(instance, "utf8"))
+          assert.notEqual(afterRestart.generation, beforeRestart.generation)
+          assert.equal(unrelated.exitCode, null)
+          assert.equal(await sha256(configurationPath), configurationDigest)
+          assert.equal((await call("GET", path)).name, project.name)
+          assert.deepEqual((await call("GET", item)).preCommands, reversed)
+          assert.equal((await call("POST", reveal)).value, "fixture secret")
+          console.log("Verified installed restart recovery with a reused web PID, retained project and settings, and an untouched unrelated process")
           const backup = await pause("maint-sqlite-backup")
           assert.equal(backup.state, "backed-up", JSON.stringify(backup))
           origin = await startRuntime()

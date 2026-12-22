@@ -301,7 +301,7 @@ jobs:
       - name: Verify packaged launcher and Chrome authorization
         timeout-minutes: 3
         run: |
-          node scripts/verify-windows-launcher.mjs
+          & ./scripts/invoke-installer-standard-user.ps1 scripts/verify-windows-launcher.mjs
 
       - name: Remove native comparison files
         if: ${{ always() && steps.tested_helper.outputs.directory != '' }}
