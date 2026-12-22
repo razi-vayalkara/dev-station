@@ -77,6 +77,7 @@ test("real linked Git worktrees remain distinct without network access", async (
       cwd: root,
       stdio: "pipe",
       env: {
+        NODE_ENV: "test",
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
         HOME: root,
