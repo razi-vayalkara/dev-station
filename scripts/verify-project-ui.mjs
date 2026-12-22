@@ -43,7 +43,6 @@ let socket
 let daemon
 let isolatedNextDir
 let originalClipboard
-let discardEnvironment = false
 const screenshots = process.env.DEVSTATION_WORKSPACE_SCREENSHOTS
 const serviceScreenshots =
   process.env.DEVSTATION_SERVICE_CONFIGURATION_SCREENSHOTS
@@ -1403,10 +1402,7 @@ async function verifyBrowser() {
     if (id) pending.get(id)?.(JSON.parse(data))
     if (method === "Page.javascriptDialogOpening")
       void command("Page.handleJavaScriptDialog", {
-        accept:
-          discardEnvironment &&
-          params.type === "confirm" &&
-          params.message === "Discard unsaved environment changes?",
+        accept: false,
       }).catch((error) => errors.push(error.message))
     if (method === "Runtime.exceptionThrown")
       errors.push("Uncaught browser exception")
@@ -1924,13 +1920,16 @@ async function verifyBrowser() {
     "stored Testing unlock"
   )
   await fill(variableValue(1), "cancelled")
-  discardEnvironment = true
   await press("Cancel", dialog)
+  await see("Discard unsaved environment changes?", "[role=alertdialog]")
+  await press("Keep editing", "[role=alertdialog]")
+  await press("Cancel", dialog)
+  await see("Discard unsaved environment changes?", "[role=alertdialog]")
+  await press("Discard changes", "[role=alertdialog]")
   await waitFor(
     () => evaluate("!document.querySelector('[role=dialog]')"),
     "dirty environment discard"
   )
-  discardEnvironment = false
   await press(environmentLabel, overview)
   await chooseProfile("Testing")
   await waitForValue(1, "")

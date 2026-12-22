@@ -91,7 +91,6 @@ const hmrReloads = new Set()
 let hmrConnected = false
 let originalClipboard
 let clipboardChanged = false
-let dialogChoice = true
 let isolatedNextDir
 const hmrSockets = new Set()
 
@@ -404,7 +403,7 @@ async function openBrowser(profile) {
       browserErrors.push("console error")
     if (message.method === "Page.javascriptDialogOpening")
       void command("Page.handleJavaScriptDialog", {
-        accept: dialogChoice,
+        accept: false,
       }).catch(() => {})
     if (
       message.method === "Network.webSocketCreated" &&
@@ -2575,8 +2574,9 @@ try {
     await evaluate(
       `navigator.clipboard.writeText(${literal("Write-Output ('MULTILINE_'+'CANCEL')\r\nWrite-Output ('MULTILINE_'+'SECOND')")})`
     )
-    dialogChoice = false
     await press("Paste", "[data-terminal-panel]")
+    await see("Paste multiple lines into PowerShell?", "[role=alertdialog]")
+    await press("Cancel", "[role=alertdialog]")
     await delay(200)
     assert.equal(
       await evaluate(
@@ -2584,8 +2584,9 @@ try {
       ),
       false
     )
-    dialogChoice = true
     await press("Paste", "[data-terminal-panel]")
+    await see("Paste multiple lines into PowerShell?", "[role=alertdialog]")
+    await press("Paste", "[role=alertdialog]")
     await see("Write-Output ('MULTILINE_'+'SECOND')", ".xterm-rows")
     await typeCommand("")
     await see("MULTILINE_SECOND", ".xterm-rows")
