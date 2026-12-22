@@ -91,7 +91,7 @@ export function createDaemonApp(
   const workspaceTimeout = timeout(40000, new HTTPException(504, { message: "Workspace request timed out." }))
   app.use("*", (context, next) => {
     const { method, path } = context.req
-    if(method==="POST" && ["/workspace-scans","/workspace-imports"].includes(path))return workspaceTimeout(context,next)
+    if(method==="POST" && ["/workspace-scans","/workspace-imports","/workspace-installs"].includes(path))return workspaceTimeout(context,next)
     if (
       (method === "GET" &&
         /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(path)) ||
@@ -184,7 +184,7 @@ export function createDaemonApp(
   registerServiceEnvironmentRoutes(app)
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app, terminalManager)
-  registerWorkspaceRoutes(app)
+  registerWorkspaceRoutes(app, terminalManager)
   app.post(FOLDER_PICKER_ROUTE, async (context) => {
     if (
       context.req.header("content-type")?.split(";", 1)[0] !==

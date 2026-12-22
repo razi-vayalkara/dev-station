@@ -12,7 +12,20 @@ import {
   type ProjectUpdateInput,
 } from "../contracts/projects"
 import type { z } from "zod"
-import { workspacePreviewResponseSchema, type WorkspaceImport } from "../contracts/workspace-import"
+import { terminalResponseSchema } from "../contracts/terminals"
+import { workspacePreviewResponseSchema, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import"
+
+export async function rescanWorkspace(projectId: string) {
+  return (await request("/api/workspace-scans", workspacePreviewResponseSchema, { method: "POST", body: JSON.stringify({ projectId }) })).data
+}
+
+export async function applyWorkspace(input: WorkspaceApply) {
+  return (await request("/api/workspace-imports", projectResponseSchema, { method: "POST", body: JSON.stringify(input) })).data
+}
+
+export async function installDependencies(input: InstallRequest) {
+  return (await request("/api/workspace-installs", terminalResponseSchema, { method: "POST", body: JSON.stringify(input) })).data
+}
 
 export async function scanWorkspace(rootPath: string, signal: AbortSignal) {
   return (await request("/api/workspace-scans", workspacePreviewResponseSchema, { method: "POST", body: JSON.stringify({ rootPath }), signal })).data

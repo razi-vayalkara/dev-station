@@ -1,7 +1,7 @@
 import path from "node:path"
 import type { WorkspacePreview } from "../../../lib/contracts/workspace-import.ts"
 import type { Evidence } from "./evidence.ts"
-import type { Manifest } from "./manifest-reader.ts"
+import { digest, type Manifest } from "./manifest-reader.ts"
 import { parse, record } from "./parsers.ts"
 
 type Command = WorkspacePreview["applications"][number]["commands"][number]
@@ -330,6 +330,11 @@ export async function workspaceCommands(e: Evidence, markers: string[]) {
             (task.startsWith("-m pip install") ? "install" : "custom"))
       const command: Command = {
         ...c,
+        // A sibling script edit should not mark every package command as changed.
+        fingerprint:
+          typeof body === "string"
+            ? digest(JSON.stringify([body, invocation]))
+            : c.fingerprint,
         purpose,
         mode: role ? "service" : "task",
       }

@@ -107,14 +107,18 @@ async function readBoundedResponse(
   return JSON.parse(json) as unknown
 }
 
-import { workspacePreviewResponseSchema, type WorkspaceScan, type WorkspaceImport } from "../contracts/workspace-import.ts"
+import { workspacePreviewResponseSchema, type WorkspaceScan, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import.ts"
 
 export class DaemonClient {
-  scanWorkspace(input: WorkspaceScan, signal: AbortSignal) {
+  installDependencies(input: InstallRequest, signal: AbortSignal) {
+    return this.request("/workspace-installs", terminalResponseSchema, "POST", input, signal, 42000)
+  }
+
+  scanWorkspace(input: WorkspaceScan | { projectId: string }, signal: AbortSignal) {
     return this.request("/workspace-scans", workspacePreviewResponseSchema, "POST", input, signal, 42000)
   }
 
-  importWorkspace(input: WorkspaceImport, signal: AbortSignal) {
+  importWorkspace(input: WorkspaceImport | WorkspaceApply, signal: AbortSignal) {
     return this.request("/workspace-imports", projectResponseSchema, "POST", input, signal, 42000)
   }
 
