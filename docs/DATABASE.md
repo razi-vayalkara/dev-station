@@ -2,6 +2,14 @@
 
 DevStation stores registered projects, service configuration, ordered pre-commands, and environment profiles in SQLite. The authenticated daemon owns writes. Process IDs, live process handles, and terminal sessions are runtime state. DevStation does not configure or migrate databases used by registered projects.
 
+## Reviewed workspace imports
+
+Selecting a folder starts a read-only preview. Expand a service to edit its working directory, executable, arguments or monitored port. Clear a checkbox to omit an application or service. Register manually skips the preview. Import project saves the reviewed selection without running commands or installing dependencies.
+
+SQLite version 2 adds one WorkspaceImport record per imported project. Its baseline stores application and working tree IDs, command fingerprints, service links and original detected configurations. Edits live in the ordinary Service records. A nested write commits the project, receipt and services together. Replaying an identical request returns the existing project. A new request for an existing directory is rejected.
+
+Setup upgrades version 1 under the maintenance fence. The migration updates the catalog digest and authenticated version atomically. Existing manual projects have no import record. Backups include import metadata in the verified image. Use a version 2 compatible runtime after migration. A version 1 binary cannot reopen the upgraded database.
+
 ## Development
 
 Set DEVSTATION_SQLITE_FILE in the ignored .env to an absolute file path in an existing directory. Generate a dedicated 32-byte base64 DEVSTATION_ENV_ENCRYPTION_KEY and keep a secure backup. The daemon initializes an empty development file transactionally. Run npm.cmd run db:generate for the typed client and npm.cmd run db:verify to check the configured development database. Integration checks allocate their own disposable databases and keys.

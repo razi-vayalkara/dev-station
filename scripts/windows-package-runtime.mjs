@@ -123,7 +123,7 @@ export const sqliteRequiredFiles = [
   "dist/lib/persistence/sqlite-runtime.mjs",
   "dist/generated/sqlite/client.js",
   "scripts/windows-sqlite-maintenance.mjs",
-  "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
+  "prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql",
 ]
 const launcherRequiredFiles = [
   entryPoints.launcher,
@@ -269,7 +269,7 @@ export async function createManifest(root, build, node, dependencies) {
     files.push(await describeFile(root, relative))
   return {
     formatVersion: 3,
-    sqliteSchema: 1,
+    sqliteSchema: 2,
     build,
     node,
     launcher: launcherRelease,
@@ -320,7 +320,7 @@ export async function verifyManifest(root, { allowLegacy = false } = {}) {
     expected.set(file.path, file)
   }
   if (sqlite) {
-    assert.equal(manifest.sqliteSchema, 1, "Invalid SQLite schema compatibility")
+    assert.equal(manifest.sqliteSchema, 2, "Invalid SQLite schema compatibility")
     const retired = actual.find((path) => retiredRuntimeFile.test(path))
     assert(!retired, "Retired PostgreSQL tooling in SQLite runtime: " + retired)
   }

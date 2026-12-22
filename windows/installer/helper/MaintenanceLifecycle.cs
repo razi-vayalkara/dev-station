@@ -122,7 +122,7 @@ internal static partial class SetupHost
                 catch (Exception error) when (error is IOException or SetupFailure or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 { mode = "damaged"; }
             }
-            bool canRollback = sqliteState.HasSealedSelection && ReadInstalledManifest(store, oldDigest).SqliteSchema == 1 && existing is not null &&
+            bool canRollback = sqliteState.HasSealedSelection && ReadInstalledManifest(store, oldDigest).SqliteSchema == 2 && existing is not null &&
                 journal is { Operation: "replace", Phase: "placing" or "ready" or "rollback-evacuating" or "rollback-placing" or "rollback-ready" };
             return new { ok = true, state = mode, destination = root, installedVersion = oldVersion, uninstallCommand = uninstaller, canRollback,
                 legacyMigration = !registration.NativeSqlite && !sqliteState.HasSealedSelection };
@@ -282,7 +282,7 @@ internal static partial class SetupHost
         var oldInventory = ReadInstalledManifest(store, journal.OldManifest);
         if (rollback)
         {
-            if (oldInventory.SqliteSchema != 1) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
+            if (oldInventory.SqliteSchema != 2) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
             string rejected = Path.Combine(scratch, "rejected");
             if (journal.Phase is "placing" or "ready")
             {
@@ -430,7 +430,7 @@ internal static partial class SetupHost
         async Task VerifySchema(string path, string digest, bool upgrade = false)
         {
             var provisioner = new ProvisioningClient(path, digest);
-            if (ReadInventory(path, digest).SqliteSchema != 1) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
+            if (ReadInventory(path, digest).SqliteSchema != 2) throw new SetupFailure("SQLITE_INCOMPATIBLE_RUNTIME");
             var selected = sqliteState.Read(registration.InstallationId) ?? throw new SetupFailure("SQLITE_RECOVERY_REQUIRED");
             if (registration.LegacyDatabase is { } source) selected.Binding.CheckSource(registration.InstallationId, source);
             var fence = schemaFence ?? throw new SetupFailure("OWNERSHIP_UNCERTAIN");
@@ -509,10 +509,10 @@ internal static partial class SetupHost
         }
         int format = manifest.RootElement.GetProperty("formatVersion").GetInt32();
         int sqliteSchema = format == 3 ? manifest.RootElement.GetProperty("sqliteSchema").GetInt32() : 0;
-        var schema = files.Where(file => sqliteSchema == 1 ? file.Key.StartsWith("prisma/sqlite/migrations/", StringComparison.Ordinal) :
+        var schema = files.Where(file => sqliteSchema is 1 or 2 ? file.Key.StartsWith("prisma/sqlite/migrations/", StringComparison.Ordinal) :
                 file.Key.StartsWith("prisma/migrations/", StringComparison.Ordinal) || file.Key is "scripts/windows-installer-schema.json" or "prisma/schema.prisma")
             .OrderBy(file => file.Key, StringComparer.Ordinal).Select(file => file.Key + "=" + file.Value.Hash).ToArray();
-        if (schema.Length == 0 || format is not (2 or 3) || (format == 3 && sqliteSchema != 1)) throw new SetupFailure("PACKAGE_INTEGRITY");
+        if (schema.Length == 0 || format is not (2 or 3) || (format == 3 && sqliteSchema is not (1 or 2))) throw new SetupFailure("PACKAGE_INTEGRITY");
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in files.Keys)
             for (int index = file.LastIndexOf('/'); index > 0; index = file.LastIndexOf('/', index - 1))
