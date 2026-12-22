@@ -11,6 +11,16 @@ import {
   Clipboard,
   Trash2,
 } from "lucide-react"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -96,6 +106,7 @@ export function EnvironmentVariablesDialog({
   })
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [error, setError] = useState("")
   const [importOpen, setImportOpen] = useState(false)
   const [importText, setImportText] = useState("")
@@ -219,7 +230,11 @@ export function EnvironmentVariablesDialog({
   }
   function dismiss() {
     if (pending) return
-    if (dirty && !window.confirm("Discard unsaved environment changes?")) return
+    if (dirty) return setConfirmDiscard(true)
+    discard()
+  }
+  function discard() {
+    setConfirmDiscard(false)
     setDrafts({ DEVELOPMENT: empty(), TESTING: empty() })
     onOpenChange(false)
   }
@@ -732,6 +747,28 @@ export function EnvironmentVariablesDialog({
           </Button>
         </DialogFooter>
       </DialogContent>
+      <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Discard unsaved environment changes?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              You’ll lose any unsaved changes in Development and Testing.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild>
+              <Button variant="outline">Keep editing</Button>
+            </AlertDialogCancel>
+            <AlertDialogAction asChild>
+              <Button variant="destructive" onClick={discard}>
+                Discard changes
+              </Button>
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   )
 }

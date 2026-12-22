@@ -1,7 +1,7 @@
 "use client"
 
 import type { ReactNode } from "react"
-import { Suspense, useCallback, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 
 import { MainWorkspaceHeader } from "@/components/app-shell/main-workspace-header"
@@ -173,6 +173,57 @@ function ApplicationShellLayout({ children }: { children: ReactNode }) {
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname()
   const layout = <ApplicationShellLayout>{children}</ApplicationShellLayout>
+
+  useEffect(() => {
+    // Include dialogs and menus rendered outside the shell in portals.
+    const preventBrowserMenu = (event: MouseEvent) => event.preventDefault()
+    const preventWheelZoom = (event: WheelEvent) => {
+      if (event.ctrlKey && event.cancelable) event.preventDefault()
+    }
+    const preventBrowserShortcuts = (event: KeyboardEvent) => {
+      if (event.metaKey) return
+      const key = event.key.toLowerCase()
+      if (event.altKey) {
+        if (
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          ["arrowleft", "arrowright", "f", "e"].includes(key)
+        ) {
+          event.preventDefault()
+        }
+        return
+      }
+
+      const functionKey =
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        ["f1", "f3", "f6", "f11"].includes(key)
+      const reload = key === "f5" || (event.ctrlKey && key === "r")
+      const zoom = event.ctrlKey && ["+", "=", "-", "0"].includes(key)
+      const browserCommand =
+        event.ctrlKey &&
+        (event.shiftKey
+          ? ["c", "i", "j", "delete"].includes(key)
+          : ["d", "f", "h", "j", "l", "n", "p", "s", "t", "u", "w"].includes(key))
+
+      // Keep propagating to app handlers such as terminal copy (Ctrl+Shift+C).
+      if (functionKey || key === "f12" || reload || zoom || browserCommand)
+        event.preventDefault()
+    }
+
+    document.addEventListener("contextmenu", preventBrowserMenu, true)
+    document.addEventListener("keydown", preventBrowserShortcuts, true)
+    document.addEventListener("wheel", preventWheelZoom, {
+      capture: true,
+      passive: false,
+    })
+    return () => {
+      document.removeEventListener("contextmenu", preventBrowserMenu, true)
+      document.removeEventListener("keydown", preventBrowserShortcuts, true)
+      document.removeEventListener("wheel", preventWheelZoom, true)
+    }
+  }, [])
+
   return (
     <TerminalPanelProvider>
       <ProjectManagementDialogProvider>
