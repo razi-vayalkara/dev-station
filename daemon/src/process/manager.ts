@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { win32 } from "node:path"
 
+import type { Step } from "../../../lib/contracts/run-profiles.ts"
 import type { Service } from "../../../lib/persistence/services.ts"
 import type {
   ProjectRuntimeSummary,
@@ -229,6 +230,50 @@ export class ProcessManager {
   }
 
   private switchingBranch = false
+  private readonly profileReservations = new Set<string>()
+  private readonly profileRuns = new Map<string, AbortController>()
+
+  async withProfileRun<T>(projectId: string, run: (signal: AbortSignal) => Promise<T>) {
+    if (this.profileRuns.has(projectId) || this.shuttingDown)
+      throw new ProcessControlError("SERVICE_BUSY", "Profile startup unavailable.")
+    const cancel = new AbortController()
+    this.profileRuns.set(projectId, cancel)
+    try {
+      return await run(cancel.signal)
+    } finally {
+      this.profileRuns.delete(projectId)
+    }
+  }
+
+  async withProfileStartup<T>(projectId: string, serviceIds: string[], run: () => Promise<T>) {
+    const keys = ["project:" + projectId, ...serviceIds]
+    if (keys.some(key => this.starting.has(key) || this.profileReservations.has(key)))
+      throw new ProcessControlError("SERVICE_BUSY", "A service startup is already pending.")
+    return this.trackStartup("profile:" + projectId, async () => {
+      for (const key of keys) this.profileReservations.add(key)
+      try {
+        return await run()
+      } finally {
+        for (const key of keys) this.profileReservations.delete(key)
+        this.registry.pruneCompleted()
+      }
+    })
+  }
+
+  async startProfileStep(projectId: string, step: Step, updatedAt: Date, signal: AbortSignal) {
+    return this.locks.run(step.serviceId, async () => {
+      if (!this.profileReservations.has(step.serviceId))
+        throw new ProcessControlError("SERVICE_BUSY", "The profile is no longer starting.")
+      const { project, service } = await this.loadForStartup(projectId, step.serviceId, signal)
+      if (service.updatedAt.getTime() !== updatedAt.getTime())
+        throw new ProcessControlError("SERVICE_BUSY", "The service changed. Review the profile again.")
+      return this.launch(project, {
+        ...service,
+        ...step.command,
+        configuredPort: step.port ?? service.configuredPort,
+      }, false, step.environment, signal)
+    })
+  }
 
   async withBranchSwitch<T>(operation: (activeIds: string[]) => Promise<T>): Promise<T> {
     if (this.switchingBranch || this.starting.size || this.shuttingDown)
@@ -244,8 +289,8 @@ export class ProcessManager {
   private async trackStartup<T>(id: string, run: () => Promise<T>): Promise<T> {
     if (this.shuttingDown)
       throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
-    if (this.switchingBranch)
-      throw new ProcessControlError("SERVICE_BUSY", "Wait for the branch switch to finish.")
+    if (this.switchingBranch || this.profileReservations.has(id))
+      throw new ProcessControlError("SERVICE_BUSY", "Wait for the branch switch or profile startup to finish.")
     this.workloadRevision++
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1)
     try {
@@ -1348,6 +1393,7 @@ export class ProcessManager {
     results: ServiceOperationItem[]
     summary: ProjectRuntimeSummary
   }> {
+    if (operation === "stop") this.profileRuns.get(projectId)?.abort()
     const run = () => this.projectLocks.run(
       projectId,
       () =>
@@ -1420,6 +1466,7 @@ export class ProcessManager {
 
   beginShutdown(): void {
     this.shuttingDown = true
+    for (const cancel of this.profileRuns.values()) cancel.abort()
     for (const preparation of this.preparations.values())
       if (!preparation.handedOff) preparation.cancel.abort()
     this.logAdmission.shutdown()

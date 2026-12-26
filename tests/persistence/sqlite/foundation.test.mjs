@@ -544,7 +544,7 @@ test("Prisma deploys and records the separate SQLite migration on a disposable f
       )
       .pluck()
       .all()
-    assert.deepEqual(migrations, ["20261211120000_foundation", "20261222120000_workspace_import"])
+    assert.deepEqual(migrations, ["20261211120000_foundation", "20261222120000_workspace_import", "20261222170000_run_profiles"])
     assert.equal(deployed.pragma("integrity_check", { simple: true }), "ok")
   } finally {
     deployed.close()
@@ -593,6 +593,7 @@ test("relocated Windows runtime loads the native addon, generated client, and cu
     "lib/persistence/environment-crypto.ts",
     "lib/persistence/paths.ts",
     "prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql",
+  "prisma/sqlite/migrations/20261222170000_run_profiles/migration.sql",
   ]) {
     const target = join(stage, file)
     mkdirSync(dirname(target), { recursive: true })

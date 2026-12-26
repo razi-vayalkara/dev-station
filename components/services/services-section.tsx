@@ -1,5 +1,6 @@
 "use client"
 
+import { RunProfiles } from "./run-profiles"
 import { ServiceBranch } from "@/components/projects/source-control"
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -257,7 +258,14 @@ export function ServicesSection({
             {summary?.failed ? ` · ${summary.failed} failed` : ""}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex min-w-0 flex-wrap gap-2">
+          <RunProfiles
+            key={projectId}
+            projectId={projectId}
+            services={query.data ?? []}
+            environment={launchEnvironment}
+            disabled={projectMutation.isPending || runtimeQuery.isError}
+          />
           <Select
             value={launchEnvironment}
             onValueChange={(value) =>

@@ -13,8 +13,13 @@ import {
 } from "../contracts/projects"
 import type { z } from "zod"
 import { terminalResponseSchema } from "../contracts/terminals"
+import { profileResponse, type ProfileRequest } from "../contracts/run-profiles"
 import { sourceResponseSchema, type SourceRequest } from "../contracts/source-control"
 import { workspacePreviewResponseSchema, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import"
+
+export async function runProfiles(input: ProfileRequest, signal?: AbortSignal) {
+  return (await request("/api/run-profiles", profileResponse, { method: "POST", body: JSON.stringify(input), signal })).data
+}
 
 export async function sourceControl(input: SourceRequest, signal?: AbortSignal) {
   return (await request("/api/source-control", sourceResponseSchema, { method: "POST", body: JSON.stringify(input), signal })).data

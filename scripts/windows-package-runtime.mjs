@@ -124,6 +124,7 @@ export const sqliteRequiredFiles = [
   "dist/generated/sqlite/client.js",
   "scripts/windows-sqlite-maintenance.mjs",
   "prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql",
+  "prisma/sqlite/migrations/20261222170000_run_profiles/migration.sql",
 ]
 const launcherRequiredFiles = [
   entryPoints.launcher,
