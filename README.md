@@ -27,6 +27,8 @@ Local Station brings local development projects, services, live logs, PowerShell
 - **Local persistence** — retain projects and settings in per-user SQLite storage with encrypted sensitive environment values.
 - **Light and dark appearance** — choose the theme that suits your workspace.
 
+See [Import a workspace](docs/WORKSPACE_IMPORT.md) to review detected services, rescan a project, switch local branches and start a saved run profile.
+
 ## Screenshots
 
 ![Project details with a running service and live logs](docs/images/project-services.png)

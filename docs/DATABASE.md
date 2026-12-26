@@ -8,7 +8,7 @@ Selecting a folder starts a read-only preview. Expand a service to edit its work
 
 SQLite version 2 adds one WorkspaceImport record per imported project. Its baseline stores application and working tree IDs, command fingerprints, service links and original detected configurations. Edits live in the ordinary Service records. A nested write commits the project, receipt and services together. Replaying an identical request returns the existing project. A new request for an existing directory is rejected.
 
-Setup upgrades version 1 under the maintenance fence. The migration updates the catalog digest and authenticated version atomically. Existing manual projects have no import record. Backups include import metadata in the verified image. Use a version 2 compatible runtime after migration. A version 1 binary cannot reopen the upgraded database.
+SQLite version 3 adds RunProfile records for service steps and working tree branch selections. Setup upgrades earlier supported versions under the maintenance fence. The migration updates the catalog digest and authenticated version atomically. Existing manual projects can remain without an import record. Verified backups include import metadata and profiles. Use a version 3 compatible runtime after migration. Older binaries cannot reopen the upgraded database.
 
 ## Development
 

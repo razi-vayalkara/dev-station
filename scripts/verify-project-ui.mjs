@@ -1434,6 +1434,40 @@ async function verifyBrowser() {
   for (const domain of ["Page", "Runtime", "Network"])
     await command(domain + ".enable")
   console.log("Browser:", (await command("Browser.getVersion")).product)
+  if (process.argv.includes("--workspace")) {
+    const manifest = join(first, "package.json")
+    const pkg = JSON.parse(await readFile(manifest, "utf8"))
+    pkg.scripts.dev = "next dev"
+    await writeFile(manifest, JSON.stringify(pkg))
+    await command("Page.addScriptToEvaluateOnNewDocument", {
+      source: `const originalFetch = window.fetch.bind(window)
+        window.fetch = (input, init) =>
+          input === "/api/application-update"
+            ? Promise.resolve(Response.json({ update: null }))
+            : originalFetch(input, init)`,
+    })
+    await setViewport(1280, 800)
+    await navigate("/projects/new")
+    await fill("#project-path", first)
+    await fill("#project-name", "Workspace fixture")
+    await see("Environment & dependencies", "body")
+    await press("Import project")
+    await see("Rescan Project", "body")
+    pkg.scripts.test = "node test.js"
+    await writeFile(manifest, JSON.stringify(pkg))
+    await press("Rescan Project")
+    await see("New command · . · test", "body")
+    await press("Apply review (0 new)")
+    await waitFor(
+      () => evaluate("!document.querySelector('[role=dialog]')"),
+      "review saved"
+    )
+    await press("Rescan Project")
+    await see("No changes detected.", "body")
+    await verifyBrowserTraffic()
+    console.log("Workspace import and repeat rescan passed")
+    return
+  }
   if (smartServiceOnly) {
     const response = await fetch(new URL("/api/projects", app), {
       method: "POST",
