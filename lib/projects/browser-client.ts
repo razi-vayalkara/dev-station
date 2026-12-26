@@ -13,7 +13,12 @@ import {
 } from "../contracts/projects"
 import type { z } from "zod"
 import { terminalResponseSchema } from "../contracts/terminals"
+import { sourceResponseSchema, type SourceRequest } from "../contracts/source-control"
 import { workspacePreviewResponseSchema, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import"
+
+export async function sourceControl(input: SourceRequest, signal?: AbortSignal) {
+  return (await request("/api/source-control", sourceResponseSchema, { method: "POST", body: JSON.stringify(input), signal })).data
+}
 
 export async function rescanWorkspace(projectId: string) {
   return (await request("/api/workspace-scans", workspacePreviewResponseSchema, { method: "POST", body: JSON.stringify({ projectId }) })).data

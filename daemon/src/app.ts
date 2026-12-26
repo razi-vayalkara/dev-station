@@ -10,6 +10,7 @@ import { DAEMON_VERSION } from "./config/environment.ts"
 import { readBuildIdentity } from "../../lib/build-identity.ts"
 import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
+import { registerSourceControl } from "./routes/source-control.ts"
 import { registerWorkspaceRoutes } from "./routes/workspace-import.ts"
 import { FolderPicker } from "./services/folder-picker.ts"
 import {
@@ -91,7 +92,7 @@ export function createDaemonApp(
   const workspaceTimeout = timeout(40000, new HTTPException(504, { message: "Workspace request timed out." }))
   app.use("*", (context, next) => {
     const { method, path } = context.req
-    if(method==="POST" && ["/workspace-scans","/workspace-imports","/workspace-installs"].includes(path))return workspaceTimeout(context,next)
+    if(method==="POST" && ["/source-control","/workspace-scans","/workspace-imports","/workspace-installs"].includes(path))return workspaceTimeout(context,next)
     if (
       (method === "GET" &&
         /^\/projects\/[^/]+\/services\/[^/]+\/logs(?:\/stream)?$/.test(path)) ||
@@ -185,6 +186,7 @@ export function createDaemonApp(
   registerPortRoutes(app, portManager, config.requestTimeoutMs)
   registerProjectRoutes(app, terminalManager)
   registerWorkspaceRoutes(app, terminalManager)
+  registerSourceControl(app, processManager)
   app.post(FOLDER_PICKER_ROUTE, async (context) => {
     if (
       context.req.header("content-type")?.split(";", 1)[0] !==

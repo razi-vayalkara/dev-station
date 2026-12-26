@@ -1,5 +1,7 @@
 "use client"
 
+import { SourceControl } from "@/components/projects/source-control"
+
 import { useQuery } from "@tanstack/react-query"
 import { Copy, Ellipsis, FolderOpen, Pencil, Trash2 } from "lucide-react"
 import Link from "next/link"
@@ -291,6 +293,7 @@ export function ProjectDetailsView({
           restoreFocus={() => restoreFocus(removeButton.current)}
         />
       </section>
+      <SourceControl key={project.id} projectId={project.id} />
       <ServicesSection
         projectName={project.name}
         projectId={project.id}
