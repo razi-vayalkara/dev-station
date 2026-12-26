@@ -107,11 +107,16 @@ async function readBoundedResponse(
   return JSON.parse(json) as unknown
 }
 
+import { sourceResponseSchema, type SourceRequest } from "../contracts/source-control.ts"
 import { workspacePreviewResponseSchema, type WorkspaceScan, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import.ts"
 
 export class DaemonClient {
   installDependencies(input: InstallRequest, signal: AbortSignal) {
     return this.request("/workspace-installs", terminalResponseSchema, "POST", input, signal, 42000)
+  }
+
+  sourceControl(input: SourceRequest, signal: AbortSignal) {
+    return this.request("/source-control", sourceResponseSchema, "POST", input, signal, 42000)
   }
 
   scanWorkspace(input: WorkspaceScan | { projectId: string }, signal: AbortSignal) {
@@ -180,7 +185,7 @@ export class DaemonClient {
     try {
       body = path.startsWith("/ports/development")
         ? await readBoundedResponse(response, 8 * 1024 * 1024)
-        : path.includes("/environments/") || path.endsWith("/discovery") || path.startsWith("/workspace-")
+        : path.includes("/environments/") || path.endsWith("/discovery") || path.startsWith("/workspace-") || path === "/source-control"
           ? await readBoundedResponse(response, DISCOVERY_RESPONSE_BYTES)
           : await response.json()
     } catch {

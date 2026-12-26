@@ -1,5 +1,7 @@
 "use client"
 
+import { ServiceBranch } from "@/components/projects/source-control"
+
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Boxes,
@@ -98,6 +100,7 @@ function ServiceRow({
           </h3>
           <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
             <span>{presentation.label}</span>
+            <ServiceBranch projectId={service.projectId} serviceId={service.id} />
           </p>
         </div>
       </div>

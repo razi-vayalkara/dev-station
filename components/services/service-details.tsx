@@ -1,5 +1,7 @@
 "use client"
 
+import { ServiceBranch } from "@/components/projects/source-control"
+
 import { useQuery } from "@tanstack/react-query"
 import { ArrowLeft, Copy, FolderOpen } from "lucide-react"
 import Link from "next/link"
@@ -250,6 +252,7 @@ export function ServiceDetailsView({
           />
         </dl>
         <hr className="border-border" />
+        <ServiceBranch projectId={projectId} serviceId={serviceId} standalone />
         <ServiceControls
           projectName={project.data.name}
           projectRoot={project.data.rootPath}

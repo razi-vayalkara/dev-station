@@ -228,9 +228,24 @@ export class ProcessManager {
     }
   }
 
+  private switchingBranch = false
+
+  async withBranchSwitch<T>(operation: (activeIds: string[]) => Promise<T>): Promise<T> {
+    if (this.switchingBranch || this.starting.size || this.shuttingDown)
+      throw new ProcessControlError("SERVICE_BUSY", "A startup or branch switch is pending.")
+    this.switchingBranch = true
+    try {
+      return await operation(this.workload().entries.map(entry => entry.id))
+    } finally {
+      this.switchingBranch = false
+    }
+  }
+
   private async trackStartup<T>(id: string, run: () => Promise<T>): Promise<T> {
     if (this.shuttingDown)
       throw new ProcessControlError("DAEMON_SHUTTING_DOWN", "The daemon is shutting down.")
+    if (this.switchingBranch)
+      throw new ProcessControlError("SERVICE_BUSY", "Wait for the branch switch to finish.")
     this.workloadRevision++
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1)
     try {
