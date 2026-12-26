@@ -143,7 +143,7 @@ export function registerPortRoutes(
       )
     const signal = AbortSignal.any([
       context.req.raw.signal,
-      AbortSignal.timeout(requestTimeoutMs),
+      AbortSignal.timeout(Math.max(requestTimeoutMs, 12_000)),
     ])
     try {
       const { listeners } = await ports.developmentInventory()
