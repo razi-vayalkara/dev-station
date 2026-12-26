@@ -107,12 +107,17 @@ async function readBoundedResponse(
   return JSON.parse(json) as unknown
 }
 
+import { profileResponse, type ProfileRequest } from "../contracts/run-profiles.ts"
 import { sourceResponseSchema, type SourceRequest } from "../contracts/source-control.ts"
 import { workspacePreviewResponseSchema, type WorkspaceScan, type WorkspaceImport, type WorkspaceApply, type InstallRequest } from "../contracts/workspace-import.ts"
 
 export class DaemonClient {
   installDependencies(input: InstallRequest, signal: AbortSignal) {
     return this.request("/workspace-installs", terminalResponseSchema, "POST", input, signal, 42000)
+  }
+
+  runProfiles(input: ProfileRequest, signal: AbortSignal) {
+    return this.request("/run-profiles", profileResponse, "POST", input, signal, 122000)
   }
 
   sourceControl(input: SourceRequest, signal: AbortSignal) {
@@ -185,7 +190,7 @@ export class DaemonClient {
     try {
       body = path.startsWith("/ports/development")
         ? await readBoundedResponse(response, 8 * 1024 * 1024)
-        : path.includes("/environments/") || path.endsWith("/discovery") || path.startsWith("/workspace-") || path === "/source-control"
+        : path.includes("/environments/") || path.endsWith("/discovery") || path.startsWith("/workspace-") || path === "/source-control" || path === "/run-profiles"
           ? await readBoundedResponse(response, DISCOVERY_RESPONSE_BYTES)
           : await response.json()
     } catch {

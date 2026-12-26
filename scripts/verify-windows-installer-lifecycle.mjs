@@ -563,7 +563,7 @@ export async function verifyInstallerLifecycle({
         assert.equal(binding.database, undefined)
         const receiptFile = await fileForFixture()
         const cleanDatabase = new Database(receiptFile, { readonly: true, fileMustExist: true })
-        try { assert.equal(cleanDatabase.pragma("user_version", { simple: true }), 2) } finally { cleanDatabase.close() }
+        try { assert.equal(cleanDatabase.pragma("user_version", { simple: true }), 3) } finally { cleanDatabase.close() }
         assert.equal(binding.manifestSha256, payload.stagedManifestSha256)
         assert.equal(acceptance.displayName, scope)
         assert.equal(acceptance.location, install)

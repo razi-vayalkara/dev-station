@@ -67,7 +67,10 @@ export class RuntimeRegistry {
   ): RuntimeEntry {
     const entry = this.entries.get(serviceId)
     if (!entry) return stopped(serviceId, projectId, configuredPort)
-    return { ...entry, configuredPort }
+    // A profile can change the port for this execution only.
+    return entry.status === "STOPPED" || entry.status === "FAILED"
+      ? { ...entry, configuredPort }
+      : { ...entry }
   }
 
   pruneCompleted(): void {

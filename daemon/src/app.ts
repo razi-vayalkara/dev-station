@@ -10,6 +10,7 @@ import { DAEMON_VERSION } from "./config/environment.ts"
 import { readBuildIdentity } from "../../lib/build-identity.ts"
 import { securityMiddleware } from "./middleware/security.ts"
 import { registerProjectRoutes } from "./routes/projects.ts"
+import { registerProfiles } from "./routes/run-profiles.ts"
 import { registerSourceControl } from "./routes/source-control.ts"
 import { registerWorkspaceRoutes } from "./routes/workspace-import.ts"
 import { FolderPicker } from "./services/folder-picker.ts"
@@ -89,9 +90,11 @@ export function createDaemonApp(
     launchTimeoutMs,
     new HTTPException(504, { message: "The launch exceeded its deadline." })
   )
+  const profileTimeout = timeout(120000, new HTTPException(504, { message: "Profile request timed out." }))
   const workspaceTimeout = timeout(40000, new HTTPException(504, { message: "Workspace request timed out." }))
   app.use("*", (context, next) => {
     const { method, path } = context.req
+    if (method === "POST" && path === "/run-profiles") return profileTimeout(context, next)
     if(method==="POST" && ["/source-control","/workspace-scans","/workspace-imports","/workspace-installs"].includes(path))return workspaceTimeout(context,next)
     if (
       (method === "GET" &&
@@ -187,6 +190,7 @@ export function createDaemonApp(
   registerProjectRoutes(app, terminalManager)
   registerWorkspaceRoutes(app, terminalManager)
   registerSourceControl(app, processManager)
+  registerProfiles(app, processManager)
   app.post(FOLDER_PICKER_ROUTE, async (context) => {
     if (
       context.req.header("content-type")?.split(";", 1)[0] !==
