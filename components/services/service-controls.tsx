@@ -17,6 +17,7 @@ import Link from "next/link"
 import { useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { useToast } from "@/components/ui/toast"
 import {
   Tooltip,
   TooltipContent,
@@ -189,6 +190,7 @@ export function ServiceControls({
   const editButton = useRef<HTMLButtonElement>(null)
   const restoringEnvironmentFocus = useRef(false)
   const [error, setError] = useState("")
+  const { error: showErrorToast } = useToast()
   const client = useQueryClient()
   const status = runtime?.status
   const active = !!status && activeStatuses.has(status)
@@ -216,9 +218,8 @@ export function ServiceControls({
   const browser = useMutation({
     mutationFn: openPortBrowser,
     retry: false,
-    onMutate: () => setError(""),
     onError: (cause) => {
-      setError(
+      showErrorToast(
         cause instanceof PortApiError
           ? cause.message
           : "The default browser could not be opened."

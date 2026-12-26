@@ -159,7 +159,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI ExchangeDevStationSetup(
         // The helper gets 20 minutes for package work. Leave a bounded margin to return its status.
         const ULONGLONG deadline = GetTickCount64() + (progress ? 1210000 : idleLimit);
         ULONGLONG idleDeadline = GetTickCount64() + idleLimit;
-        const DWORD wakeMask = cancellable ? QS_PAINT | QS_INPUT | QS_POSTMESSAGE : QS_PAINT;
+        const DWORD wakeMask = cancellable ? QS_PAINT | QS_INPUT | QS_POSTMESSAGE : QS_PAINT | QS_TIMER;
         std::string line, response;
         bool pipeClosed = false;
         auto cancel = [&]() -> DWORD {
@@ -215,6 +215,13 @@ extern "C" __declspec(dllexport) DWORD WINAPI ExchangeDevStationSetup(
                 }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
+            }
+            if (!cancellable) {
+                // Keep Inno's preparation marquee moving while the helper runs.
+                for (int pumped = 0; pumped < 32 && PeekMessageW(&message, nullptr, WM_TIMER, WM_TIMER, PM_REMOVE); ++pumped) {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
             }
         }
         if (response.empty() || !line.empty()) return ERROR_INVALID_DATA;
