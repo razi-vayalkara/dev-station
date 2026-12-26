@@ -129,7 +129,11 @@ test("installer rejects an unpinned or redirected runtime before compilation", a
 test("production installer verifies migrations and redistribution files", async () => {
   const root = new URL("../../", import.meta.url)
   const { version } = await readJson(new URL("package.json", root))
-  const migrations = ["prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql"]
+  const migrations = [
+    "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
+    "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql",
+    "prisma/sqlite/migrations/20261222170000_run_profiles/migration.sql",
+  ]
   const files = await Promise.all(
     [
       ...migrations,

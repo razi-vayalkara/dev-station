@@ -42,7 +42,11 @@ test("isolates the PowerShell module cache from the ambient environment", (t) =>
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "devstation-package-test-"))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const migrations = ["prisma/sqlite/migrations/20261211120000_foundation/migration.sql", "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql"]
+  const migrations = [
+    "prisma/sqlite/migrations/20261211120000_foundation/migration.sql",
+    "prisma/sqlite/migrations/20261222120000_workspace_import/migration.sql",
+    "prisma/sqlite/migrations/20261222170000_run_profiles/migration.sql",
+  ]
   const build = {
     version: "0.0.1",
     sourceCommit: "a".repeat(40),

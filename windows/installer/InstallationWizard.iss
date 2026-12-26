@@ -3,10 +3,11 @@ const
 
 var
   WorkPage: TOutputProgressWizardPage;
+  PreparationPage: TOutputMarqueeProgressWizardPage;
   PreviewInput: String;
   PreviewDestination: String;
   PreviewAccepted, ToolsReady: Boolean;
-  PreviewChecking, PreviewCancelled, PackagePageVisible: Boolean;
+  PreviewChecking, PreviewCancelled, PackagePageVisible, PreparationPageVisible: Boolean;
   PackageCallback: NativeInt;
   PreviewCancelButton: TNewButton;
   MaintenanceMode, MaintenanceAction, MaintenanceCommand, MaintenanceConfirmation: String;
@@ -92,6 +93,10 @@ begin
   if FixtureAuto and FixtureCancelPreview and PreviewChecking and (Phase = 3) and (Percent = 0) then
     FixturePost(PreviewCancelButton.Handle, $00F5, 0, 0);
 #endif
+  if PreparationPageVisible then begin
+    PreparationPage.SetText(Status, 'This may take several minutes.');
+    Exit;
+  end;
   if not PackagePageVisible then Exit;
   WorkPage.SetText(Status, '');
   if (Phase = 1) or (Phase = 3) then WorkPage.SetProgress(Percent, 100)
@@ -384,6 +389,7 @@ begin
   UpgradeDatabasePage.Add('PostgreSQL username', False);
   UpgradeDatabasePage.Add('PostgreSQL password', True);
   WorkPage := CreateOutputProgressPage('Local Station setup', 'Please wait');
+  PreparationPage := CreateOutputMarqueeProgressPage('Preparing Local Station', 'Please wait');
   PreviewCancelButton := TNewButton.Create(WizardForm);
   PreviewCancelButton.Parent := WorkPage.Surface;
   PreviewCancelButton.Caption := 'Cancel';
@@ -611,10 +617,11 @@ begin
   if MaintenanceMode <> '' then begin
     Result := 'Confirm maintenance before continuing.';
     if (MaintenanceConfirmation = '') or not AllowedLocation(WizardDirValue) then Exit;
-    WorkPage.Show;
+    PreparationPage.Show;
+    PreparationPageVisible := True;
     try
-      WorkPage.SetText('Preparing Local Station', 'Please wait while Setup checks that Local Station is ready to use.');
-      WorkPage.SetProgress(0, 0);
+      PreparationPage.SetText('Preparing Local Station', 'Checking that Local Station is ready to use.');
+      PreparationPage.Animate;
       if not FileExists(ExpandConstant('{tmp}\DevStation-runtime.tar')) then ExtractTemporaryFile('DevStation-runtime.tar');
       Request := BaseRequest('maint-replace') + ',"version":"{#ProductVersion}","action":' + JsonQuote(MaintenanceAction) +
         ',"archiveSha256":"{#PayloadSha256}","archive":' + JsonQuote(ExpandConstant('{tmp}\DevStation-runtime.tar')) +
@@ -631,7 +638,8 @@ begin
       MaintenanceConfirmation := '';
       UpgradeDatabasePage.Values[1] := '';
       Request := '';
-      WorkPage.Hide;
+      PreparationPageVisible := False;
+      PreparationPage.Hide;
     end;
     if JsonValue(Reply, 'ok') = 'true' then begin
       Result := '';
@@ -650,18 +658,18 @@ begin
   Result := 'Go back and check the installation folder before continuing.';
   if not PreviewAccepted or not AllowedLocation(WizardDirValue) or (PreviewInput <> ArchiveInput) or (PreviewDestination <> WizardDirValue) then Exit;
   PreviewAccepted := False;
-  WorkPage.Show;
-  PackagePageVisible := True;
+  PreparationPage.Show;
+  PreparationPageVisible := True;
   try
-    WorkPage.SetText('Installing Local Station', 'Please wait while Setup checks that Local Station is ready to use.');
-    WorkPage.SetProgress(0, 0);
+    PreparationPage.SetText('Preparing Local Station', 'Checking that Local Station is ready to use.');
+    PreparationPage.Animate;
     Reply := Exchange(BaseRequest('install-configure') + PreviewInput +
       ',"desktop":' + BoolJson(WizardIsTaskSelected('desktop')) + ',"startMenu":' +
       BoolJson(WizardIsTaskSelected('startmenu')) + '}');
   finally
-    PackagePageVisible := False;
+    PreparationPageVisible := False;
     InvalidatePreview;
-    WorkPage.Hide;
+    PreparationPage.Hide;
   end;
   if JsonValue(Reply, 'ok') = 'true' then begin
     Result := '';
