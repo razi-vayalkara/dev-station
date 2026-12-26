@@ -1,6 +1,6 @@
 # Workspace service planning
 
-The daemon entry point `planWorkspace(input, signal)` combines [workspace discovery](WORKSPACE_DISCOVERY.md) with the [review contract](WORKSPACE_IMPORT.md). Phase 3 produces an in-memory preview. The import endpoint, UI and database writes follow separately.
+The daemon entry point `planWorkspace(input, signal)` combines [workspace discovery](WORKSPACE_DISCOVERY.md) with the [review contract](WORKSPACE_IMPORT.md). The daemon caches the preview in memory and rechecks the selection before committing a reviewed import.
 
 ## Reading the preview
 

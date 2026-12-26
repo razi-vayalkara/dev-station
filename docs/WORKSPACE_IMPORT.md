@@ -1,27 +1,53 @@
-# Workspace import contracts
+# Import a workspace
 
-Phase 1 defines [wire schemas](../lib/contracts/workspace-import.ts) and invariants. Endpoints, storage changes and execution follow in separate phases.
+## Review the folder
 
-## Review boundary
+1. Choose **Add Existing Project** and select the parent folder. For example, select Gold Store once if it contains admin, backend, mobile and documentation directories. Check the absolute path and project name before saving.
+2. In **Workspace preview**, check the repositories, applications and proposed services. An application can have several services. A README or shared package alone doesn't establish a runnable application.
+3. Clear unwanted selections. Expand a proposed service to review its executable, arguments, working directory and port. Use **Configure a script manually** or **Add manual service** for a custom command. Keep one-time tasks such as builds and migrations out of long-running services.
+4. Select **Import project** to save your choices together. For a folder without usable suggestions, **Register manually** lets you create the project and configure services later.
 
-The browser posts a local absolute root and optional depth to /api/workspace-scans through the authenticated daemon gateway. Apply the same origin, CSRF, bounded JSON and no-store rules as project registration. Depth zero includes the root only. Cancel abandoned requests and discard late responses after folder changes.
+Scanning and saving do not install dependencies or run project scripts. Review scripts and configuration before executing anything from an unfamiliar repository. Store secrets in encrypted service environment settings. Command arguments and profile overrides are saved as ordinary configuration.
 
-The daemon canonicalizes the root, walks candidates within one shared budget and collects static evidence using the existing manifest reader and detectors. Skip links, junctions, generated trees and Git internals. A Git file is a boundary hint only. Resolve enclosing working trees through trusted Git separately, without expanding the manifest read scope. Deduplicate by canonical working tree, including across projects for runtime locks. Never use a shared Git object directory as a branch identity.
+### If the preview looks wrong
 
-Return a short-lived scan ID, revision, structure, candidate directories, repositories and warnings. Count only runnable applications in the UI. Display partial results with reasons whenever traversal or the response byte budget was exhausted. Never infer removal from an incomplete scan. Command IDs refer to the containing candidate. Only runnable, unambiguous commands can back suggestions. Keep one-time tasks available for separate review. No installation, code evaluation, Git mutation or service launch occurs during scan or import.
+- **Missing application** — Check for malformed manifests, conflicting lockfiles and a partial scan warning. The default depth is six levels. Generated directories, junctions and symbolic links are skipped. Try a smaller root. See [scan limits](WORKSPACE_DISCOVERY.md) and [how suggestions are chosen](WORKSPACE_PLANNING.md).
+- **Missing runtime** — Check the daemon's PATH. Availability does not guarantee version compatibility. The preview can report a version only when it has evidence for it. Dependency folders are hints and can be stale.
+- **Port conflict** — Compare configured, example and framework defaults under **Environment & dependencies**. Two predicted ports can overlap even if neither process is running. Check live listeners before changing ports.
+- **Stale preview** — Select **Rescan** after changing files or restarting the daemon. Previews expire after ten minutes and the daemon retains at most sixteen. Retrying the same completed import with the same request ID and payload returns the existing project. A separate registration of the same folder is rejected.
 
-POST /api/workspace-imports accepts reviewed selections and explicit manual services. Resolve the scan ID in daemon memory. Verify the canonical root and file identities, selected application and suggestion ownership, current manifest fingerprints and directory containment again. Reject expired or changed previews with 409 and offer a fresh scan. Validate edited configurations with the service creation schema. Return project details after commit. A retry with the same request ID and payload returns the original result. Reject reuse with different input.
+## Update an existing project
 
-## Reconciliation
+Choose **Rescan Project** to compare current evidence with the last accepted review. A manually registered project starts without a baseline. Select any new services you want, then choose **Apply review**. Applying with zero new services records the comparison for next time.
 
-Use durable UUIDs for applications and working trees. Scope unique normalized application paths and canonical working tree paths by project. Scan UUIDs are temporary references. For generated services use a unique application plus stable detector role and script key, independent of command text and display name. Persist the reviewed baseline separately from effective configuration. Preserve manual services with no provenance. Store no raw environment contents, remote credentials or script bodies in evidence.
+Existing service settings, including manual edits, stay intact. A changed command or missing folder is a prompt to inspect the service yourself. Rescan does not rewrite commands, move services or delete missing ones. If the scan is incomplete, resolve the warnings and choose **Scan again** before applying. If another edit wins a race, review the refreshed project.
 
-On rescan compare the baseline, fresh detection and saved fields. Propose updates only where the saved value still matches the baseline. Show conflicts and probable moves for explicit resolution. Keep missing records and offer relinking while preserving IDs. Root moves require a dedicated reviewed operation because ordinary project updates reject changes with configured services. Recheck saved revisions inside the write transaction. Serialize service edits with runtime admission.
+**Install dependencies** is a separate, confirmed action where supported. Package installation can run project and dependency scripts. Check the directory and command first.
 
-## SQLite rollout
+## Work with branches
 
-Keep the foundation migration immutable. Add application and working tree tables, optional service links, provenance and a unique import receipt in a versioned migration. Existing rows keep their IDs, absolute directories, ordered pre-commands and encrypted environments. Insert the receipt and all selected records atomically. Defer profile tables until profile execution. Store branch choices per profile and working tree. Live status stays in memory.
+Open **Source Control** to check each working tree, its services and its current branch. Remote-tracking names reflect local Git data and can be stale. Fetch separately if needed. A detached HEAD has no current branch name.
 
-Extend both [development initialization](../lib/persistence/sqlite-development.mjs) and [maintenance migration](../lib/persistence/sqlite-cutover.mjs). Under the maintenance fence validate the prior version, authenticated state and schema digest. Apply DDL, verify foreign keys and expected schema, update user_version and authenticated state together, then verify before commit. Update Setup compatibility, fresh and legacy activation, backup and restore checks in the same delivery. Reject unsupported binaries. Recover through a verified compatible backup under the [database workflow](DATABASE.md).
+Choose an existing local branch and confirm **Switch branch**. Stop affected services, resolve any in-progress Git operation and handle uncommitted files yourself. A dirty tree, incomplete inventory, stale selection or an ignored file that would be overwritten can prevent switching. If Git is unavailable, check the daemon's access to Git and refresh. Branch switching does not stash edits or fetch branches.
 
-Require disposable tests for fresh creation, version 1 upgrade, interrupted migration, repeated requests, stale previews, duplicate paths, manual overrides and retained reinstall. Exercise Gold Store with three independent applications and a documentation folder, plus shared worktrees, missing Git and partial scans.
+## Start a saved combination
+
+Choose **New run profile** in Services. Enable the services, order prerequisites before dependents, select each environment and optionally set command overrides, readiness checks and one local branch per working tree. Save the profile, select it and choose **Run profile**. **Start All** remains independent.
+
+Review branch changes before starting. Switches happen before service startup. A TCP readiness check waits for a listener owned by the service on its monitored port. Each startup has a 30-second readiness window within the overall 115-second launch budget. On failure, inspect the reported steps, Git status and service logs. Earlier switches and starts can remain in effect. Stop services as needed before retrying.
+
+For upgrades and recovery, see [application database operations](DATABASE.md). For API details, see the [workspace contracts](../lib/contracts/workspace-import.ts).
+
+## Verify on Windows
+
+Use the [development workflow](DEVELOPMENT_WORKFLOW.md) to install dependencies, generate the SQLite client and build the daemon and supervisors. From PowerShell, run these checks against disposable fixtures.
+
+```powershell
+node_modules/.bin/tsx.cmd --test tests/daemon/workspace-qa.test.ts
+$env:DEVSTATION_NEXT_MODE = 'dev'
+node scripts/verify-project-ui.mjs --workspace
+```
+
+The first check reports scan and full preview times separately. It asserts that 512 source directories and their files are counted while 512 dependency manifests stay excluded. Compare timings on the same machine under similar load. The second check imports a Unicode path in Edge, adds a script, accepts the review and verifies the next scan shows no changes.
+
+Run `npm.cmd run test:daemon`, `npm.cmd run test:persistence`, `npm.cmd run test:persistence:integration` and `npm.cmd run test:package` for broader coverage. Check the Windows verification, disposable SQLite upgrade and installer jobs on the PR before merging.
